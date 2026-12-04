@@ -266,7 +266,9 @@ def _terminal_error(messages: list[dict[str, Any]]) -> str | None:
     reason = str(read_field(last, "stopReason", "") or "").casefold()
     if reason not in {"error", "aborted"}:
         return None
-    detail = read_field(last, "errorMessage")
+    from misaka.ai.utils.diagnostics import displayedRequestError
+
+    detail = displayedRequestError(last, f"request {reason}") if reason == "error" else read_field(last, "errorMessage")
     return str(detail or f"request {reason}")
 
 
@@ -734,8 +736,16 @@ async def _run_attached(parent_watch, *, file_scope=None) -> int:
         for message in reversed(verifier.state.messages):
             if str(read_field(message, "role", "")) != "assistant":
                 continue
-            if str(read_field(message, "stopReason", "")) in {"error", "aborted"}:
-                raise RuntimeError(str(read_field(message, "errorMessage", "hook model failed")))
+            stop_reason = str(read_field(message, "stopReason", ""))
+            if stop_reason in {"error", "aborted"}:
+                from misaka.ai.utils.diagnostics import displayedRequestError
+
+                detail = (
+                    displayedRequestError(message, "hook model failed")
+                    if stop_reason == "error"
+                    else read_field(message, "errorMessage") or "hook model failed"
+                )
+                raise RuntimeError(str(detail))
             return "".join(
                 str(read_field(block, "text", ""))
                 for block in (read_field(message, "content", []) or [])

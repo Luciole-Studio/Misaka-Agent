@@ -71,6 +71,7 @@ from misaka.ai.utils.diagnostics import (
     appendAssistantMessageDiagnostic,
     createAssistantMessageDiagnostic,
     formatThrownValue,
+    recordEmptyProviderFailureDiagnostic,
 )
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -403,19 +404,38 @@ def stream(
                         await received.aclose()
                         raise
 
-                response = await retryProviderRequest(sendRequest, {
+                # Keep header failures and early disconnects on the same HTTP retry budget.
+                # Only the original exception can authorize a replay (including when closing fails).
+                replayableFailure: Exception | None = None
+
+                def allowReplay(error: Exception) -> None:
+                    nonlocal replayableFailure
+                    replayableFailure = error
+
+                async def streamAttempt() -> None:
+                    nonlocal startEmitted, replayableFailure
+                    replayableFailure = None
+                    try:
+                        response = await sendRequest()
+                    except Exception as error:
+                        replayableFailure = error
+                        raise
+                    try:
+                        if response.status_code in (204, 205):
+                            raise RuntimeError("No response body")
+                        if not startEmitted:
+                            startEmitted = True
+                            stream.push(StartEvent(partial=output))
+                        await _processStream(response, output, stream, model, grammarToolInputProperties, options, allowReplay)
+                    finally:
+                        await response.aclose()
+
+                await retryProviderRequest(streamAttempt, {
                     "maxRetries": _option(options, "maxRetries"),
                     "maxRetryDelayMs": _option(options, "maxRetryDelayMs"),
                     "signal": signal,
+                    "canReplay": lambda error: error is replayableFailure,
                 })
-                try:
-                    if response.status_code in (204, 205):
-                        raise RuntimeError("No response body")
-                    if not startEmitted:
-                        stream.push(StartEvent(partial=output))
-                    await _processStream(response, output, stream, model, grammarToolInputProperties, options)
-                finally:
-                    await response.aclose()
 
                 if signal_aborted(signal):
                     raise RuntimeError("Request was aborted")
@@ -430,6 +450,7 @@ def stream(
                 output.errorMessage = retryDelayLimitMessage(error.delayMs, error.maxDelayMs, None).removesuffix(".")
             else:
                 output.errorMessage = formatProviderError(normalizeProviderError(error))
+                recordEmptyProviderFailureDiagnostic(output, error)
                 if isinstance(error, _CodexProtocolError | _ProviderStreamEventCallbackError):
                     output.retryStop = "provider_terminal"
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
@@ -610,11 +631,13 @@ async def _processStream(
     stream: AssistantMessageEventStream,
     model: Model,
     grammarToolInputProperties: Mapping[str, str],
-    options: OpenAICodexResponsesOptions | Mapping[str, Any] | None = None,
+    options: OpenAICodexResponsesOptions | Mapping[str, Any] | None,
+    onEarlyDisconnect: Callable[[Exception], None],
 ) -> None:
     await processResponsesStream(
         _mapCodexEvents(
-            _parseSSE(response, _option(options, "signal")), output, model, _option(options, "onProviderStreamEvent")
+            _parseSSE(response, _option(options, "signal"), onEarlyDisconnect),
+            output, model, _option(options, "onProviderStreamEvent"),
         ),
         output,
         stream,
@@ -745,8 +768,12 @@ def _normalizeCodexStatus(status: Any) -> str | None:
 # ============================================================================
 
 
-async def _parseSSE(response: httpx.Response, signal: Any = None) -> AsyncIterator[dict[str, Any]]:
+async def _parseSSE(
+    response: httpx.Response, signal: Any = None, onEarlyDisconnect: Callable[[Exception], None] | None = None,
+) -> AsyncIterator[dict[str, Any]]:
     reader = _iterate_async_iterable(response.aiter_text(), signal, on_abort=lambda: response.aclose())
+    previousChunkEndedWithCR = False
+    providerEventSeen = False
     buffer = ""
 
     try:
@@ -761,9 +788,18 @@ async def _parseSSE(response: httpx.Response, signal: Any = None) -> AsyncIterat
                 done = True
             except httpx.ReadTimeout as error:
                 raise httpx.ReadTimeout("terminated", request=response.request) from error
+            except (httpx.ReadError, httpx.RemoteProtocolError) as error:
+                if onEarlyDisconnect is not None and not providerEventSeen and not str(error):
+                    onEarlyDisconnect(error)
+                raise
             if signal_aborted(signal):
                 raise RuntimeError("Request was aborted")
-            buffer += value
+            # A CR ends its line immediately, even if the network drops before the optional LF.
+            if value:
+                if previousChunkEndedWithCR:
+                    value = value.removeprefix("\n")
+                previousChunkEndedWithCR = value.endswith("\r")
+                buffer += value.replace("\r\n", "\n").replace("\r", "\n")
             # Treat EOF as terminating the residual SSE frame.
             if done and jsTrim(buffer):
                 buffer += "\n\n"
@@ -777,7 +813,9 @@ async def _parseSSE(response: httpx.Response, signal: Any = None) -> AsyncIterat
                 dataLines = [jsTrim(line[5:]) for line in chunk.split("\n") if line.startswith("data:")]
                 if len(dataLines) > 0:
                     data = jsTrim("\n".join(dataLines))
-                    if data and data != "[DONE]":
+                    if data == "[DONE]":
+                        providerEventSeen = True
+                    elif data:
                         try:
                             parsed = jsonParse(data)
                         except ValueError as cause:
@@ -788,6 +826,8 @@ async def _parseSSE(response: httpx.Response, signal: Any = None) -> AsyncIterat
                                     "payload": data,
                                 },
                             ) from cause
+                        if isinstance(parsed, dict) and isinstance(parsed.get("type"), str) and parsed["type"]:
+                            providerEventSeen = True
                         yield parsed
                         await asyncio.sleep(0)
                 idx = buffer.find("\n\n")

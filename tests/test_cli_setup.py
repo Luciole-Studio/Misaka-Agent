@@ -28,3 +28,16 @@ def test_warnings_asked_for_on_the_command_line_still_show(monkeypatch):
         before = list(warnings.filters)
         setupCli()
         assert warnings.filters == before
+
+
+def test_cli_reports_denied_roster_as_an_actionable_error(monkeypatch, capsys, tmp_path):
+    from misaka.cli import app
+    from misaka.config.product import ProfilePermissionError
+
+    def denied(args):
+        raise ProfilePermissionError("list Sister profiles in", tmp_path)
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path / "home"))
+    monkeypatch.setitem(app.COMMANDS, "board", denied)
+    assert app.main(["--offline", "board"]) == 1
+    assert str(tmp_path) in capsys.readouterr().err

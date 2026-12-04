@@ -47,6 +47,8 @@ class _ProviderRetryOptions(TypedDict, total=False):
     signal: Any
     # HTTP statuses that fail at once although the default policy would retry them.
     noRetryStatuses: list[int] | tuple[int, ...] | None
+    # An adapter can stop replay once a streaming response has begun delivering events.
+    canReplay: Callable[[Exception], bool]
 
 
 class ProviderResponseError(RuntimeError):
@@ -246,6 +248,9 @@ async def retryProviderRequest[T](
         except Exception as error:
             if signal_aborted(signal):
                 raise _createAbortError() from error
+            canReplay = options.get("canReplay")
+            if canReplay is not None and not canReplay(error):
+                raise
             if providerRetryDisposition(error) != "transient":
                 raise
             status = provider_error_status(error)

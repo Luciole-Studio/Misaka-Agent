@@ -558,7 +558,8 @@ def getSummarizationFailure(response: AssistantMessage, label: str) -> str | Non
     A length stop contains partial text and must not become a session checkpoint.
     """
     if response.stopReason == "error":
-        return f"{label} failed: {response.errorMessage or 'Unknown error'}"
+        from misaka.ai.utils.diagnostics import displayedRequestError
+        return f"{label} failed: {displayedRequestError(response, 'Unknown error')}"
     if response.stopReason == "length":
         return f"{label} failed: generation hit the token cap and the summary is incomplete"
     return None

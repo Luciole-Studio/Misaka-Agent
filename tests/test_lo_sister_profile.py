@@ -38,6 +38,27 @@ def payload(text, label):
 
 
 class CoordinatorProfileTests(unittest.TestCase):
+    def test_old_template_leaves_the_preview_for_the_authored_text(self):
+        old = (Path(__file__).parent / "fixtures/homes/0.18.0/home/profiles/sisters/10032")
+        desc, template = roster.describe("10032", root=old.parent)
+        authored = "# 我的能力\n- 档案研究\n" + "核对资料" * 60
+        body = template.replace("- archival sources", authored)
+        projected = roster.coordinator_profile({"id": "10032", "description": desc, "profile": body})
+        self.assertEqual(projected["profile_preview"], authored[:200])
+        custom = "# Misaka 10032 · Capability profile\n\nMy own introduction."
+        self.assertEqual(roster.coordinator_profile(entry(custom))["profile_preview"], custom)
+        edited = template.replace("Add concrete routing guidance here.", "Add concrete routing guidance here. 我的例子")
+        self.assertIn("我的例子", roster.coordinator_profile(entry(edited))["profile_preview"])
+
+    def test_created_profile_uses_its_specialty_as_the_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            specialty = "按年代核对档案"
+            ok, message = roster.create_sister("Maeve", directory, specialty=specialty)
+            self.assertTrue(ok, message)
+            desc, body = roster.describe("Maeve", directory)
+            self.assertEqual(desc, specialty)
+            self.assertEqual(roster.coordinator_profile({"id": "Maeve", "profile": body})["profile_preview"], specialty)
+
     def test_projection_boundaries_without_mutation(self):
         for char in ("x", "研"):
             for size in (0, 199, 200, 201):
@@ -147,7 +168,7 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
         network._install(collector, SimpleNamespace())
         tool = next(tool for tool in collector.tools if tool.name == "misaka_sister_view")
         self.assertEqual(tool.parameters["required"], ["sister"])
-        self.assertEqual(set(tool.parameters["properties"]), {"sister"})
+        self.assertEqual(set(tool.parameters["properties"]), {"sister", "offset"})
         self.assertEqual(tool.parameters["properties"]["sister"]["type"], "string")
         self.assertFalse(tool.parameters["additionalProperties"])
         prose = " ".join([tool.description, tool.promptSnippet, *tool.promptGuidelines]).lower()
@@ -187,16 +208,49 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reads.call_count, 2)
             text = result["content"][0]["text"]
             projected = payload(text, "sister-profile")
+            safe_body = body.replace("UNTRUSTED-DATA", "UNTRUSTED-DATA-ESCAPED")
             self.assertEqual(projected, {"id": "10032", "description": description,
-                             "profile_preview": body[:200].replace("UNTRUSTED-DATA", "UNTRUSTED-DATA-ESCAPED")})
+                             "profile_preview": body[:200].replace("UNTRUSTED-DATA", "UNTRUSTED-DATA-ESCAPED"),
+                             "body": safe_body, "next_offset": None})
             self.assertEqual(text.count("<<<END-UNTRUSTED-DATA>>>"), 1)
             self.assertEqual(payload(blank["content"][0]["text"], "sister-profile"),
-                             {"id": "10032", "description": "", "profile_preview": ""})
+                             {"id": "10032", "description": "", "profile_preview": "", "body": "", "next_offset": None})
             for hidden in ("PRIVATE_", directory, "profile_path", "Task cards:", "Model:"):
                 self.assertNotIn(hidden, json.dumps(result, ensure_ascii=False))
                 self.assertNotIn(hidden, json.dumps(missing, ensure_ascii=False))
                 self.assertNotIn(hidden, json.dumps(blank, ensure_ascii=False))
             self.assertEqual(document.read_bytes(), b"")
+
+    async def test_tool_pages_the_live_authored_body_for_an_existing_unicode_id(self):
+        collector = wiring.ToolCollector()
+        network._install(collector, SimpleNamespace())
+        tool = next(tool for tool in collector.tools if tool.name == "misaka_sister_view")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(network.CFG, profiles_root=directory), \
+                patch.object(network, "_cfg", return_value={"profiles_root": directory}):
+            folder = Path(directory) / "小洁"
+            folder.mkdir()
+            document = folder / "DESCRIBE.md"
+            header = "---\ndescription: Old English summary\nsecret: PRIVATE_YAML\n---\n"
+            body = "# 我的小组\n" + "修改🪶" * 2800
+            document.write_text(header + body, encoding="utf-8-sig")
+
+            async def page(**args):
+                result = await tool.execute("view", {"sister": folder.name, **args}, None, None,
+                                            SimpleNamespace(cwd=directory))
+                return payload(result["content"][0]["text"], "sister-profile")
+
+            first = await page()
+            self.assertEqual(first["description"], "Old English summary")
+            self.assertEqual(first["profile_preview"], body[:200])
+            self.assertEqual(first["next_offset"], 4000)
+            second = await page(offset=first["next_offset"])
+            self.assertEqual(second["next_offset"], 8000)
+            third = await page(offset=second["next_offset"])
+            self.assertIsNone(third["next_offset"])
+            self.assertEqual(first["body"] + second["body"] + third["body"], body)
+            self.assertEqual((await page(offset=len(body)))["body"], "")
+            document.write_text(header + "更新的简介", encoding="utf-8")
+            self.assertEqual((await page())["body"], "更新的简介")
 
 
 if __name__ == "__main__":

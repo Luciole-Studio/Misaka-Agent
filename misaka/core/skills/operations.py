@@ -250,7 +250,13 @@ async def _run_review_session(scope, prompt):
             if value.get("role") != "assistant":
                 continue
             if value.get("stopReason") in ("error", "aborted"):
-                meta["error"] = value.get("errorMessage") or value["stopReason"]
+                from misaka.ai.utils.diagnostics import displayedRequestError
+
+                meta["error"] = (
+                    displayedRequestError(value, value["stopReason"])
+                    if value.get("stopReason") == "error"
+                    else value.get("errorMessage") or value["stopReason"]
+                )
             content = value.get("content", [])
             final_parts = [content] if isinstance(content, str) else []
             for block in content if isinstance(content, list) else []:

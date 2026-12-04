@@ -297,8 +297,14 @@ async def _run_session(flags, prompt, cwd, on_event=None, timeout=600, env=None,
             stop = read_field(last, "stopReason")
             if stop in ("error", "aborted", "length") and not timed_out:
                 from misaka.ai.utils._output_limit import output_limit_error
-                err = read_field(last, "errorMessage") or (
-                    output_limit_error(last) if stop == "length" else f"request {stop}")
+                from misaka.ai.utils.diagnostics import displayedRequestError
+                err = (
+                    displayedRequestError(last, f"request {stop}")
+                    if stop == "error"
+                    else read_field(last, "errorMessage") or (
+                        output_limit_error(last) if stop == "length" else f"request {stop}"
+                    )
+                )
                 if stop == "error":
                     retry_stop = read_field(last, "retryStop")
             for part in read_field(last, "content") or []:

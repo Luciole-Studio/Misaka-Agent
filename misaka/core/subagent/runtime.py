@@ -2304,12 +2304,15 @@ class SubagentManager:
             prompt=task.prompt,
             start_time_ms=task.start_time_ms,
         )
+        from misaka.ai.utils.diagnostics import displayedRequestError
+
         last = next((item for item in reversed(task.messages) if _is_assistant(item)), None)
-        stop_reason = str(read_field(_message(last), "stopReason", "")) if last is not None else ""
+        last_message = _message(last) if last is not None else None
+        stop_reason = str(read_field(last_message, "stopReason", "")) if last_message is not None else ""
         error_message = (
-            str(read_field(_message(last), "errorMessage", ""))
-            if last is not None
-            else ""
+            displayedRequestError(last_message, "")
+            if last_message is not None and stop_reason == "error"
+            else str(read_field(last_message, "errorMessage", "")) if last_message is not None else ""
         )
         status, failure, keep_result = turn_outcome(
             task._stop_requested, task.error, error_message, stop_reason, task.background)

@@ -341,6 +341,127 @@ async def test_processes_a_terminal_sse_event_without_a_trailing_blank_line(fetc
     assert _text(result) == "Hello"
 
 
+@pytest.mark.parametrize(("first_event", "failure", "budget", "outcome", "expected_http"), [
+    (None, httpx.ReadError(""), 1, "stop", 2),
+    (None, httpx.RemoteProtocolError(""), 1, "stop", 2),
+    (None, httpx.ReadError(""), 0, "error", 1),
+    (None, httpx.ReadError("original detail"), 1, "stop", 2),
+    ("created", httpx.ReadError(""), 1, "error", 1),
+    ("done-marker", httpx.ReadError(""), 1, "error", 1),
+    ("tool", httpx.RemoteProtocolError(""), 1, "error", 1),
+    ("tool-crlf", httpx.RemoteProtocolError(""), 1, "error", 1),
+    ("tool-split-crlf", httpx.RemoteProtocolError(""), 1, "error", 1),
+    ("tool-cr", httpx.ReadError(""), 1, "error", 1),
+    ("ws-fallback", httpx.ReadError(""), 1, "stop", 2),
+    ("spent-on-headers", httpx.ReadError(""), 1, "error", 2),
+    ("all-reads-fail", httpx.ReadError(""), 1, "error", 2),
+    ("abort", httpx.RemoteProtocolError(""), 1, "aborted", 1),
+])
+async def test_sse_disconnect_request_budget(
+    fetchMock, monkeypatch, tmp_path, record_property, first_event, failure, budget, outcome, expected_http
+):
+    from pathlib import Path
+
+    from misaka.cli.chat import read_session_snapshot
+    from misaka.core.auth_storage import AuthStorage
+    from misaka.core.model_runtime import ModelRuntime
+    from misaka.core.sdk import createAgentSession
+    from misaka.core.session_manager import SessionManager
+    from misaka.core.settings_manager import SettingsManager
+    from misaka.utils.values import read_field
+    from tests.suite_harness import createTestResourceLoader
+
+    closed = []
+    controller = AbortController()
+
+    class Disconnected(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": heartbeat\n\n"
+            if first_event == "created":
+                yield b'data: {"type":"response.created","response":{"id":"res-test"}}\n\n'
+            if first_event == "done-marker":
+                yield b"data: [DONE]\n\n"
+            if first_event and first_event.startswith("tool"):
+                frame = b'data: {"type":"response.output_item.added","item":{"type":"function_call","id":"t","call_id":"c","name":"read","arguments":""}}'
+                delimiters = {
+                    "tool": [b"\n\n"], "tool-crlf": [b"\r\n\r\n"],
+                    "tool-split-crlf": [b"\r", b"\n\r", b"\n"], "tool-cr": [b"\r\r"],
+                }
+                for chunk in [frame, *delimiters[first_event]]:
+                    yield chunk
+            if first_event == "abort":
+                controller.abort()
+            raise failure
+
+        async def aclose(self):
+            closed.append(self)
+
+    def respond(request):
+        attempt = len(fetchMock.calls)
+        if first_event == "spent-on-headers" and attempt == 1:
+            raise httpx.ConnectError("", request=request)
+        if attempt == 1 or first_event in {"all-reads-fail", "spent-on-headers"}:
+            return httpx.Response(200, stream=Disconnected())
+        assert closed  # release the first response before the next request
+        return sseResponse(buildSSEPayload("completed"))
+
+    fetchMock.impl = respond
+    async def unavailable_socket(*_args, **_kwargs):
+        raise ConnectionError("WebSocket unavailable before output")
+
+    monkeypatch.setattr(codex, "_cachedWebsocket", unavailable_socket)
+    monkeypatch.setattr("misaka.ai.utils.provider_retry.fullJitterMs", lambda _: 0)
+    model = codexModel(baseUrl="http://127.0.0.1:1")
+    auth = AuthStorage.inMemory({model.provider: {
+        "type": "oauth", "access": mockToken(), "refresh": "test", "expires": 2**53 - 1,
+    }})
+    manager = SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
+    session = (await createAgentSession({
+        "cwd": str(tmp_path), "agentDir": str(tmp_path), "model": model,
+        "modelRuntime": await ModelRuntime.create({"authStorage": auth, "allowModelNetwork": False}),
+        "settingsManager": SettingsManager.inMemory({
+            "transport": "auto" if first_event == "ws-fallback" else "sse",
+            "retry": {"enabled": True, "maxRetries": 1, "provider": {"maxRetries": budget}},
+        }),
+        "sessionManager": manager, "resourceLoader": createTestResourceLoader(), "noTools": "all",
+    }))["session"]
+    events = []
+    try:
+        session.subscribe(lambda event: events.append(
+            (read_field(event, "type"), read_field(read_field(event, "message"), "role"))
+        ))
+        if first_event == "abort":
+            # Use the stream's actual signal to interrupt its body reader.
+            stream = streamOpenAICodexResponses(model, helloContext(), {
+                "apiKey": mockToken(), "transport": "sse", "maxRetries": budget, "signal": controller.signal,
+            })
+            assert (await stream.result()).stopReason == "aborted"
+        else:
+            await session.prompt("Say hello")
+            _, entries = read_session_snapshot(Path(manager.getSessionFile()))
+            replies = [e["message"] for e in entries if e.get("message", {}).get("role") == "assistant"]
+            # A transport error with its own text still follows the existing session retry policy.
+            assert len(replies) == (2 if str(failure) else 1)
+            reply = replies[-1]
+            assert reply["stopReason"] == outcome
+            if outcome == "error" and not str(failure):
+                assert reply["diagnostics"][-1]["error"]["name"] == type(failure).__name__
+            if outcome == "stop":
+                assert reply["content"][0]["text"] == "Hello"
+            if first_event and first_event.startswith("tool"):
+                assert [block["type"] for block in reply["content"]] == ["toolCall"]
+            if first_event == "ws-fallback":
+                assert [diag["type"] for diag in reply["diagnostics"]] == ["provider_transport_failure"]
+            assert events.count(("message_start", "assistant")) == len(replies)
+            assert all(kind != "tool_execution_start" for kind, _role in events)
+            record_property("session_attempts", len(replies))
+    finally:
+        session.dispose()
+    assert closed
+    record_property("http_attempts", len(fetchMock.calls))
+    assert len(fetchMock.calls) == expected_http
+
+
 async def test_completes_after_response_completed_even_when_the_sse_body_stays_open(fetchMock):
     fetchMock.impl = lambda _request: sseResponse(
         ControlledBody(buildSSEPayload("completed", includeDone=True, endTurn=False), close=False)
@@ -366,6 +487,138 @@ async def test_maps_response_incomplete_to_stop_reason_length_even_when_the_sse_
     assert result.stopReason == "length"
 
 
+@pytest.mark.parametrize(("error_type", "reason", "transport", "attempts"), [
+    (httpx.ConnectError, "", "sse", 1),
+    (httpx.WriteError, "", "auto", 1),
+    (httpx.ConnectError, "connection refused by fixture", "sse", 2),
+])
+async def test_codex_terminal_failure_display_and_retries(
+    fetchMock, monkeypatch, tmp_path, record_property, error_type, reason, transport, attempts
+):
+    from pathlib import Path
+
+    from misaka.cli.chat import read_session_snapshot
+    from misaka.core.auth_storage import AuthStorage
+    from misaka.core.model_runtime import ModelRuntime
+    from misaka.core.sdk import createAgentSession
+    from misaka.core.session_manager import SessionManager
+    from misaka.core.settings_manager import SettingsManager
+    from misaka.modes.interactive.components.assistant_message import (
+        AssistantMessageComponent,
+    )
+    from misaka.modes.interactive.theme.theme import initTheme
+    from misaka.utils.ansi import stripAnsi
+    from misaka.utils.values import read_field
+    from tests.suite_harness import createTestResourceLoader
+
+    def fail(request):
+        raise error_type(reason, request=request)
+
+    async def unavailable_socket(*_args, **_kwargs):
+        raise ConnectionError("WebSocket unavailable before output")
+
+    def rendered(message):
+        return stripAnsi("\n".join(AssistantMessageComponent(message).render(100))).strip()
+
+    fetchMock.impl = fail
+    monkeypatch.setattr(codex, "_cachedWebsocket", unavailable_socket)
+    monkeypatch.setattr("misaka.ai.utils.provider_retry.fullJitterMs", lambda _: 0)
+    model = codexModel(baseUrl="http://127.0.0.1:1")
+    auth = AuthStorage.inMemory({model.provider: {
+        "type": "oauth", "access": mockToken(), "refresh": "fixture", "expires": 2**53 - 1,
+    }})
+    runtime = await ModelRuntime.create({"authStorage": auth, "allowModelNetwork": False})
+    manager = SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
+    settings = SettingsManager.inMemory({
+        "transport": transport,
+        "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1, "provider": {"maxRetries": 1}},
+    })
+    session = (await createAgentSession({
+        "cwd": str(tmp_path), "agentDir": str(tmp_path), "modelRuntime": runtime, "model": model,
+        "sessionManager": manager, "settingsManager": settings, "resourceLoader": createTestResourceLoader(),
+        "noTools": "all",
+    }))["session"]
+    initTheme("dark")
+    live = []
+
+    def on_event(event):
+        message = read_field(event, "message")
+        if read_field(event, "type") == "message_end" and read_field(message, "role") == "assistant":
+            live.append(rendered(message))
+
+    try:
+        session.subscribe(on_event)
+        await session.prompt("test the request")
+    finally:
+        session.dispose()
+
+    record_property("http_attempts", len(fetchMock.calls))
+    record_property("session_attempts", len(live))
+    assert len(fetchMock.calls) == 2 * attempts and len(live) == attempts
+    _header, entries = read_session_snapshot(Path(manager.getSessionFile()))
+    last = next(e["message"] for e in reversed(entries) if e.get("message", {}).get("role") == "assistant")
+    assert last["stopReason"] == "error" and last["errorMessage"] == reason
+    diagnostics = last.get("diagnostics") or []
+    assert [d["type"] for d in diagnostics if d["type"] == "provider_transport_failure"] == (
+        ["provider_transport_failure"] if transport == "auto" else []
+    )
+    assert live[-1] == rendered(last) == f"Error: {reason or error_type.__name__}"
+    terminal = [d for d in diagnostics if d["type"] == "provider_request_failure"]
+    assert [d["error"]["name"] for d in terminal] == ([] if reason else [error_type.__name__])
+
+
+async def test_codex_empty_error_preserves_redacted_cause_without_extra_retries(fetchMock, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from misaka.cli.chat import read_session_snapshot
+    from misaka.core.auth_storage import AuthStorage
+    from misaka.core.model_runtime import ModelRuntime
+    from misaka.core.sdk import createAgentSession
+    from misaka.core.session_manager import SessionManager
+    from misaka.core.settings_manager import SettingsManager
+    from misaka.modes.interactive.components.assistant_message import (
+        AssistantMessageComponent,
+    )
+    from misaka.modes.interactive.theme.theme import initTheme
+    from misaka.utils.ansi import stripAnsi
+    from tests.suite_harness import createTestResourceLoader
+
+    def fail(request):
+        root = ConnectionResetError(10054, "peer reset with sk-ant-api03-secret12345678901234567890")
+        raise httpx.ConnectError("", request=request) from root
+
+    fetchMock.impl = fail
+    monkeypatch.setattr("misaka.ai.utils.provider_retry.fullJitterMs", lambda _: 0)
+    model = codexModel(baseUrl="http://127.0.0.1:1")
+    auth = AuthStorage.inMemory({model.provider: {
+        "type": "oauth", "access": mockToken(), "refresh": "fixture", "expires": 2**53 - 1,
+    }})
+    runtime = await ModelRuntime.create({"authStorage": auth, "allowModelNetwork": False})
+    manager = SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
+    settings = SettingsManager.inMemory({
+        "transport": "sse",
+        "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1, "provider": {"maxRetries": 1}},
+    })
+    session = (await createAgentSession({
+        "cwd": str(tmp_path), "agentDir": str(tmp_path), "modelRuntime": runtime, "model": model,
+        "sessionManager": manager, "settingsManager": settings, "resourceLoader": createTestResourceLoader(),
+        "noTools": "all",
+    }))["session"]
+    initTheme("dark")
+    try:
+        await session.prompt("test cause chain")
+    finally:
+        session.dispose()
+
+    assert len(fetchMock.calls) == 2
+    _header, entries = read_session_snapshot(Path(manager.getSessionFile()))
+    last = next(e["message"] for e in reversed(entries) if e.get("message", {}).get("role") == "assistant")
+    assert last["errorMessage"] == ""
+    rendered = stripAnsi("\n".join(AssistantMessageComponent(last).render(120))).strip()
+    assert rendered.startswith("Error: ConnectError (ConnectionResetError:")
+    assert "sk-ant-api03-secret" not in rendered
+
+
 async def test_aborts_sse_fetch_after_the_configured_http_timeout_when_response_headers_do_not_arrive(fetchMock):
     async def neverAnswers(_request: httpx.Request) -> httpx.Response:
         await asyncio.Event().wait()
@@ -381,6 +634,7 @@ async def test_aborts_sse_fetch_after_the_configured_http_timeout_when_response_
     assert len(fetchMock.calls) == 1
     assert result.stopReason == "error"
     assert result.errorMessage == "Codex SSE response headers timed out after 10ms"
+    assert not result.diagnostics
     assert providerRetryDisposition(response.error_cause) == "transient"
 
 
@@ -448,6 +702,7 @@ async def test_aborts_sse_body_reads_after_response_headers_arrive(fetchMock):
     timer.cancel()
     assert result.stopReason == "aborted"
     assert result.errorMessage == "Request was aborted"
+    assert not result.diagnostics
     assert "text_delta:one" in events
     assert "text_delta:two" not in events
     assert body.cancelled is True
@@ -813,6 +1068,7 @@ async def test_falls_back_to_sse_when_websocket_connect_does_not_open_before_the
 
     assert _text(result) == "Hello"
     assert len(fetchMock.calls) == 1
+    assert [d.type for d in result.diagnostics] == ["provider_transport_failure"]
     stats = getOpenAICodexWebSocketDebugStats("ws-connect-timeout")
     assert (stats.websocketFailures, stats.sseFallbacks, stats.websocketFallbackActive, stats.lastWebSocketError) == (
         1,

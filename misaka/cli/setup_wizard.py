@@ -52,6 +52,7 @@ from misaka.cli.setup_ui import (
     prompt_yes_no,
 )
 from misaka.config import home
+from misaka.config.product import ProfilePermissionError
 from misaka.core.provider_attribution import CLIENT_NAME
 from misaka.utils.open_browser import openBrowser
 from misaka.utils.tools_manager import find_tool, install_command
@@ -361,7 +362,8 @@ class Wizard:
                 model, Context(messages=[UserMessage(content="Reply with the single word OK.", timestamp=0)]),
                 SimpleStreamOptions(maxTokens=16))
             if reply.stopReason == "error":
-                raise RuntimeError(reply.errorMessage or "request failed")
+                from misaka.ai.utils.diagnostics import displayedRequestError
+                raise RuntimeError(displayedRequestError(reply, "request failed"))
             return "".join(getattr(part, "text", "") for part in reply.content)
         try:
             text = asyncio.run(ping())
@@ -383,11 +385,17 @@ class Wizard:
                       f"  {ui.tilde(os.path.join(roles_root, 'last_order'))}/",
                       "      Last Order, the coordinator: SOUL.md is her voice, settings.json her model, mcp.json her MCP servers, skills/ her skills",
                       f"  {ui.tilde(os.path.join(roles_root, 'sisters'))}/<id>/",
-                      "      one folder per Sister: DESCRIBE.md routes work to her, SOUL.md is her voice", "")
-        existing = roster.roster_names()
+                      "      in DESCRIBE.md, edit description for Last Order's routing summary and the body for expertise and task fit",
+                      "      in SOUL.md, write the personality, voice and role instructions the Sister herself uses", "")
+        profiles_root = os.path.expanduser(CFG["profiles_root"])
+        if notice := roster.elevation_notice(profiles_root):
+            ui.print_warning(notice)
+        existing = roster.roster_names(root=profiles_root)
         if existing:
             ui.print_success(f"Registered Sisters: {', '.join(existing)}")
         else:
+            if not os.path.exists(profiles_root):
+                ui.print_info(f"The Sister directory does not exist yet: {profiles_root}")
             ui.print_info("No Sister yet. Last Order hands research cards to Sisters; without at least one,",
                           "a research run has nobody to send out. Two is a good start (one can red-team the other).")
         if existing and not prompt_yes_no("Add another Sister?", False):
@@ -399,7 +407,8 @@ class Wizard:
         while True:
             sid = prompt("Sister ID", str(next_id))
             specialty = prompt("Her specialty, for Last Order's routing (optional)", "")
-            ok, message = roster.create_sister(sid, specialty=specialty or None, model=model)
+            ok, message = roster.create_sister(sid, root=profiles_root, specialty=specialty or None, model=model,
+                                               warn_elevated=False)
             (ui.print_success if ok else ui.print_error)(message)
             if ok:
                 existing.append(sid)
@@ -821,6 +830,9 @@ def run(section: str | None = None) -> int:
         ui.run_steps(steps)
         wizard.summary()
         return 0
+    except ProfilePermissionError as error:
+        ui.print_error(str(error))
+        return 1
     except SetupCancelled:
         print()
         ui.print_info("Setup cancelled. Sections already completed were saved; the rest were not changed.")

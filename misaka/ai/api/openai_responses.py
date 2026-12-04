@@ -43,6 +43,7 @@ from misaka.ai.types import (
     Usage,
     UsageCost,
 )
+from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.headers import headersToRecord
@@ -309,6 +310,7 @@ def stream(
                 if "subscription_sharing_usage_limit_exceeded" in errorMessage
                 else errorMessage
             )
+            recordEmptyProviderFailureDiagnostic(output, error)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:

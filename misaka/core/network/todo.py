@@ -150,7 +150,8 @@ def _turn_failure(event):
             continue
         stop = _field(message, "stopReason")
         if stop == "error":
-            return "error", str(_field(message, "errorMessage", "") or "request error"), _field(message, "retryStop")
+            from misaka.ai.utils.diagnostics import displayedRequestError
+            return "error", displayedRequestError(message, "request error"), _field(message, "retryStop")
         if stop == "length":
             from misaka.ai.utils._output_limit import output_limit_error
             return "length", output_limit_error(message), None

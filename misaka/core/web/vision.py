@@ -68,7 +68,11 @@ async def describe(image, question, ctx, selected, *, setting, purpose, max_toke
             facts['model_usage'] = usage.model_dump()
     stop = getattr(result, 'stopReason', None)
     if stop in {'error', 'aborted'}:
-        raise ValueError(getattr(result, 'errorMessage', None) or f'The vision model {setting} names failed')
+        from misaka.ai.utils.diagnostics import displayedRequestError
+
+        fallback = f'The vision model {setting} names failed'
+        detail = displayedRequestError(result, fallback) if stop == 'error' else (getattr(result, 'errorMessage', None) or fallback)
+        raise ValueError(detail)
     text = config.redact_secrets(''.join(getattr(item, 'text', '') for item in result.content))
     if stop == 'length':
         text = (text.rstrip() + '\n' if text.strip() else '') + CUT_OFF

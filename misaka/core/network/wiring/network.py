@@ -239,7 +239,7 @@ def _install(harn, runtime):
         allies = ", ".join(sorted(roster_mod.allies()))
         header = (
             f"Sister roster: {named or '(empty)'}"
-            f"{' (use misaka_sister_view for introduction excerpts)' if named else ''}\n"
+            f"{' (use misaka_sister_view to read a capability profile)' if named else ''}\n"
             + (f"Allies (external agents, assigned cards like a Sister): {allies}\n" if allies else "") +
             f"Tokens recorded on this board: {spent:,}" + (f" ({caps})" if caps else "") + "\n\n"
         )
@@ -1033,12 +1033,14 @@ def _install(harn, runtime):
 
     class SisterViewParams(StrictParams):
         sister: str = Field(description="Sister ID from the `misaka_board` roster.")
+        offset: int = Field(0, ge=0, description="Character offset in the DESCRIBE.md body; use next_offset to continue.")
 
     @_register(
         harn,
-        name="misaka_sister_view", label="View Sister summary",
-        description="Read a Sister's ID, summary, and the first 200 characters of her introduction before assigning work.",
-        snippet="View a Sister's routing summary and introduction excerpt",
+        name="misaka_sister_view", label="View Sister capability profile",
+        description="Read a Sister's current routing summary and up to 4000 characters of her DESCRIBE.md body. "
+                    "Pass the returned next_offset to continue; null means the end.",
+        snippet="Read a Sister's routing summary and capability profile",
         guidelines=["When assignment is uncertain, inspect relevant Sister summaries instead of guessing from an ID."],
         parameters=SisterViewParams)
     async def misaka_sister_view(tool_call_id, params, signal, on_update, ctx):
@@ -1049,6 +1051,10 @@ def _install(harn, runtime):
         root = _cfg()["profiles_root"]
         desc, body = roster_mod.describe(sid, root=root)
         profile = roster_mod.coordinator_profile({"id": sid, "description": desc, "profile": body})
+        body = body or ""
+        end = params.offset + 4000
+        profile["body"] = body[params.offset:end]
+        profile["next_offset"] = end if end < len(body) else None
         return _text(untrusted("sister-profile", json.dumps(profile, ensure_ascii=False)))
 
 

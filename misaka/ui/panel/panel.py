@@ -26,8 +26,10 @@ import socket
 import struct
 import sys
 import time
+from itertools import pairwise
 
 from misaka.config import home
+from misaka.config.product import ProfilePermissionError
 from misaka.ui.panel import client as net
 from misaka.ui.panel import geometry as hui
 from misaka.ui.panel import host_input as hin
@@ -1199,10 +1201,6 @@ def folder_groups(items):
             for folder, members in by_folder.items()]
 
 
-def session_key(action):
-    """A canonical transcript path (or ephemeral inventory record), independent of kind."""
-    return os.path.realpath(action[-1])
-
 def session_arg(argv):
     """The session file a pane was launched on (``--session <path>``). Known the moment the
     pane exists, long before the session inside reports itself (core/network/wiring/panel.py
@@ -1212,46 +1210,272 @@ def session_arg(argv):
     return next((argv[argv.index(flag) + 1] for flag in ("--session", "--catalog") if flag in argv[:-1]), None)
 
 
+_WRITER_PANE, _ATTACHED_PANE, _HISTORY_PANE = range(3)
+
+
+def _session_pane_rank(pane):
+    argv = pane.get("argv") or ()
+    if "--read-only" in argv:
+        return _HISTORY_PANE
+    return _ATTACHED_PANE if "--attach" in argv else _WRITER_PANE
+
+
 def open_session_panes(listing):
-    """session identity -> the live pane writing it: the card it runs, the session it reports
-    (core/network/wiring/panel.py), or failing that the one it was launched on. One session,
-    one tab."""
-    live = {}
+    """Index each session's writer, attached viewer or history, in that order."""
+    best = {}
     for pane in listing:
         if not pane.get("alive"):
             continue
+        keys = []
         if pane.get("card"):
-            live[("card", pane["card"])] = pane["id"]
-        argv = list(pane.get("argv") or ())
-        path = (pane.get("reported") or {}).get("session") or session_arg(argv)
+            keys.append(("card", pane["card"]))
+        path = (pane.get("reported") or {}).get("session") or session_arg(pane.get("argv"))
         if path:
-            if {"--read-only", "--attach"} & set(argv):
-                live.setdefault(os.path.realpath(path), pane["id"])
-            else:
-                live[os.path.realpath(path)] = pane["id"]
-    return live
+            keys.append(home.folded(path))
+        choice = (_session_pane_rank(pane), pane["id"])
+        for key in keys:
+            if key not in best or choice < best[key]:
+                best[key] = choice
+    return {key: choice[1] for key, choice in best.items()}
 
 
-def session_pane_id(action, live):
-    return live.get(session_key(action))
+def _matching_session_pane(action, row, live, by_id):
+    exact = by_id.get(live.get(home.folded(action[-1])))
+    card = by_id.get(live.get(tuple(row.get("live_key") or ())))
+    if card and (exact is None or _session_pane_rank(card) < _session_pane_rank(exact)):
+        return card
+    return exact
+
+
+def _history_panes(listing):
+    return open_session_panes(pane for pane in listing if _session_pane_rank(pane) == _HISTORY_PANE)
+
+
+def _process_ancestry(pid, identity):
+    import psutil
+
+    from misaka.core.platform import processes
+
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return set()
+    if identity is not None and not isinstance(identity, str):
+        return set()
+    try:
+        if not processes.identity_is_alive(pid, identity):
+            return set()
+    except (psutil.Error, TypeError, ValueError, AttributeError):
+        return {pid}
+    ancestry = {pid}
+    try:
+        proc = psutil.Process(pid)
+        for _ in range(32):
+            try:
+                proc = proc.parent()
+            except psutil.Error:
+                break
+            if proc is None or proc.pid in ancestry:
+                break
+            ancestry.add(proc.pid)
+    except (psutil.Error, TypeError, ValueError, AttributeError):
+        pass
+    return ancestry
+
+
+def _read_row_owner_record(row, *, strict=False):
+    from misaka.core import session_catalog
+
+    if row.get("path"):
+        return session_catalog.owner_record(row["path"], strict=strict)
+    if row.get("catalog_file"):
+        return session_catalog._object(row["catalog_file"], strict=strict)
+    return {}
+
+
+def _panes_by_folded_path(listing):
+    from misaka.config import home
+
+    grouped = {}
+    for pane in listing:
+        if not pane.get("alive"):
+            continue
+        pane_path = (pane.get("reported") or {}).get("session") or session_arg(pane.get("argv"))
+        if pane_path:
+            grouped.setdefault(home.folded(pane_path), []).append(pane)
+    return grouped
+
+
+def _select_node_writers(row, writers, *, require_guarded_attach):
+    if not writers:
+        return set()
+    try:
+        record = _read_row_owner_record(row, strict=True)
+    except (OSError, ValueError):
+        return set()
+    pid, identity = record.get("pid"), record.get("identity")
+    if record.get("id") == row["id"] and record.get("state") != "saved":
+        owner_pids = _process_ancestry(pid, identity)
+        return {p["id"] for p in writers if p.get("pid") in owner_pids} if owner_pids else set()
+    if record and not (record.get("id") == row["id"] and record.get("state") == "saved"):
+        return set()
+    if not require_guarded_attach and not record:
+        return {p["id"] for p in writers}
+    if len(writers) != 1 or (writers[0].get("reported") or {}).get("session"):
+        return set()
+    retired_pids = _process_ancestry(pid, identity) if record else set()
+    return {writers[0]["id"]} if (not retired_pids or writers[0].get("pid") not in retired_pids) else set()
+
+
+def _attach_matches_session(pane, session_id, *, require_guarded_attach):
+    argv = pane.get("argv") or ()
+    expected_ids = [value for flag, value in pairwise(argv) if flag == "--expect-session-id"]
+    if expected_ids:
+        return all(expected == session_id for expected in expected_ids)
+    return not require_guarded_attach
+
+
+def _filter_node_panes(action, row, listing, *, require_guarded_attach, by_path=None):
+    """Filter live candidate panes for a research node by its current catalog owner."""
+    from misaka.config import home
+
+    key = home.folded(action[-1])
+    candidates = (by_path if by_path is not None else _panes_by_folded_path(listing)).get(key, ())
+    if not candidates:
+        return []
+    writers = [p for p in candidates if _session_pane_rank(p) == _WRITER_PANE]
+    selected_writers = _select_node_writers(row, writers, require_guarded_attach=require_guarded_attach)
+    filtered = []
+    for p in candidates:
+        rank = _session_pane_rank(p)
+        if (p["id"] in selected_writers or rank == _HISTORY_PANE
+                or (rank == _ATTACHED_PANE and _attach_matches_session(
+                    p, row["id"], require_guarded_attach=require_guarded_attach))):
+            filtered.append(p)
+    return filtered
+
 
 def mark_open_sessions(rows, listing, focused):
     """Mark open conversations; only a writer pane overrides the session's state dot."""
-    live = open_session_panes(listing)
+    live = None
     by_id = {pane["id"]: pane for pane in listing}
+    node_by_path = None
+    histories = None
     out = []
     for row in rows:
-        pane_id = (session_pane_id(row["action"], live) or live.get(tuple(row.get("live_key") or ()))
-                   if row["kind"] == "item" else None)
-        if pane_id:
-            row = {**row, "pane": pane_id, "active": pane_id == focused}
-            # An attached/history window owns no model. Window lifetime is not
-            # agent lifetime, even when that window can send the original agent input.
-            if not ({"--read-only", "--attach"} & set(by_id[pane_id].get("argv") or ())):
-                state, seen = pane_state(by_id[pane_id])
+        if row["kind"] == "item" and row.get("session_kind") == "node":
+            if node_by_path is None:
+                node_by_path = _panes_by_folded_path(listing)
+            node_panes = _filter_node_panes(
+                row["action"], row, listing, require_guarded_attach=False, by_path=node_by_path
+            )
+            if node_panes:
+                node_by_id = {p["id"]: p for p in node_panes}
+                pane = _matching_session_pane(row["action"], row, open_session_panes(node_panes), node_by_id)
+            else:
+                pane = None
+        elif row["kind"] == "item":
+            if live is None:
+                live = open_session_panes(listing)
+            pane = _matching_session_pane(row["action"], row, live, by_id)
+        else:
+            pane = None
+        if (pane and _session_pane_rank(pane) == _ATTACHED_PANE
+                and row.get("state") == "saved" and not row.get("control")):
+            if histories is None:
+                histories = _history_panes(listing)
+            pane = _matching_session_pane(row["action"], row, histories, by_id) or pane
+        if pane:
+            row = {**row, "pane": pane["id"], "active": pane["id"] == focused}
+            if _session_pane_rank(pane) == _WRITER_PANE:
+                state, seen = pane_state(pane)
                 row.update(state=state, seen=seen)
         out.append(row)
     return out
+
+
+def _current_session_owner(row, *, writer):
+    """Recheck the exact transcript or ephemeral record. A known pane needs no socket probe."""
+    from misaka.config import home
+    from misaka.core import session_catalog
+    from misaka.core.platform import processes
+    from misaka.core.session_manager import readSessionHeader
+
+    path = row.get("path")
+    header_id = readSessionHeader(path).get("id") if path else None
+    if header_id and header_id != row["id"]:
+        return "changed"
+    try:
+        record = _read_row_owner_record(row, strict=True)
+    except (OSError, ValueError):
+        return "unverified"
+    if record and record.get("id") != row["id"]:
+        return "changed"
+    recorded_path = record.get("path")
+    if recorded_path and (not isinstance(recorded_path, str)
+                          or path and home.folded(recorded_path) != home.folded(path)):
+        return "changed"
+    if writer:
+        return "writer"
+    if not record:
+        return "saved" if row["state"] == "saved" else "history"
+    control = record.get("control")
+    if control is not None and not isinstance(control, str):
+        return "unverified"
+    listening = bool(control and session_catalog._live_socket(control))
+    if record.get("state") == "saved":
+        return "unverified" if listening else "saved"
+    try:
+        alive, reason = processes.explain_liveness(record.get("pid"), record.get("identity"))
+    except (TypeError, ValueError, AttributeError):
+        return "unverified"
+    if reason == "alive" and alive:
+        if listening and record.get("instance"):
+            return "attach"
+        return "unverified" if listening else "history"
+    # A crashed foreground chat can resume after both the original process and its
+    # endpoint are gone. Conflicting or unreadable identity evidence cannot start a writer.
+    if reason in {"pid gone", "status dead", "status zombie"} and not listening:
+        return "saved"
+    return "unverified"
+
+
+def _session_open_mode(row, pane):
+    from misaka.core import session_catalog
+
+    if row is None:
+        return "gone"
+    rank = _session_pane_rank(pane) if pane else None
+    owner = _current_session_owner(row, writer=rank == _WRITER_PANE)
+    if owner == "changed":
+        return "changed"
+    if rank == _WRITER_PANE:
+        return "focus"
+    if not session_catalog.available(row):
+        return "focus" if rank == _HISTORY_PANE else "gone"
+    if owner in {"attach", "unverified"} and rank == _ATTACHED_PANE:
+        return "focus"
+    if owner == "attach":
+        return "attach"
+    if owner == "saved" and row["session_kind"] == "foreground":
+        from misaka.config import sisters
+        if row["role"] == "last-order" or row["role"] in sisters():
+            return "resume"
+    if rank == _HISTORY_PANE:
+        return "focus"
+    return "history"
+
+
+def _session_open_target(action, row, listing):
+    """Resolve a sidebar click against current panes. Rendering never probes a control socket."""
+    if row and row.get("session_kind") == "node":
+        listing = _filter_node_panes(action, row, listing, require_guarded_attach=True)
+    by_id = {p["id"]: p for p in listing}
+    pane = _matching_session_pane(action, row or {}, open_session_panes(listing), by_id)
+    mode = _session_open_mode(row, pane)
+    if mode == "history" and pane:
+        history = _matching_session_pane(action, row or {}, _history_panes(listing), by_id)
+        if history:
+            return "focus", history
+    return mode, pane
 
 
 def _render_sessions(canvas, entries, area, scroll, hits, mode="here"):
@@ -2166,36 +2390,36 @@ def launch(*, diagnostics=False):
         for cached in [key for key in meta_cache if os.path.realpath(key[1]) not in live]:
             del meta_cache[cached]      # the rows carry realpaths; the cache is keyed as called
 
-    def session_pane(action):
-        """The live pane already writing this session, if any (one session, one tab)."""
-        live = open_session_panes(listing)
-        row = session_row(action) or {}
-        return session_pane_id(action, live) or live.get(tuple(row.get("live_key") or ()))
-
     def session_row(action):
         return next((row for row in sessions_cache["rows"]
                      if row["kind"] == "item" and row["action"] == action), None)
 
     def reopen_session(hit):
         """Focus the owner pane or attach to its session; history never starts a worker."""
-        from misaka.core import session_catalog
-        open_pane = session_pane(hit)
-        if open_pane:
-            focus(open_pane)
-            return
+        nonlocal listing
+        listing = panes()
         row = session_row(hit)
-        if row is None or not session_catalog.available(row):
+        try:
+            mode, pane = _session_open_target(hit, row, listing)
+        except ProfilePermissionError as error:
+            report_failure(str(error))
+            return
+        if mode == "focus":
+            if space_of(pane["id"]) is None:
+                reload_layout()
+            focus(pane["id"])
+            return
+        if mode in {"gone", "changed"}:
+            refresh_cards()
             refresh_sessions()
             draw_sidebar()
-            show_bottom_bar(" session or its working folder is gone")
+            show_bottom_bar(" session changed; select it again" if mode == "changed"
+                            else " session or its working folder is gone")
             return
         folder, path = row["cwd"], row["path"]
         role, kind = row["role"], row["session_kind"]
-        is_fork = bool(session_meta(path).get("parent")) if path else False
-        # Only ordinary interactive conversations are resumed as a new interactive runtime.
-        # DM/node/child/card sessions belong to their own lifecycle, even when idle.
-        from misaka.config import sisters
-        resumed = kind == "foreground" and row["state"] == "saved" and (role == "last-order" or role in sisters())
+        resumed = mode == "resume"
+        is_fork = resumed and path and session_meta(path).get("parent")
         # A session opens only in the space it belongs to (the daemon reopens a remembered one).
         # One that belongs to none is adopted by the active space -- a tab there -- except a fresh
         # (non-fork) Last Order, a workspace root, which takes a space of its own. A reopened
@@ -2215,8 +2439,10 @@ def launch(*, diagnostics=False):
                 argv += ["--as", role]
             argv += ["--session", path]
         else:
-            argv = [sys.executable, "-m", "misaka", "chat", "--attach" if row.get("control") else "--read-only",
+            argv = [sys.executable, "-m", "misaka", "chat", "--attach" if mode == "attach" else "--read-only",
                     "--session" if path else "--catalog", path or row["catalog_file"]]
+            if mode == "attach" and kind == "node":
+                argv += ["--expect-session-id", row["id"]]
         pane_id = new_pane(argv, row["label"], place=place, cwd=folder)
         if kind == "foreground" and role == "last-order":
             auto_names[pane_id] = path
@@ -2270,7 +2496,12 @@ def launch(*, diagnostics=False):
     def open_menu():
         nonlocal mode
         from misaka.config import sisters
-        menu.update(items=sorted(sisters()) or ["no sisters"], hl=0, scroll=0)
+        try:
+            items = sorted(sisters())
+        except ProfilePermissionError as error:
+            report_failure(str(error))
+            return
+        menu.update(items=items or ["no sisters"], hl=0, scroll=0)
         mode = Mode.GLOBAL_MENU
         draw_menu()
 

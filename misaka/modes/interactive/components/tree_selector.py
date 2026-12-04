@@ -773,11 +773,19 @@ class TreeList:
                         result = theme.fg("success", "assistant: ") + textContent
                     elif msg.get("stopReason") == "aborted":
                         result = theme.fg("success", "assistant: ") + theme.fg("muted", "(aborted)")
-                    elif msg.get("errorMessage"):
-                        errMsg = jsSlice(normalize(msg["errorMessage"]), 0, 80)
-                        result = theme.fg("success", "assistant: ") + theme.fg("error", errMsg)
                     else:
-                        result = theme.fg("success", "assistant: ") + theme.fg("muted", "(no content)")
+                        from misaka.ai.utils.diagnostics import displayedRequestError
+
+                        errText = (
+                            displayedRequestError(msg, "")
+                            if msg.get("stopReason") == "error"
+                            else msg.get("errorMessage") or ""
+                        )
+                        if errText:
+                            errMsg = jsSlice(normalize(errText), 0, 80)
+                            result = theme.fg("success", "assistant: ") + theme.fg("error", errMsg)
+                        else:
+                            result = theme.fg("success", "assistant: ") + theme.fg("muted", "(no content)")
                 elif role == "toolResult":
                     toolCallId = msg.get("toolCallId")
                     toolCall = self.toolCallMap.get(toolCallId) if toolCallId else None
@@ -876,7 +884,13 @@ class TreeList:
                 elif "content" in message:
                     text = self.extractFullContent(message["content"])
                     if not text and message.get("role") == "assistant":
-                        text = message.get("errorMessage")
+                        from misaka.ai.utils.diagnostics import displayedRequestError
+
+                        text = (
+                            displayedRequestError(message, "")
+                            if message.get("stopReason") == "error"
+                            else message.get("errorMessage")
+                        )
             case "custom_message":
                 text = self.extractFullContent(entry.get("content"))
             case "compaction":

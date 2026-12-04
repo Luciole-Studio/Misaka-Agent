@@ -78,6 +78,7 @@ from misaka.ai.types import (
     UsageCost,
 )
 from misaka.ai.utils._streaming_args import StreamingArgs
+from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.hash import shortHash
 from misaka.ai.utils.headers import headersToRecord
@@ -757,6 +758,7 @@ def stream(
             rawMetadata = read_field(read_field(getattr(error, "body", None), "metadata"), "raw")
             if rawMetadata and jsString(rawMetadata) not in output.errorMessage:
                 output.errorMessage += f"\n{jsString(rawMetadata)}"
+            recordEmptyProviderFailureDiagnostic(output, error)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:
