@@ -61,6 +61,7 @@ from misaka.ai.types import (
 )
 from misaka.ai.utils._streaming_args import StreamingArgs
 from misaka.ai.utils.abort_signals import combineAbortSignals
+from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.hash import shortHash
 from misaka.ai.utils.headers import headersToRecord
@@ -169,6 +170,7 @@ def stream(
         except Exception as error:  # noqa: BLE001 - every failure becomes the stream's error event
             output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
             output.errorMessage = _formatMistralError(error)
+            recordEmptyProviderFailureDiagnostic(output, error)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
 

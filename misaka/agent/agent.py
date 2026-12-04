@@ -516,6 +516,8 @@ class Agent:
             self._finishRun()
 
     async def _handleRunFailure(self, error: BaseException, aborted: bool) -> None:
+        from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
+
         failureMessage = AssistantMessage(
             content=[TextContent(text="")],
             api=self._state.model.api,
@@ -526,6 +528,7 @@ class Agent:
             errorMessage=errorMessage(error),
             timestamp=int(time.time() * 1000),
         )
+        recordEmptyProviderFailureDiagnostic(failureMessage, error)
         await self._processEvents(MessageStartEvent(message=failureMessage))
         await self._processEvents(MessageEndEvent(message=failureMessage))
         await self._processEvents(TurnEndEvent(message=failureMessage, toolResults=[]))
@@ -569,8 +572,16 @@ class Agent:
                 self._state.pendingToolCalls = pendingToolCalls
 
             case "turn_end":
-                if read_field(event.message, "role") == "assistant" and read_field(event.message, "errorMessage"):
-                    self._state.errorMessage = read_field(event.message, "errorMessage")
+                if read_field(event.message, "role") == "assistant":
+                    from misaka.ai.utils.diagnostics import displayedRequestError
+
+                    detail = (
+                        displayedRequestError(event.message, "")
+                        if read_field(event.message, "stopReason") == "error"
+                        else read_field(event.message, "errorMessage")
+                    )
+                    if detail:
+                        self._state.errorMessage = detail
 
             case "agent_end":
                 self._state.streamingMessage = None

@@ -194,8 +194,15 @@ class WindowLO:
                 final = message
             stop = read_field(message, "stopReason")
             if stop in {"error", "aborted", "length"} and answer is None:
-                error = read_field(message, "errorMessage") or (
-                    output_limit_error(message) if stop == "length" else f"request {stop}")
+                from misaka.ai.utils.diagnostics import displayedRequestError
+
+                error = (
+                    displayedRequestError(message, f"request {stop}")
+                    if stop == "error"
+                    else read_field(message, "errorMessage") or (
+                        output_limit_error(message) if stop == "length" else f"request {stop}"
+                    )
+                )
             elif stop == "stop" and answer is None:
                 answer = "".join(read_field(part, "text", "") for part in read_field(message, "content", [])
                                  if read_field(part, "type") == "text")

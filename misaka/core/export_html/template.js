@@ -56,6 +56,21 @@
       // Label lookup (entryId -> label string)
       // Labels are stored in 'label' entries that reference their target via targetId
       const labelMap = new Map();
+
+      function displayedRequestError(msg, fallback) {
+        if (msg && typeof msg.errorMessage === 'string' && msg.errorMessage.trim()) {
+          return msg.errorMessage;
+        }
+        const diagnostics = msg && Array.isArray(msg.diagnostics) ? msg.diagnostics : [];
+        for (let i = diagnostics.length - 1; i >= 0; i--) {
+          const item = diagnostics[i];
+          if (item && item.type === 'provider_request_failure' && item.error) {
+            const name = typeof item.error.name === 'string' && item.error.name.trim() ? item.error.name : '';
+            return name || fallback;
+          }
+        }
+        return fallback;
+      }
       for (const entry of entries) {
         if (entry.type === 'label' && entry.targetId && entry.label) {
           labelMap.set(entry.targetId, entry.label);
@@ -659,8 +674,11 @@
               if (msg.stopReason === 'aborted') {
                 return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-muted">(aborted)</span>`;
               }
-              if (msg.errorMessage) {
-                return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(msg.errorMessage))}</span>`;
+              const errText = msg.stopReason === 'error'
+                ? displayedRequestError(msg, '')
+                : (typeof msg.errorMessage === 'string' && msg.errorMessage.trim() ? msg.errorMessage : '');
+              if (errText) {
+                return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(errText))}</span>`;
               }
               return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-muted">(no text)</span>`;
             }
@@ -1289,7 +1307,7 @@
             if (msg.stopReason === 'aborted') {
               html += '<div class="error-text">Aborted</div>';
             } else if (msg.stopReason === 'error') {
-              html += `<div class="error-text">Error: ${escapeHtml(msg.errorMessage || 'Unknown error')}</div>`;
+              html += `<div class="error-text">Error: ${escapeHtml(displayedRequestError(msg, 'Unknown error'))}</div>`;
             }
 
             html += '</div>';

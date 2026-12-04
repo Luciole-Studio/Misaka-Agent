@@ -66,12 +66,23 @@ description: {specialty}
 """
 
 
+_WINDOWS_RESERVED_NAMES = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
+
+
 def _valid(sid):
     return bool(re.fullmatch(r"[\w][\w.-]*", sid or "")) and sid not in {"last-order", "last_order"}
 
 
 def _valid_new(sid):
-    return _valid(sid) and sid.isascii()
+    if not (_valid(sid) and sid.isascii()) or sid.lower() in {"last-order", "last_order"}:
+        return False
+    if sys.platform == "win32":
+        return not sid.endswith(".") and sid.split(".", 1)[0].lower() not in _WINDOWS_RESERVED_NAMES
+    return True
 
 
 def roster_names(root=None):
@@ -128,7 +139,10 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
     if warn_elevated and (notice := elevation_notice(root)):
         print(notice, file=sys.stderr)
     if not _valid_new(sid):
-        return False, f"Invalid Sister ID '{sid}'; use letters, numbers, '.', '_', or '-', but not last-order."
+        return False, (
+            f"Invalid Sister ID '{sid}'; use ASCII letters, numbers, '.', '_', or '-', "
+            "and avoid the Last Order role names. On Windows, also avoid trailing dots and device names."
+        )
     prof = os.path.join(root, sid)
     if os.path.exists(prof):
         return False, f"Sister {sid} is already registered: {prof}"
@@ -229,6 +243,8 @@ def describe(sid, root=None, *, include_access_path=True):
     except PermissionError:
         message = str(ProfilePermissionError("read", path)) if include_access_path else "Permission denied reading DESCRIBE.md"
         return message, None
+    except UnicodeDecodeError as error:
+        return f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", None
     except OSError:
         return None, None
     try:

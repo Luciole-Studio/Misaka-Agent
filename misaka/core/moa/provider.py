@@ -465,7 +465,9 @@ async def _run_reference(slot, view, *, preset, options) -> tuple[str, str, Usag
     except Exception as exc:  # noqa: BLE001 - one advisor failure must not abort the turn
         return label, f"[failed: {exc}]", None, sent
     if msg.stopReason == "error":
-        return label, f"[failed: {msg.errorMessage or 'unknown error'}]", msg.usage, sent
+        from misaka.ai.utils.diagnostics import displayedRequestError
+
+        return label, f"[failed: {displayedRequestError(msg, 'unknown error')}]", msg.usage, sent
     return label, _message_text(msg) or "(empty response)", msg.usage, sent
 
 

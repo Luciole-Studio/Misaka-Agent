@@ -266,7 +266,9 @@ def _terminal_error(messages: list[dict[str, Any]]) -> str | None:
     reason = str(read_field(last, "stopReason", "") or "").casefold()
     if reason not in {"error", "aborted"}:
         return None
-    detail = read_field(last, "errorMessage")
+    from misaka.ai.utils.diagnostics import displayedRequestError
+
+    detail = displayedRequestError(last, f"request {reason}") if reason == "error" else read_field(last, "errorMessage")
     return str(detail or f"request {reason}")
 
 
@@ -734,8 +736,16 @@ async def _run_attached(parent_watch, *, file_scope=None) -> int:
         for message in reversed(verifier.state.messages):
             if str(read_field(message, "role", "")) != "assistant":
                 continue
-            if str(read_field(message, "stopReason", "")) in {"error", "aborted"}:
-                raise RuntimeError(str(read_field(message, "errorMessage", "hook model failed")))
+            stop_reason = str(read_field(message, "stopReason", ""))
+            if stop_reason in {"error", "aborted"}:
+                from misaka.ai.utils.diagnostics import displayedRequestError
+
+                detail = (
+                    displayedRequestError(message, "hook model failed")
+                    if stop_reason == "error"
+                    else read_field(message, "errorMessage") or "hook model failed"
+                )
+                raise RuntimeError(str(detail))
             return "".join(
                 str(read_field(block, "text", ""))
                 for block in (read_field(message, "content", []) or [])
@@ -907,13 +917,18 @@ async def _run_attached(parent_watch, *, file_scope=None) -> int:
 
         terminal_error = _terminal_error(messages)
         retry_stop = None
+        policy_error = None
         if terminal_error:
-            turn_error = f"{turn_error}; {terminal_error}" if turn_error else terminal_error
             if card:
                 last = next((item for item in reversed(session.state.messages)
                              if read_field(item, "role") == "assistant"), None)
                 if read_field(last, "stopReason") == "error":
                     retry_stop = read_field(last, "retryStop")
+                if read_field(messages[-1], "stopReason") == "error":
+                    raw = read_field(messages[-1], "errorMessage") or "request error"
+                    if raw != terminal_error:
+                        policy_error = f"{turn_error}; {raw}" if turn_error else raw
+            turn_error = f"{turn_error}; {terminal_error}" if turn_error else terminal_error
 
         if progress_jobs:
             await asyncio.gather(*progress_jobs, return_exceptions=True)
@@ -932,6 +947,8 @@ async def _run_attached(parent_watch, *, file_scope=None) -> int:
         except Exception as exc:  # noqa: BLE001
             detail = f"sidecar write failed: {type(exc).__name__}: {exc}"
             turn_error = f"{turn_error}; {detail}" if turn_error else detail
+            if policy_error is not None:
+                policy_error = f"{policy_error}; {detail}"
 
         _emit(
             {
@@ -939,6 +956,7 @@ async def _run_attached(parent_watch, *, file_scope=None) -> int:
                 "turnId": turn_id,
                 "messagesFile": messages_file,
                 "error": turn_error,
+                **({"policyError": policy_error} if policy_error is not None else {}),
                 **({"retryStop": retry_stop} if retry_stop else {}),
             }
         )

@@ -315,9 +315,12 @@ def streamProxy(model: Model, context: TranscriptContext, options: ProxyStreamOp
 
             stream.end()
         except Exception as error:  # noqa: BLE001 - every request failure is an error event
+            from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
+
             reason: Literal["aborted", "error"] = "aborted" if signal_aborted(signal) else "error"
             partial.stopReason = reason
             partial.errorMessage = errorMessage(error)
+            recordEmptyProviderFailureDiagnostic(partial, error)
             stream.push(ErrorEvent(reason=reason, error=partial), cause=error)
             stream.end()
         finally:

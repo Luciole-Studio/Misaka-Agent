@@ -176,7 +176,13 @@ async def runPrintMode(runtime_host: Any, options: PrintModeOptions | dict[str, 
             if _message_role(last_message) == "assistant":
                 stop_reason = read_field(last_message, "stopReason")
                 if stop_reason in {"error", "aborted"}:
-                    print(read_field(last_message, "errorMessage") or f"Request {stop_reason}", file=sys.stderr)
+                    from misaka.ai.utils.diagnostics import displayedRequestError
+                    detail = (
+                        displayedRequestError(last_message, f"Request {stop_reason}")
+                        if stop_reason == "error"
+                        else read_field(last_message, "errorMessage") or f"Request {stop_reason}"
+                    )
+                    print(detail, file=sys.stderr)
                     return 1
                 for content in _message_content(last_message) or []:
                     if _content_type(content) == "text":
