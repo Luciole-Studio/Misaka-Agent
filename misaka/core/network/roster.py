@@ -4,9 +4,16 @@ import os
 import re
 import shutil
 import sys
+import uuid
 
 from misaka.config import home, profiles
-from misaka.config.product import CFG, current_config
+from misaka.config.product import (
+    CFG,
+    SISTER_STAGING_PREFIX,
+    ProfilePermissionError,
+    current_config,
+    sisters,
+)
 from misaka.core.moments import CoreCommand
 
 ROOT = CFG["profiles_root"]
@@ -51,17 +58,11 @@ You are Sister {sid} of the MISAKA Network.
 """
 
 DESCRIBE_TEMPLATE = """---
+# Last Order uses this one-line summary to choose a Sister for a task.
 description: {specialty}
+# Describe expertise and suitable tasks in the body below. The Sister's personality belongs in SOUL.md.
 ---
-# Misaka {sid} · Capability profile
-
-Last Order reads this file to decide which tasks fit this Sister. Put personality in `SOUL.md`.
-
-## Areas of responsibility
-- {specialty_line}
-
-## Good and poor task fits
-- Add concrete routing guidance here.
+{specialty_line}
 """
 
 
@@ -74,10 +75,33 @@ def _valid_new(sid):
 
 
 def roster_names(root=None):
-    root = root or ROOT
-    if not os.path.isdir(root):
-        return []
-    return sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+    return sorted(sisters(root or ROOT))
+
+
+def _windows_elevated():
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    # TOKEN_QUERY on the current process pseudo-handle; TokenElevation (20) is one DWORD.
+    token = wintypes.HANDLE()
+    api = ctypes.windll.advapi32
+    if not api.OpenProcessToken(wintypes.HANDLE(-1), 0x0008, ctypes.byref(token)):
+        return False
+    try:
+        elevated, length = wintypes.DWORD(), wintypes.DWORD()
+        ok = api.GetTokenInformation(token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(length))
+        return bool(ok and elevated.value)
+    finally:
+        ctypes.windll.kernel32.CloseHandle(token)
+
+
+def elevation_notice(root):
+    if _windows_elevated():
+        return (f"This Windows process is elevated. Use a regular terminal to create Sisters in {os.path.abspath(root)}; "
+                "depending on inherited permissions, File Explorer may be unable to open their profiles.")
+    return None
 
 
 def card_counts(sid, db_path=None):
@@ -98,9 +122,11 @@ def card_counts(sid, db_path=None):
         con.close()
 
 
-def create_sister(sid, root=None, specialty=None, model=None, thinking=None, runtime=None):
+def create_sister(sid, root=None, specialty=None, model=None, thinking=None, runtime=None, *, warn_elevated=True):
     """Create a Sister profile and return ``(success, message)``."""
     root = root or ROOT
+    if warn_elevated and (notice := elevation_notice(root)):
+        print(notice, file=sys.stderr)
     if not _valid_new(sid):
         return False, f"Invalid Sister ID '{sid}'; use letters, numbers, '.', '_', or '-', but not last-order."
     prof = os.path.join(root, sid)
@@ -117,17 +143,51 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
         if thinking not in VALID_THINKING_LEVELS:
             return False, (f"Sister {sid} was not created: unknown thinking level {thinking!r} "
                            f"(choose {', '.join(VALID_THINKING_LEVELS)})")
-    os.makedirs(os.path.join(prof, "skills"))
+    # Create with normal inherited permissions in the same parent. Only publish complete profiles.
+    stage_name = SISTER_STAGING_PREFIX + uuid.uuid4().hex
+    stage = os.path.join(root, stage_name)
+    staged = False
+    try:
+        os.makedirs(root, exist_ok=True)
+        os.mkdir(stage)
+        staged = True
+        ok, note = _write_sister(sid, root, stage_name, specialty, pin, thinking)
+        if not ok:
+            return False, note.replace(stage, prof)
+        if os.path.lexists(prof):
+            return False, f"Sister {sid} is already registered: {prof}"
+        os.rename(stage, prof)
+        staged = False
+    except PermissionError as error:
+        path = os.fsdecode(error.filename or prof).replace(stage, prof)
+        return False, str(ProfilePermissionError("write Sister profile at", path))
+    except OSError:
+        if os.path.lexists(prof):
+            return False, f"Sister {sid} is already registered: {prof}"
+        raise
+    finally:
+        if staged:
+            shutil.rmtree(stage, ignore_errors=True)
+    return True, (
+        f"Sister {sid} was added to the roster. {note}Profile: {prof} -- "
+        f"DESCRIBE.md (what Last Order routes to her), SOUL.md (her voice), "
+        f"settings.json (her pinned model, her default thinking level; /model and "
+        f"/thinking with Ctrl+S in her window write them), mcp.json (her MCP servers), "
+        f"skills/ (link skills here). Use /sister {sid} to switch to this Sister."
+    )
+
+
+def _write_sister(sid, root, stage_name, specialty, pin, thinking):
+    prof = os.path.join(root, stage_name)
+    os.mkdir(os.path.join(prof, "skills"))
     specialty = (specialty or "").strip()
     with open(os.path.join(prof, "SOUL.md"), "w", encoding="utf-8") as f:
         f.write(SOUL_TEMPLATE.format(sid=sid))
     with open(os.path.join(prof, "DESCRIBE.md"), "w", encoding="utf-8") as f:
         f.write(DESCRIBE_TEMPLATE.format(
-            sid=sid, specialty=json.dumps(specialty, ensure_ascii=False),
-            specialty_line=specialty or "Not specified yet."))
-    written, _body = describe(sid, root=os.path.dirname(prof))
+            specialty=json.dumps(specialty, ensure_ascii=False), specialty_line=specialty))
+    written, _body = describe(stage_name, root=root)
     if (written or "") != specialty:
-        shutil.rmtree(prof, ignore_errors=True)
         return False, (f"Sister {sid} was not created: her DESCRIBE.md did not read back "
                        f"({written or 'no description'}).")
     pinned = ""
@@ -137,24 +197,14 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
     if thinking:
         profiles.persist_role_thinking_level(prof, thinking)
         pinned += f"Default thinking level: {thinking}. "
-    return True, (
-        f"Sister {sid} was added to the roster. {pinned}Profile: {prof} -- "
-        f"DESCRIBE.md (what Last Order routes to her), SOUL.md (her voice), "
-        f"settings.json (her pinned model, her default thinking level; /model and "
-        f"/thinking with Ctrl+S in her window write them), mcp.json (her MCP servers), "
-        f"skills/ (link skills here). Use /sister {sid} to switch to this Sister."
-    )
+    return True, pinned
 
 
-def _read_by_hand(path):
+def _read_by_hand(raw):
     """``(description, body)`` of a DESCRIBE.md whose frontmatter YAML could not parse, read as
     plain text: the ``description:`` line, and everything after the closing ``---``. 0.18.7 kept
     the description and dropped the body, so Last Order routed the Sister without her profile."""
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            lines = f.read().split("\n")
-    except OSError:
-        return None, None
+    lines = raw.split("\n")
     if not lines or lines[0].strip() != "---":
         return None, None
     description = None
@@ -169,17 +219,22 @@ def _read_by_hand(path):
     return None, None
 
 
-def describe(sid, root=None):
+def describe(sid, root=None, *, include_access_path=True):
     """Return the short description and body from DESCRIBE.md."""
     from misaka.utils.frontmatter import parseFrontmatter
     path = os.path.join(root or ROOT, sid, "DESCRIBE.md")
     try:
         with open(path, encoding="utf-8-sig") as f:
-            parsed = parseFrontmatter(f.read())
+            raw = f.read()
+    except PermissionError:
+        message = str(ProfilePermissionError("read", path)) if include_access_path else "Permission denied reading DESCRIBE.md"
+        return message, None
     except OSError:
         return None, None
+    try:
+        parsed = parseFrontmatter(raw)
     except ValueError as error:
-        description, body = _read_by_hand(path)
+        description, body = _read_by_hand(raw)
         return description or f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", body
     desc = str(parsed.frontmatter.get("description") or "").strip()
     return desc or None, parsed.body.strip() or None
@@ -188,7 +243,7 @@ def describe(sid, root=None):
 def describe_line(sid, root=None):
     """Return a concise roster description."""
     from misaka.core.skills.index import truncate_skill_description
-    desc, _ = describe(sid, root)
+    desc, _ = describe(sid, root, include_access_path=False)
     return truncate_skill_description(desc) if desc else None
 
 
@@ -210,10 +265,20 @@ def _ally_entry(ally):
 
 def coordinator_profile(entry):
     """LO's routing summary, without mutating the internal capability catalog."""
+    body = (entry.get("profile") or "").strip()
+    old_intro = (
+        f"# Misaka {entry['id']} · Capability profile\n\n"
+        "Last Order reads this file to decide which tasks fit this Sister. Put personality in `SOUL.md`."
+    )
+    if body == old_intro or body.startswith(old_intro + "\n"):
+        body = body[len(old_intro):].lstrip("\n")
+        body = body.removeprefix("## Areas of responsibility\n").removeprefix("- Not specified yet.\n")
+        body = re.sub(r"(?m)^## Good and poor task fits\n- Add concrete routing guidance here\.$", "", body,
+                      count=1).strip()
     return {
         "id": entry["id"],
         "description": entry.get("description") or "",
-        "profile_preview": (entry.get("profile") or "").strip()[:200],
+        "profile_preview": body[:200],
     }
 
 
@@ -223,7 +288,7 @@ def routing_catalog(root=None):
     out = []
     for sid in roster_names(root):
         if _valid(sid):
-            description, body = describe(sid, root)
+            description, body = describe(sid, root, include_access_path=False)
             out.append(coordinator_profile({"id": sid, "description": description, "profile": body}))
     return out + [coordinator_profile(_ally_entry(ally)) for ally in allies().values()]
 
@@ -243,7 +308,7 @@ def capability_catalog(root=None, *, workspace=None, platform="cli"):
         if not _valid(sid):
             continue
         profile = os.path.join(root, sid)
-        description, body = describe(sid, root)
+        description, body = describe(sid, root, include_access_path=False)
         entries = index.runtime_build(layers.skill_roots(profile, cwd=workspace), platform=platform,
                                       detect=visibility.environment_detector(kind="card"))
         out.append({"id": sid, "description": description or "", "profile": body or "",
@@ -317,10 +382,13 @@ def commands():
         thinking = None if thinking_pick == DEFAULT_CHOICE else thinking_pick
         summary = (f"Specialty: {specialty.strip() or 'not specified'} | Model: {model or 'global default'}"
                    f" | Thinking: {thinking or 'global default'}")
+        if notice := elevation_notice(ROOT):
+            ctx.ui.notify(notice, "warning")
         if not await ctx.ui.confirm(f"Create Sister {sid}?", summary):
             ctx.ui.notify("Creation cancelled.", "info")
             return
-        ok, msg = create_sister(sid, specialty=specialty, model=model, thinking=thinking, runtime=runtime)
+        ok, msg = create_sister(sid, specialty=specialty, model=model, thinking=thinking, runtime=runtime,
+                                warn_elevated=False)
         ctx.ui.notify(msg, "info" if ok else "error")
 
     async def remove_cmd(args, ctx):

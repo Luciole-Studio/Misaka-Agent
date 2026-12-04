@@ -402,10 +402,15 @@ def review_tools(con, run, node, *, validate, session_file, round=1, forks=False
             plan = runs.action(con, run["id"], node["id"], runs.plan_key(round))
             if plan is None:
                 raise ValueError("There is no recorded plan to start; record one with misaka_research_assign first.")
-            runs.replace_action(con, run, node, runs.start_key(round),
-                                {"plan_tool_call_id": plan["tool_call_id"], "summary": payload["summary"]},
-                                session_file=path, tool_call_id=call_id)
-        return {"content": [{"type": "text", "text": "Started: the plan's research cards are being created now."}],
+            key = runs.start_key(round)
+            receipt = runs.action(con, run["id"], node["id"], key)
+            approved = receipt is not None and receipt["payload"].get("plan_tool_call_id") == plan["tool_call_id"]
+            if not approved:
+                runs.replace_action(con, run, node, key,
+                                    {"plan_tool_call_id": plan["tool_call_id"], "summary": payload["summary"]},
+                                    session_file=path, tool_call_id=call_id)
+        text = "The recorded plan already has approval." if approved else "Started: the plan's research cards are being created now."
+        return {"content": [{"type": "text", "text": text}],
                 "details": {"run_id": run["id"], "node_id": node["id"], "action_key": runs.start_key(round)}}
 
     async def withdraw(call_id, raw, _signal, _on_update, ctx):

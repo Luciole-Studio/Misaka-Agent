@@ -9,6 +9,7 @@ import os
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from time import monotonic
 
 from misaka.config import current_config, home, profiles, sessions, sisters
 
@@ -45,9 +46,11 @@ def resolve_session(session, who):
 
 
 def launch(who, model=None, cont=False, pick=False, session=None, read_only=False, catalog=None, attach=False, skills=None,
-           *, diagnostics=False):
+           *, diagnostics=False, expect_session_id=None):
     """Open chat; only the writable form assembles an agent. ``who=None`` means Last Order."""
     from misaka.core.session_manager import readSessionHeader
+    if expect_session_id is not None and not attach:
+        sys.exit("--expect-session-id requires --attach.")
     if not sys.stdin.isatty():
         sys.exit("misaka chat needs a terminal; stdin is not a TTY.\n"
                  "For a scripted, non-interactive turn use `misaka dm <who> \"<message>\"`.")
@@ -73,7 +76,7 @@ def launch(who, model=None, cont=False, pick=False, session=None, read_only=Fals
         screen = Conversation(ui, settings, os.getcwd())
         try:
             return asyncio.run(follow_session(screen, Path(path).expanduser().absolute(), catalog=bool(catalog),
-                                             **({"attach": True} if attach else {})))
+                                             **({"attach": True, "expect_session_id": expect_session_id} if attach else {})))
         except KeyboardInterrupt:
             return 0
         except (OSError, ValueError) as error:
@@ -152,10 +155,47 @@ def read_session_snapshot(path):
     return header, buildContextEntries(entries)
 
 
-async def follow_session(screen, path, *, catalog=False, attach=False):
+def _path_stamp(path):
+    st = Path(path).stat()
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+async def _sync_disconnected_transcript(screen, saved_path, session_id, fallback_stamp):
+    if not saved_path or not os.path.isfile(saved_path):
+        return None, False
+    try:
+        current = _path_stamp(saved_path)
+    except OSError:
+        return None, False
+    if current == fallback_stamp:
+        return fallback_stamp, False
+    try:
+        info, entries = await asyncio.to_thread(read_session_snapshot, Path(saved_path))
+    except (OSError, ValueError):
+        return None, False
+    if info["id"] == session_id:
+        screen.updateEntries(entries)
+        return current, True
+    return current, False
+
+
+async def _attached_snapshot(record, session_id, cursor, stream_cursor):
+    from misaka.core.session_control import request
+
+    if (record.get("id") != session_id or not record.get("instance")
+            or not record.get("control") or record.get("state") == "saved"):
+        raise ValueError("No live input endpoint is registered for the original session.")
+    snapshot = await request(record, "snapshot", cursor=cursor, stream_cursor=stream_cursor)
+    if not isinstance(snapshot, dict) or snapshot.get("id") != session_id:
+        raise ValueError("The input endpoint belongs to another session.")
+    return _display_value(snapshot)
+
+
+async def follow_session(screen, path, *, catalog=False, attach=False, expect_session_id=None):
     """One conversation screen; attach sends input to its owner, history only reads."""
     from misaka.core.keybindings import KeybindingsManager
     from misaka.core.platform import processes
+    from misaka.core.research.recovery import for_session_file, is_node_session_path
     from misaka.core.settings_manager import SettingsManager
     from misaka.modes.interactive.components.keybinding_hints import keyHint
     from misaka.modes.interactive.theme.theme import initTheme, theme
@@ -173,42 +213,173 @@ async def follow_session(screen, path, *, catalog=False, attach=False):
         keyHint("app.tools.expand", "tools"), keyHint("app.thinking.toggle", "thinking"),
         "Ctrl+C/D closes window",
     ))
+    disconnected_footer = "Original owner disconnected · reconnecting · Ctrl+C/D detaches"
     screen.footer = Text("", 1, 1)
-    owner, cursor, stream_cursor, sending = None, None, None, set()
+    owner, pending_initial, cursor, stream_cursor, sending = None, None, None, None, set()
+    stamp = fallback_stamp = session_id = None
+    saved_path = None
+    recovery_hint = None
+    hint_checked = False
+    next_hint_check = 0.0
     receipt = ""
+    unconfirmed = {}
+    last_notice = None
+    last_footer = None
+
+    def show_notice(status=""):
+        nonlocal last_notice
+        active_receipt = "\n".join(
+            f"Delivery unconfirmed: {reason}. No automatic retry.\nInput: {text}"
+            for text, reason in unconfirmed.values()
+        ) or receipt
+        rendered = _display_value("\n".join(text for text in (status, active_receipt) if text))
+        if rendered == last_notice:
+            return False
+        last_notice = rendered
+        notice.setText(rendered)
+        return True
+
+    def set_footer(text):
+        nonlocal last_footer
+        if text == last_footer:
+            return False
+        last_footer = text
+        screen.footer.setText(theme.fg("dim", text))
+        return True
+
     if attach:
         from misaka.core.session_catalog import _object, owner_record
         from misaka.core.session_control import request
+        from misaka.core.session_manager import readSessionHeader
         from misaka.modes.interactive.components.custom_editor import CustomEditor
         from misaka.modes.interactive.theme.theme import getEditorTheme
 
-        owner = _display_value(_object(path) if catalog else owner_record(path))
-        if not owner.get("control") or owner.get("state") == "saved":
+        read_owner = _object if catalog else owner_record
+        initial = await asyncio.to_thread(read_owner, path)
+        session_id = initial.get("id")
+        if expect_session_id is not None and session_id != expect_session_id:
+            raise ValueError("The selected owner no longer matches the original session.")
+        if (not session_id or not initial.get("instance")
+                or not initial.get("control") or initial.get("state") == "saved"):
             raise ValueError("This session has no live input endpoint; open its saved history instead.")
+        saved_path = initial.get("path") if catalog else path
+        if saved_path:
+            header_id = (await asyncio.to_thread(readSessionHeader, str(saved_path))).get("id")
+            if header_id and header_id != session_id:
+                raise ValueError("The saved transcript no longer matches the original session.")
+        pending_initial = initial
         screen.editor = CustomEditor(screen.ui, getEditorTheme(), keybindings)
         screen.editorContainer.addChild(screen.editor)
         screen.ui.setFocus(screen.editor)
         footer_text = "Original session · Enter sends/steers · /pause /resume · Ctrl+C/D detaches"
 
-        async def submit(text):
+        async def submit(target, text, previous):
             nonlocal receipt
             try:
                 operation = text.strip()[1:] if text.strip() in {"/pause", "/resume"} else "input"
-                receipt = await request(owner, operation, **({"text": text} if operation == "input" else {}))
+                receipt = await request(target, operation, **({"text": text} if operation == "input" else {}))
+                unconfirmed.pop(previous, None)
             except (OSError, ValueError, KeyError, TimeoutError) as error:
-                receipt = f"Delivery unconfirmed: {error or 'owner timed out'}. No automatic retry.\nInput: {text}"
+                unconfirmed[object()] = (text, str(error) or "owner timed out")
+                receipt = ""
                 if not screen.editor.getText():
                     screen.editor.setText(text)
-            notice.setText(_display_value(receipt))
+            show_notice()
             screen.ui.requestRender()
 
         def send(text):
-            task = asyncio.create_task(submit(text))
+            if owner is None:
+                if not screen.editor.getText():
+                    screen.editor.setText(text)
+                show_notice("Input was not sent. Reconnecting to the original session.")
+                screen.ui.requestRender()
+                return
+            # A delayed input keeps the instance the user was viewing when they pressed Enter.
+            # Only an explicit resend may clear a receipt that was already uncertain when Enter was pressed.
+            previous = next((key for key, (sent, _) in unconfirmed.items() if sent == text), None)
+            task = asyncio.create_task(submit(owner, text, previous))
             sending.add(task)
             task.add_done_callback(sending.discard)
 
         screen.editor.onSubmit = send
     screen.mount()
+
+    def apply_read_only_header(info):
+        nonlocal session_id
+        screen.cwd = info.get("cwd") or str(path.parent)
+        screen.settingsManager = SettingsManager.create(screen.cwd)
+        initTheme(screen.settingsManager.getTheme())
+        setCapabilityOverrides(screen.settingsManager.getTerminalCapabilityOverrides())
+        screen.hideThinkingBlock = screen.settingsManager.getHideThinkingBlock()
+        screen.outputPad = screen.settingsManager.getOutputPad()
+        screen.updateEntries([])
+        session_id = info["id"]
+        header.setText(theme.fg("accent", f"Session {session_id}") + f"\n{screen.cwd}")
+
+    async def poll_attached():
+        nonlocal owner, pending_initial, cursor, stream_cursor, saved_path
+        nonlocal recovery_hint, hint_checked, receipt, fallback_stamp
+        if owner is not None:
+            record = owner
+        elif pending_initial is not None:
+            record, pending_initial = pending_initial, None
+        else:
+            record = await asyncio.to_thread(read_owner, path)
+        snapshot = await _attached_snapshot(record, session_id, cursor, stream_cursor)
+        if owner is None:
+            receipt = ""
+        owner = record
+        fallback_stamp = None
+        recovery_hint = None
+        hint_checked = False
+        if catalog and record.get("path"):
+            saved_path = record["path"]
+        cursor = snapshot["cursor"]
+        if snapshot["entries"] is not None:
+            screen.updateEntries(snapshot["entries"])
+        if snapshot["stream_cursor"] != stream_cursor:
+            screen.updateStreaming(snapshot["streaming"])
+            stream_cursor = snapshot["stream_cursor"]
+        workflow = snapshot["workflow"]
+        phase = (f" · research {workflow['run_phase']} ({workflow['run_status']})"
+                 f" · depth {workflow['depth']} · node {workflow['node_phase']}" if workflow else "")
+        state = "pause requested" if snapshot["paused"] else snapshot["state"]
+        header.setText(f"{_display_value(owner.get('role', 'Session'))} · session {state}{phase}\n{snapshot['cwd']}")
+        queued = snapshot["steering"] + snapshot["follow_up"]
+        show_notice(snapshot["error"] or ("Queued for original session:\n" + "\n".join(queued) if queued else ""))
+        set_footer(footer_text)
+        screen.ui.requestRender()
+
+    async def poll_read_only():
+        nonlocal stamp, recovery_hint, next_hint_check
+        current = _path_stamp(path)
+        changed = current != stamp or catalog
+        if changed:
+            if catalog:
+                record = _display_value(json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8")))
+                if not isinstance(record, dict):
+                    raise ValueError("Invalid session catalog record")
+                state = (record.get("state") if processes.identity_is_alive(record.get("pid"), record.get("identity"))
+                         else "ended")
+                header.setText(f"{record.get('role')} · {record.get('kind')} · {state}")
+                show_notice("Ephemeral session: message history is not saved.")
+            else:
+                info, entries = await asyncio.to_thread(read_session_snapshot, path)
+                if info["id"] != session_id:
+                    recovery_hint = _display_value(await for_session_file(path))
+                    next_hint_check = monotonic() + 5
+                    apply_read_only_header(info)
+                screen.updateEntries(entries)
+                show_notice(recovery_hint or ("" if screen.chatContainer.children else "Waiting for saved messages…"))
+            stamp = current
+        if not catalog and (recovery_hint or is_node_session_path(path)) and monotonic() >= next_hint_check:
+            updated_hint = _display_value(await for_session_file(path))
+            next_hint_check = monotonic() + 5
+            if updated_hint != recovery_hint:
+                recovery_hint = updated_hint
+                show_notice(recovery_hint or ("" if screen.chatContainer.children else "Waiting for saved messages…"))
+                changed = True
+        return changed
 
     def on_input(data):
         if matchesKey(data, "ctrl+c") or matchesKey(data, "ctrl+d"):
@@ -222,29 +393,12 @@ async def follow_session(screen, path, *, catalog=False, attach=False):
         return {"consume": True}
 
     unsubscribe = screen.ui.addInputListener(on_input)
-    stamp = session_id = None
     started = False
     try:
         while not closed.is_set():
             try:
-                if owner is not None:
-                    snapshot = _display_value(await request(owner, "snapshot", cursor=cursor,
-                                                            stream_cursor=stream_cursor))
-                    cursor = snapshot["cursor"]
-                    if snapshot["entries"] is not None:
-                        screen.updateEntries(snapshot["entries"])
-                    if snapshot["stream_cursor"] != stream_cursor:
-                        screen.updateStreaming(snapshot["streaming"])
-                        stream_cursor = snapshot["stream_cursor"]
-                    workflow = snapshot["workflow"]
-                    phase = (f" · research {workflow['run_phase']} ({workflow['run_status']})"
-                             f" · depth {workflow['depth']} · node {workflow['node_phase']}" if workflow else "")
-                    state = "pause requested" if snapshot["paused"] else snapshot["state"]
-                    header.setText(f"{owner.get('role', 'Session')} · session {state}{phase}\n{snapshot['cwd']}")
-                    queued = snapshot["steering"] + snapshot["follow_up"]
-                    notice.setText(snapshot["error"] or ("Queued for original session:\n" + "\n".join(queued) if queued else receipt))
-                    screen.footer.setText(theme.fg("dim", footer_text))
-                    screen.ui.requestRender()
+                if attach:
+                    await poll_attached()
                     if not started:
                         screen.ui.start()
                         started = True
@@ -253,55 +407,34 @@ async def follow_session(screen, path, *, catalog=False, attach=False):
                     except TimeoutError:
                         pass
                     continue
-                stat = path.stat()
-                current = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-                changed = current != stamp or catalog
-                if changed:
-                    if catalog:
-                        record = _display_value(json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8")))
-                        if not isinstance(record, dict):
-                            raise ValueError("Invalid session catalog record")
-                        state = (record.get("state") if processes.identity_is_alive(record.get("pid"), record.get("identity"))
-                                 else "ended")
-                        header.setText(f"{record.get('role')} · {record.get('kind')} · {state}")
-                        notice.setText("Ephemeral session: message history is not saved.")
-                    else:
-                        info, entries = await asyncio.to_thread(read_session_snapshot, path)
-                        if info["id"] != session_id:
-                            screen.cwd = info.get("cwd") or str(path.parent)
-                            screen.settingsManager = SettingsManager.create(screen.cwd)
-                            initTheme(screen.settingsManager.getTheme())
-                            setCapabilityOverrides(screen.settingsManager.getTerminalCapabilityOverrides())
-                            screen.hideThinkingBlock = screen.settingsManager.getHideThinkingBlock()
-                            screen.outputPad = screen.settingsManager.getOutputPad()
-                            screen.updateEntries([])
-                            session_id = info["id"]
-                            header.setText(theme.fg("accent", f"Session {session_id}") + f"\n{screen.cwd}")
-                        screen.updateEntries(entries)
-                        notice.setText("" if screen.chatContainer.children else "Waiting for saved messages…")
-                    stamp = current
+                changed = await poll_read_only()
             except (OSError, ValueError, KeyError, TimeoutError) as error:
                 stamp = None
-                changed = True
+                had_stream = stream_cursor is not None
                 screen.updateStreaming(None)
                 stream_cursor = None
-                if owner is not None and not os.path.exists(str(owner.get("control") or "")):
-                    notice.setText("The original session has ended; this is its saved conversation, read-only. "
-                                   "Nothing typed here can reach it any more.")
-                else:
-                    notice.setText(_display_value(f"Session unavailable: {error}"))
-                if owner is not None:
-                    screen.footer.setText(theme.fg("dim", "Original owner disconnected · reopen from Sessions · Ctrl+C/D detaches"))
-                    saved = owner.get("path")
-                    if saved and os.path.isfile(saved):
-                        try:
-                            _info, entries = await asyncio.to_thread(read_session_snapshot, Path(saved))
-                            screen.updateEntries(entries)
-                        except (OSError, ValueError):
-                            pass
+                changed = had_stream or not started
+                if attach:
+                    disconnected = owner is not None
+                    owner = cursor = None
+                    receipt = ""
+                    if saved_path and (disconnected or not hint_checked or monotonic() >= next_hint_check):
+                        recovery_hint = await for_session_file(saved_path)
+                        hint_checked = True
+                        next_hint_check = monotonic() + 5
+                    if set_footer(disconnected_footer) or disconnected:
+                        changed = True
+                    fallback_stamp, updated_entries = await _sync_disconnected_transcript(
+                        screen, saved_path, session_id, fallback_stamp
+                    )
+                    if updated_entries:
+                        changed = True
+                unavailable = f"Session unavailable: {error}"
+                if show_notice(f"{unavailable}\n{recovery_hint}" if recovery_hint else unavailable):
+                    changed = True
             if changed:
-                if owner is None:
-                    screen.footer.setText(theme.fg("dim", footer_text))
+                if not attach:
+                    set_footer(footer_text)
                 screen.ui.requestRender()
             if not started:
                 screen.ui.start()

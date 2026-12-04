@@ -172,7 +172,10 @@ from misaka.utils.shell import killTrackedDetachedChildren
 from misaka.utils.tools_manager import ToolStatus, ensureTool
 from misaka.utils.values import maybe_await, read_field, signal_aborted
 
-from .components.assistant_message import AssistantMessageComponent
+from .components.assistant_message import (
+    AssistantMessageComponent,
+    displayedRequestError,
+)
 from .components.bash_execution import BashExecutionComponent
 from .components.branch_summary_message import BranchSummaryMessageComponent
 from .components.compaction_summary_message import CompactionSummaryMessageComponent
@@ -3471,7 +3474,7 @@ class InteractiveMode:
 
                     if read_field(self.streamingMessage, "stopReason") in ("aborted", "error"):
                         if not errorMessage:
-                            errorMessage = read_field(self.streamingMessage, "errorMessage") or "Error"
+                            errorMessage = displayedRequestError(self.streamingMessage)
                         for pendingComponent in self.pendingTools.values():
                             pendingComponent.updateResult(
                                 {"content": [{"type": "text", "text": errorMessage}], "isError": True}
@@ -3941,7 +3944,7 @@ class InteractiveMode:
                                     else "Operation aborted"
                                 )
                             else:
-                                errorMessage = read_field(message, "errorMessage") or "Error"
+                                errorMessage = displayedRequestError(message)
                             toolComponent.updateResult(
                                 {"content": [{"type": "text", "text": errorMessage}], "isError": True}
                             )

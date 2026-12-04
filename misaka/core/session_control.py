@@ -155,6 +155,10 @@ class SessionControl:
 
     async def _execute(self, command):
         operation = command.get("operation")
+        if operation == "probe":
+            # _serve already fenced this request by session, catalog instance and active workflow owner.
+            return {"id": self.session.sessionId, "instance": self.catalog.instance, "accepting": self.accepting,
+                    "workflow": self.describe()}
         if operation == "snapshot":
             manager = self.session.sessionManager
             cursor = [manager.getLeafId(), len(manager.getEntries())]

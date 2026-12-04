@@ -126,6 +126,7 @@ def _parser(extension_commands=None):
     source = ch.add_mutually_exclusive_group()
     source.add_argument("--session", help="Open a session by path or UUID prefix")
     source.add_argument("--catalog", help="With --attach/--read-only: locate an unsaved session")
+    ch.add_argument("--expect-session-id", metavar="ID", help=argparse.SUPPRESS)
     access = ch.add_mutually_exclusive_group()
     access.add_argument("--attach", action="store_true", help="Send input to the original live session, without starting another agent")
     access.add_argument("--read-only", action="store_true",
@@ -262,6 +263,7 @@ def _cmd_chat(args):
     from misaka.cli import chat
     return chat.launch(args.as_agent, model=args.model, cont=args.cont, pick=args.pick,
                        session=args.session, read_only=args.read_only, catalog=args.catalog, attach=args.attach,
+                       **({"expect_session_id": args.expect_session_id} if getattr(args, "expect_session_id", None) else {}),
                        **({"diagnostics": True} if getattr(args, "diagnostics", False) else {}),
                        **({"skills": args.skills} if args.skills else {}))
 
@@ -992,10 +994,11 @@ def main(argv=None):
         from misaka import extensions
         _parser(extensions.commands()).parse_args(argv)
     args = _parser().parse_args(argv)
+    from misaka.config.product import ProfilePermissionError
     from misaka.core.skills.layers import SkillsConfigError
 
     try:
         return COMMANDS[args.cmd](args)
-    except SkillsConfigError as error:
+    except (SkillsConfigError, ProfilePermissionError) as error:
         print(f"misaka: {error}", file=sys.stderr)
         return 1
