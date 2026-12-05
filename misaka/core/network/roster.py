@@ -5,6 +5,8 @@ import re
 import shutil
 import sys
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from misaka.config import home, profiles
 from misaka.config.product import (
@@ -108,8 +110,21 @@ def _windows_elevated():
         ctypes.windll.kernel32.CloseHandle(token)
 
 
+_confirmed_root = ContextVar("confirmed_sister_profile_root", default=None)
+
+
+@contextmanager
+def confirmed_elevation(root):
+    """Share the CLI's explicit confirmation with its nested wizard or Sister creation."""
+    token = _confirmed_root.set(os.path.abspath(root))
+    try:
+        yield
+    finally:
+        _confirmed_root.reset(token)
+
+
 def elevation_notice(root):
-    if _windows_elevated():
+    if os.path.abspath(root) != _confirmed_root.get() and _windows_elevated():
         return (f"This Windows process is elevated. Use a regular terminal to create Sisters in {os.path.abspath(root)}; "
                 "depending on inherited permissions, File Explorer may be unable to open their profiles.")
     return None

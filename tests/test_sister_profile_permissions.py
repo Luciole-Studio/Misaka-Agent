@@ -1,6 +1,7 @@
 """Creation and permission feedback for personal Sister directories."""
 
 import builtins
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +10,133 @@ import pytest
 from misaka.cli import setup_wizard
 from misaka.config import product
 from misaka.core.network import roster
+
+
+@pytest.mark.parametrize("args,interactive", [
+    (["create", "Maeve"], False), (["setup", "sisters"], False), (["setup"], False),
+    (["setup", "--", "sisters"], False), (["setup", "--"], False),
+    (["create", "Maeve"], True), (["setup", "sisters"], True), ([], True),
+])
+def test_first_elevated_start_stops_before_creating_the_home(tmp_path, monkeypatch, capsys, args, interactive):
+    from misaka.cli import app
+    target = tmp_path / "fresh-home"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
+    monkeypatch.setattr(setup_wizard, "configured_anywhere", lambda: False)
+    monkeypatch.setattr(setup_wizard, "model_saved", lambda: False)
+    def decline(question):
+        assert interactive and not target.exists()
+        assert "[y/N]" in question
+        return ""
+    monkeypatch.setattr("builtins.input", decline)
+    assert app.main(["--offline", *args]) == 1
+    assert not target.exists()
+    error = capsys.readouterr().err
+    assert str(target / "profiles" / "sisters") in error and "regular terminal" in error
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_first_create_without_or_with_explicit_elevation_consent(tmp_path, monkeypatch, capsys, elevated):
+    from misaka.cli import app
+    target = tmp_path / "fresh-home"
+    root = target / "profiles" / "sisters"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "ROOT", str(root))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: elevated)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    prompts = []
+    def answer(question):
+        if "[y/N]" in question:
+            assert elevated and not target.exists()
+            prompts.append(question)
+            return "yes"
+        return ""
+    monkeypatch.setattr("builtins.input", answer)
+    with pytest.raises(SystemExit) as exit_info:
+        app.main(["--offline", "create", "Maeve"])
+    assert exit_info.value.code == 0
+    assert len(prompts) == int(elevated)
+    assert capsys.readouterr().err.count("elevated") == int(elevated)
+    assert roster.roster_names(root) == ["Maeve"]
+    assert (root / "Maeve" / "DESCRIBE.md").is_file()
+
+
+@pytest.mark.parametrize("args", [["setup", "sisters"], []])
+def test_explicit_consent_reaches_the_wizard_once(tmp_path, monkeypatch, capsys, args):
+    from misaka.cli import app
+    from misaka.ui.panel import ghostty
+
+    target = tmp_path / "fresh-home"
+    root = target / "profiles" / "sisters"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(setup_wizard, "configured_anywhere", lambda: False)
+    monkeypatch.setattr(setup_wizard, "model_saved", lambda: False)
+    monkeypatch.setattr(setup_wizard.ui, "run_steps", lambda steps: dict(steps)["Roles"]())
+    monkeypatch.setattr(setup_wizard.Wizard, "_sister_model", lambda self: None)
+    monkeypatch.setattr(setup_wizard.Wizard, "summary", lambda self: None)
+    monkeypatch.setattr(setup_wizard, "prompt_yes_no", lambda *args: False)
+    responses = iter(["Maeve", ""])
+    monkeypatch.setattr(setup_wizard, "prompt", lambda *args: next(responses))
+    monkeypatch.setattr(ghostty, "unavailable", lambda: None)
+    monkeypatch.setitem(app.COMMANDS, "panel", lambda args: 0)
+    def consent(question):
+        assert not target.exists() and "[y/N]" in question
+        return "y"
+    monkeypatch.setattr("builtins.input", consent)
+    if args:
+        with pytest.raises(SystemExit) as result:
+            app.main(args)
+        assert result.value.code == 0
+    else:
+        assert app.main(args) == 0
+    output = capsys.readouterr()
+    assert (output.out + output.err).count("This Windows process is elevated") == 1
+    assert roster.roster_names(root) == ["Maeve"]
+
+
+@pytest.mark.parametrize("command", [[], ["setup"], ["create"]])
+def test_help_does_not_create_profiles_or_request_consent(tmp_path, monkeypatch, command):
+    from misaka.cli import app
+    target = tmp_path / "fresh-home"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    with pytest.raises(SystemExit) as result:
+        app.main([*command, "--help"])
+    assert result.value.code == 0 and not target.exists()
+
+
+@pytest.mark.parametrize("args,configured,saved,expected", [
+    ([], True, False, ["panel"]), ([], False, True, ["model", "panel"]),
+    (["setup", "model"], False, False, ["model"]),
+])
+def test_startup_outside_the_roles_wizard_keeps_its_route(tmp_path, monkeypatch, args, configured, saved, expected):
+    from misaka.cli import app
+    from misaka.ui.panel import ghostty
+    target = tmp_path / "fresh-home"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda question: pytest.fail(question))
+    monkeypatch.setattr(setup_wizard, "configured_anywhere", lambda: configured)
+    monkeypatch.setattr(setup_wizard, "model_saved", lambda: saved)
+    calls = []
+    monkeypatch.setattr(setup_wizard, "run", lambda section: calls.append(section) or 0)
+    monkeypatch.setattr(ghostty, "unavailable", lambda: None)
+    monkeypatch.setitem(app.COMMANDS, "panel", lambda args: calls.append("panel") or 0)
+    if args:
+        with pytest.raises(SystemExit) as result:
+            app.main(args)
+        assert result.value.code == 0
+    else:
+        assert app.main([]) == 0
+    assert calls == expected
 
 
 @pytest.mark.parametrize("elevated", [False, True])

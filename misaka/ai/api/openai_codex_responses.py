@@ -379,30 +379,13 @@ def stream(
                     )
                     send = client.send(request, stream=True)
                     try:
-                        received = await _await_with_signal(
+                        return await _await_with_signal(
                             asyncio.wait_for(send, readTimeout) if readTimeout is not None else send, signal
                         )
                     except (TimeoutError, httpx.ReadTimeout) as error:
                         raise httpx.ReadTimeout(
                             f"Codex SSE response headers timed out after {httpTimeoutMs}ms", request=request
                         ) from error
-
-                    try:
-                        onResponse = _option(options, "onResponse")
-                        if onResponse:
-                            await maybe_await(
-                                onResponse({"status": received.status_code, "headers": headersToRecord(received.headers)}, model)
-                            )
-                        if received.is_success:
-                            return received
-                        try:
-                            body = await _await_with_signal(received.aread(), signal)
-                        except httpx.TransportError as error:
-                            raise _parseErrorResponse(received, b"") from error
-                        raise _parseErrorResponse(received, body)
-                    except BaseException:
-                        await received.aclose()
-                        raise
 
                 # Keep header failures and early disconnects on the same HTTP retry budget.
                 # Only the original exception can authorize a replay (including when closing fails).
@@ -421,14 +404,31 @@ def stream(
                         replayableFailure = error
                         raise
                     try:
+                        onResponse = _option(options, "onResponse")
+                        if onResponse:
+                            info = {"status": response.status_code, "headers": headersToRecord(response.headers)}
+                            await _callProviderCallback(onResponse, info, model)
+                        if not response.is_success:
+                            try:
+                                errorBody = await _await_with_signal(response.aread(), signal)
+                            except httpx.TransportError as error:
+                                replayableFailure = _parseErrorResponse(response, b"")
+                                raise replayableFailure from error
+                            replayableFailure = _parseErrorResponse(response, errorBody)
+                            raise replayableFailure
                         if response.status_code in (204, 205):
                             raise RuntimeError("No response body")
                         if not startEmitted:
                             startEmitted = True
                             stream.push(StartEvent(partial=output))
                         await _processStream(response, output, stream, model, grammarToolInputProperties, options, allowReplay)
+                    except _ProviderCallbackError:
+                        # Preserve the hook failure even if closing the interrupted response also fails.
+                        await _close_stream(response)
+                        raise
                     finally:
-                        await response.aclose()
+                        if not response.is_closed:
+                            await response.aclose()
 
                 await retryProviderRequest(streamAttempt, {
                     "maxRetries": _option(options, "maxRetries"),
@@ -451,7 +451,7 @@ def stream(
             else:
                 output.errorMessage = formatProviderError(normalizeProviderError(error))
                 recordEmptyProviderFailureDiagnostic(output, error)
-                if isinstance(error, _CodexProtocolError | _ProviderStreamEventCallbackError):
+                if isinstance(error, _CodexProtocolError | _ProviderCallbackError):
                     output.retryStop = "provider_terminal"
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
@@ -667,18 +667,22 @@ class _CodexProtocolError(RuntimeError):
         self.__cause__ = None if options is None else options.get("cause")
 
 
-class _ProviderStreamEventCallbackError(RuntimeError):
-    def __init__(self, cause: Any) -> None:
-        super().__init__(formatThrownValue(cause))
-        self.name = "ProviderStreamEventCallbackError"
-        self.__cause__ = cause if isinstance(cause, BaseException) else None
+class _ProviderCallbackError(RuntimeError):
+    """A caller's hook failed after the server replied."""
+
+
+async def _callProviderCallback(callback: Callable[[Any, Model], Any], payload: Any, model: Model) -> None:
+    try:
+        await maybe_await(callback(payload, model))
+    except Exception as error:
+        raise _ProviderCallbackError(formatThrownValue(error)) from error
 
 
 def _isCodexNonTransportError(error: Any) -> bool:
     return (
         isinstance(error, _CodexApiError)  # noqa: SIM101 - upstream spells out the three instanceof checks
         or isinstance(error, _CodexProtocolError)
-        or isinstance(error, _ProviderStreamEventCallbackError)
+        or isinstance(error, _ProviderCallbackError)
     )
 
 
@@ -714,12 +718,8 @@ async def _mapCodexEvents(
 ) -> AsyncIterator[dict[str, Any]]:
     try:
         async for event in events:
-            try:
-                if onProviderStreamEvent:
-                    await maybe_await(onProviderStreamEvent(event, model))
-            except Exception as error:
-                # Keep callback failures out of Codex's WebSocket retry and SSE fallback path.
-                raise _ProviderStreamEventCallbackError(error) from error
+            if onProviderStreamEvent:
+                await _callProviderCallback(onProviderStreamEvent, event, model)
             type = event["type"] if isinstance(event.get("type"), str) else None
             if not type:
                 continue

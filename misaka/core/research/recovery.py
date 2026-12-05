@@ -3,7 +3,8 @@
 import asyncio
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+from functools import cache
 from pathlib import Path
 
 from misaka.config import CFG, home
@@ -47,16 +48,14 @@ def _same_path(first, second):
     return bool(first and second and home.folded(first) == home.folded(second))
 
 
-def _gone(pid, identity):
-    if not pid and not identity:
-        return True
-    alive, reason = processes.explain_liveness(pid, identity)
+def _gone(liveness):
+    alive, reason = liveness
     return not alive and reason in {"pid gone", "status dead", "status zombie"}
 
 
-def _identities_agree(row, record):
+async def _identities_agree(row, record, liveness):
     pid, identity = record.get("pid"), record.get("identity")
-    if record.get("state") == "saved" or processes.explain_liveness(pid, identity) != (True, "alive"):
+    if record.get("state") == "saved" or await liveness(pid, identity) != (True, "alive"):
         return False
     if not row["runner_pid"] and not row["runner_identity"]:
         return True
@@ -78,7 +77,7 @@ def _verify_root_workflow(row, reply):
     return "live"
 
 
-async def _endpoint(row, record):
+async def _endpoint(row, record, driverless, liveness):
     path = row["session_file"]
     node_id = (await asyncio.to_thread(readSessionHeader, path)).get("id") if path else None
     if not node_id or not _same_path(path, row["plan_session"]):
@@ -98,8 +97,8 @@ async def _endpoint(row, record):
             pass  # The endpoint is absent; also check both recorded processes before offering recovery.
         except ValueError as error:
             # Older owners reject this new operation only after authenticating and checking they accept input.
-            if str(error) == "Unknown session operation: probe" and await asyncio.to_thread(_identities_agree, row, record):
-                return "unverified" if _same_path(path, row["root_session"]) and runs.driverless(row) else "live"
+            if str(error) == "Unknown session operation: probe" and await _identities_agree(row, record, liveness):
+                return "unverified" if _same_path(path, row["root_session"]) and driverless else "live"
             return "unverified"
         except (OSError, TimeoutError, KeyError):
             return "unverified"
@@ -109,91 +108,122 @@ async def _endpoint(row, record):
                 and reply.get("id") == node_id
                 and reply.get("instance") == record["instance"]
                 and reply.get("accepting") is True
-                and await asyncio.to_thread(_identities_agree, row, record)
+                and await _identities_agree(row, record, liveness)
             )
             if not matches:
                 return "unverified"
-            if _same_path(path, row["root_session"]) and runs.driverless(row):
+            if _same_path(path, row["root_session"]) and driverless:
                 return _verify_root_workflow(row, reply)
             return "live"
     if record and record["state"] != "saved":
         pid, identity = record.get("pid"), record.get("identity")
-        if not pid or not identity or not await asyncio.to_thread(_gone, pid, identity):
+        if not pid or not identity or not _gone(await liveness(pid, identity)):
             return "unverified"
     return "missing"
 
 
-def _workers_are_gone(con, row):
-    # A resume fences every worker in this run, including a live driver holding an expired lease
-    # and any child reserved before its PID was published.
-    if row["driver_lock"] and not runs._lease_holder_is_dead(row["driver_lock"]):
-        return False
+def _worker_claims(con, run_id):
+    """Snapshot every worker fenced by resume, including reservations without a PID."""
     workers = con.execute(
-        "SELECT id, session_file, runner_pid, runner_identity FROM research_execution WHERE run_id=? "
-        "AND (runner_key IS NOT NULL OR runner_pid IS NOT NULL OR runner_identity IS NOT NULL)",
-        (row["run_id"],),
+        "SELECT id, session_file, runner_key, runner_pid, runner_identity FROM research_execution WHERE run_id=? "
+        "AND (runner_key IS NOT NULL OR runner_pid IS NOT NULL OR runner_identity IS NOT NULL) ORDER BY id",
+        (run_id,),
     )
-    for worker in workers:
-        if worker["runner_pid"] or worker["runner_identity"]:
-            if not _gone(worker["runner_pid"], worker["runner_identity"]):
+    claims = tuple((w["id"], w["session_file"], w["runner_key"], w["runner_pid"], w["runner_identity"]) for w in workers)
+    # A root reservation belongs to the driver itself; a PID-less child may still be starting.
+    root = runs.root(con, run_id) if any(not pid and not identity for _, _, _, pid, identity in claims) else None
+    return claims, root["id"] if root else None
+
+
+async def _workers_gone(snapshot, root_session, liveness):
+    claims, root_id = snapshot
+    for nid, path, _, pid, identity in claims:
+        if pid or identity:
+            if not _gone(await liveness(pid, identity)):
                 return False
-            continue
-        # The root runs in the driver itself. Its normal reservation has no separate child PID.
-        if not _same_path(worker["session_file"], row["root_session"]):
-            return False
-        root = runs.root(con, row["run_id"])
-        if not root or root["id"] != worker["id"]:
+        elif nid != root_id or not _same_path(path, root_session):
             return False
     return True
 
 
-def _recheck_board(con, row):
-    current = _pending(con, "n.id=? AND n.run_id=?", (row["node_id"], row["run_id"]))
-    if not current:
-        return current, True
-    if current != [row]:
-        return current, True
-    return current, _workers_are_gone(con, row)
-
-
-async def _decision(recheck, row):
-    path = row["session_file"]
-    if not path:
-        return "unverified"
-    record = await asyncio.to_thread(session_catalog.owner_record, path, strict=True)
-    state = await _endpoint(row, record)
-    if state == "live":
+async def _recoverable_claims(read, row, liveness):
+    # An expired lease can still belong to a live driver.
+    lock = row["driver_lock"]
+    if lock and not await asyncio.to_thread(runs._lease_holder_is_dead, lock):
         return None
-    # IPC and process checks can overlap a takeover, a new registration or the user's approval.
-    current, workers_gone = await recheck(row)
-    if not current:
+    snapshot = await read(_worker_claims, row["run_id"])
+    if not row["root_session"] or not await _workers_gone(snapshot, row["root_session"], liveness):
         return None
-    if current != [row]:
-        return None if not runs.driverless(current[0]) else "unverified"
-    if await asyncio.to_thread(session_catalog.owner_record, path, strict=True) != record:
-        return "unverified"
-    if state == "unverified" or not runs.driverless(row):
-        return "unverified"
-    if not workers_gone:
-        return "unverified"
-    root = row["root_session"]
-    original = (await asyncio.to_thread(readSessionHeader, root)).get("id") if root else None
+    original = (await asyncio.to_thread(readSessionHeader, row["root_session"])).get("id")
     if not original or (row["origin_session"] and row["origin_session"] != original):
-        return "unverified"
-    return "interrupted"
+        return None
+    return snapshot
 
 
-async def _notices(recheck, rows):
-    outcomes = []
+def _final_rows(con, rows, states, claims):
+    # This read-only snapshot is taken after the last IPC, process and catalog check.
+    # Do not borrow another thread's transaction on the driver's shared Board connection.
+    with con.serialized() if hasattr(con, "serialized") else nullcontext():
+        con.execute("SAVEPOINT research_notice")
+        try:
+            same_workers = claims is not None and _worker_claims(con, rows[0]["run_id"]) == claims
+            current = [
+                _pending(con, "n.id=? AND n.run_id=?", (r["node_id"], r["run_id"])) if state != "live" else []
+                for r, state in zip(rows, states)
+            ]
+        finally:
+            con.execute("RELEASE research_notice")
+    return same_workers, current
+
+
+async def _notices(read, rows):
+    if not rows:
+        return None
+    # Both callers restrict a notice to one run. Keep process evidence only for this observation.
+    first = rows[0]
+    driverless = await asyncio.to_thread(runs.driverless, first)
+
+    @cache
+    def liveness(pid, identity):
+        return asyncio.create_task(asyncio.to_thread(processes.explain_liveness, pid, identity))
 
     async def inspect(row):
         try:
-            return await _decision(recheck, row)
+            record = await asyncio.to_thread(session_catalog.owner_record, row["session_file"], strict=True)
+            return await _endpoint(row, record, driverless, liveness), record
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
-            return "unverified"
+            return "unverified", None
 
+    endpoints = []
     for start in range(0, len(rows), 4):
-        outcomes.extend(await asyncio.gather(*(inspect(row) for row in rows[start : start + 4])))
+        endpoints.extend(await asyncio.gather(*(inspect(row) for row in rows[start : start + 4])))
+
+    states = [state for state, _ in endpoints]
+    if all(state == "live" for state in states):
+        return None
+    claims = None
+    if driverless and "missing" in states:
+        claims = await _recoverable_claims(read, first, liveness)
+    if claims is not None:
+        for i, (row, (state, record)) in enumerate(zip(rows, endpoints)):
+            if state != "missing":
+                continue
+            try:
+                if await asyncio.to_thread(session_catalog.owner_record, row["session_file"], strict=True) != record:
+                    states[i] = "unverified"
+            except (OSError, ValueError, TypeError):
+                states[i] = "unverified"
+
+    same_workers, current_rows = await read(_final_rows, rows, states, claims)
+    outcomes = []
+    for row, state, current in zip(rows, states, current_rows):
+        if not current or state == "live":
+            outcome = None
+        elif current != [row]:
+            outcome = "unverified" if await asyncio.to_thread(runs.driverless, current[0]) else None
+        else:
+            outcome = "interrupted" if state == "missing" and same_workers else "unverified"
+        outcomes.append(outcome)
     interrupted = [row for row, outcome in zip(rows, outcomes) if outcome == "interrupted"]
     uncertain = [row["node_id"] for row, outcome in zip(rows, outcomes) if outcome == "unverified"]
     messages = []
@@ -219,24 +249,14 @@ async def _notices(recheck, rows):
 
 async def for_run(con, run_id):
     """Inspect only this run's pending approvals; UI inspection never acquires a driver lease."""
-    async def recheck(row):
-        return _recheck_board(con, row)
+    async def read(query, *args):
+        # This caller owns its SQLite connection on the event loop thread.
+        return query(con, *args)
 
     try:
-        return await _notices(recheck, _pending(con, "n.run_id=?", (run_id,)))
+        return await _notices(read, _pending(con, "n.run_id=?", (run_id,)))
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
         return _UNVERIFIED
-
-
-def is_node_session_path(path):
-    """Whether ``path`` sits in a managed research-node or headless-root session directory."""
-    try:
-        if not path:
-            return False
-        name = Path(path).expanduser().resolve().parent.name
-        return bool(_NODE_DIR.fullmatch(name) or _ROOT_DIR.fullmatch(name))
-    except OSError:
-        return False
 
 
 def _open_ro(database):
@@ -245,44 +265,65 @@ def _open_ro(database):
     return con
 
 
-def _load_pending_for_file(database, path, locator):
-    if not database.is_file():
-        return None
-    with closing(_open_ro(database)) as con:
-        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='research_execution'").fetchone():
-            return None
-        if locator:
-            run_id, node_id = locator.groups()
-            rows = _pending(con, "n.id=? AND n.run_id=?", (node_id, run_id))
-        else:
-            rows = _pending(con, "1=1", ())
-        return [row for row in rows if _same_path(row["session_file"], path)]
+def _session_rows(con, path, locator, root_dir):
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='research_execution'").fetchone():
+        return [], False
+    condition, params = "", ()
+    if locator:
+        condition, params = " AND n.run_id=? AND n.id=?", locator.groups()
+    elif root_dir:
+        condition, params = " AND n.run_id=?", root_dir.groups()
+
+    candidates = con.execute(
+        "SELECT n.id, n.run_id, n.status, n.session_file, r.root_session FROM research_execution AS n "
+        "JOIN research_runs AS r ON r.id=n.run_id WHERE r.status='active' AND r.stop_requested=0" + condition, params
+    )
+    target = home.folded(path)
+
+    @cache
+    def matches(pointer):
+        return bool(pointer and home.folded(pointer) == target)
+
+    waiting, watch = [], False
+    for candidate in candidates:
+        node_matches = matches(candidate["session_file"])
+        # A managed filename can become the node or root's pointer after this viewer opens.
+        unbound_managed = (locator and not candidate["session_file"]) or (root_dir and not candidate["root_session"])
+        if node_matches or matches(candidate["root_session"]) or unbound_managed:
+            watch = True
+        if node_matches and candidate["status"] == "awaiting_approval":
+            waiting.extend(_pending(con, "n.run_id=? AND n.id=?", (candidate["run_id"], candidate["id"])))
+    return waiting, watch
 
 
-def _recheck_for_file(database, row):
-    with closing(_open_ro(database)) as con:
-        return _recheck_board(con, row)
+async def observe_session_file(path):
+    """Return (approval notice, watch for later changes) from the current board association."""
+    locator = root_dir = None
+    try:
+        path = Path(path).expanduser().resolve()
+        locator = _NODE_DIR.fullmatch(path.parent.name)
+        root_dir = _ROOT_DIR.fullmatch(path.parent.name)
+        database = Path(CFG["db"]).expanduser().resolve()
+        if not database.is_file():
+            return None, False
+
+        def read_board(query, *args):
+            with closing(_open_ro(database)) as con:
+                return query(con, *args)
+
+        async def read(query, *args):
+            return await asyncio.to_thread(read_board, query, *args)
+
+        rows, watch = await read(_session_rows, path, locator, root_dir)
+        if len(rows) > 1:
+            return _UNVERIFIED, True
+        return await _notices(read, rows), watch
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
+        # An unreadable board cannot rule out an active association. Retry on the viewer's timer.
+        return _UNVERIFIED if locator or root_dir else None, True
 
 
 async def for_session_file(path):
-    """Look up one transcript when a saved viewer opens. Never initialize or migrate a board."""
-    locator = None
-    managed_root = False
-    try:
-        path = str(Path(path).expanduser().resolve())
-        parent_name = Path(path).parent.name
-        locator = _NODE_DIR.fullmatch(parent_name)
-        managed_root = bool(_ROOT_DIR.fullmatch(parent_name))
-        database = Path(CFG["db"]).expanduser().resolve()
-        rows = await asyncio.to_thread(_load_pending_for_file, database, path, locator)
-        if not rows:
-            return None
-        if len(rows) > 1:
-            return _UNVERIFIED
-
-        async def recheck(row):
-            return await asyncio.to_thread(_recheck_for_file, database, row)
-
-        return await _notices(recheck, rows)
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
-        return _UNVERIFIED if (locator or managed_root) else None
+    """Read the current hint for a disconnected input viewer."""
+    hint, _ = await observe_session_file(path)
+    return hint

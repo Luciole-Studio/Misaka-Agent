@@ -191,15 +191,18 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(Path(path), document, "tool must read only DESCRIBE.md")
                 return real_open(path, *args, **kwargs)
 
-            with patch.object(network, "_sisters", return_value=["10032"]), \
+            with patch.object(network, "_sisters", return_value=["10032"]) as list_sisters, \
                     patch.object(network, "_cfg", return_value={"profiles_root": directory}), \
                     patch.object(network, "_con", side_effect=AssertionError("database accessed")), \
                     patch("builtins.open", side_effect=guarded_open) as reads:
                 result = await tool.execute("fixture", {"sister": "10032"}, None, None,
                                             SimpleNamespace(cwd=directory))
                 reads.assert_called_once()
+                list_sisters.reset_mock()
                 missing = await tool.execute("fixture", {"sister": "99999"}, None, None,
                                              SimpleNamespace(cwd=directory))
+                list_sisters.assert_called_once_with()
+                self.assertIn("not in the roster (10032)", missing["content"][0]["text"])
                 reads.assert_called_once()
                 self.assertEqual(document.read_bytes(), original)
                 document.write_text("", encoding="utf-8")

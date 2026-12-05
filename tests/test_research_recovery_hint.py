@@ -1,3 +1,4 @@
+import asyncio
 import os
 import socket
 from contextlib import closing
@@ -355,7 +356,11 @@ async def test_headless_root_recovery_names_the_shell_entrypoint(board):
     hint = await recovery.for_session_file(board.path)
     assert f"misaka research --resume {board.rid}" in hint
     assert "/research resume" not in hint
-    assert recovery.is_node_session_path(sm.getSessionFile())
+    assert await recovery.observe_session_file(sm.getSessionFile()) == (None, True)
+    board.con.execute("UPDATE research_runs SET root_session=NULL WHERE id=?", (board.rid,))
+    assert await recovery.observe_session_file(sm.getSessionFile()) == (None, True)
+    runs.set_state(board.con, board.rid, status="completed")
+    assert await recovery.observe_session_file(sm.getSessionFile()) == (None, False)
 
 
 async def test_expired_driver_lease_with_live_holder_stays_unverified_for_child_node(board):
@@ -388,3 +393,135 @@ async def test_non_managed_session_lookup_folds_case_and_separators(board, tmp_p
     )
     hint = await recovery.for_session_file(path)
     assert hint and f"/research resume {board.rid}" in hint
+
+
+@pytest.mark.parametrize("role", ["ordinary-root", "custom-node"])
+async def test_open_history_follows_active_research_through_wait_disconnect_and_approval(board, monkeypatch, role):
+    from misaka.cli import chat
+    from misaka.core.settings_manager import SettingsManager
+    from misaka.modes.interactive.conversation import Conversation
+    from tests.test_session_live_viewer import ViewerUI
+
+    root_id = runs.root(board.con, board.rid)["id"]
+    nid = root_id if role == "ordinary-root" else board.nid
+    path = Path(board.root)
+    if role == "custom-node":
+        sm = SessionManager.create(str(path.parent), str(path.parent / "custom"))
+        sm.appendMessage({"role": "user", "content": "saved history", "timestamp": 3})
+        path = Path(sm.getSessionFile())
+    runs.set_node(board.con, nid, status="planning", session_file=str(path))
+    assert runs.acquire_driver(board.con, board.rid, "fixture-driver")
+    screen = Conversation(ViewerUI(), SettingsManager.inMemory({}), str(path.parent))
+    command = f"/research resume {board.rid}"
+    poll = 0
+    now = 10.0
+
+    async def advance(waiter, *, timeout):
+        nonlocal poll, now
+        waiter.close()
+        poll += 1
+        now += 6
+        visible = screen.statusContainer.children[0].text
+        if poll == 1:
+            assert command not in visible
+            runs.replace_action(board.con, runs.get(board.con, board.rid), runs.node(board.con, nid), "plan",
+                                {"status": "ready"}, session_file=str(path), tool_call_id="this-plan")
+            runs.set_node(board.con, nid, status="awaiting_approval")
+        elif poll == 2:
+            assert command not in visible
+            runs.release_driver(board.con, board.rid, "fixture-driver")
+        elif poll == 3:
+            assert command in visible
+            assert not runs.plan_started(board.con, board.rid, nid)
+            runs.record_action(board.con, runs.get(board.con, board.rid), runs.node(board.con, nid), "start",
+                               {"plan_tool_call_id": "this-plan"}, session_file=str(path), tool_call_id="approved")
+        else:
+            assert command not in visible
+            screen.ui.listener("\x04")
+        raise TimeoutError
+
+    monkeypatch.setattr(chat, "monotonic", lambda: now)
+    monkeypatch.setattr(asyncio, "wait_for", advance)
+    assert await chat.follow_session(screen, path) == 0
+    assert poll == 4
+
+
+async def test_unrelated_history_never_reads_a_plan(board, tmp_path, monkeypatch):
+    from misaka.core.research import recovery
+    calls = []
+    read = runs.current_plan
+
+    def counted(*args):
+        calls.append(args[2])
+        return read(*args)
+
+    monkeypatch.setattr(runs, "current_plan", counted)
+    assert await recovery.for_session_file(tmp_path / "unrelated.jsonl") is None
+    assert calls == []
+
+
+async def test_one_status_checks_each_worker_identity_once_and_rechecks_on_next_status(board, monkeypatch):
+    from misaka.core.research import recovery
+    calls = []
+    def liveness(pid, identity):
+        calls.append((pid, identity))
+        return False, "pid gone"
+
+    monkeypatch.setattr(processes, "explain_liveness", liveness)
+    run = runs.get(board.con, board.rid)
+    for i in range(4):
+        node = runs.create_node(board.con, board.rid, question=f"worker {i}", parents=[runs.root(board.con, board.rid)["id"]])
+        runs.set_node(board.con, node["id"], status="awaiting_approval", session_file=board.path)
+        runs.record_action(board.con, run, node, "plan", {"status": "ready"}, session_file=board.path, tool_call_id=f"p{i}")
+        board.con.execute("UPDATE research_execution SET runner_pid=?,runner_identity=? WHERE id=?",
+                          (1000 + i, f"fixture:{i}", node["id"]))
+    for _ in range(2):
+        calls.clear()
+        assert f"/research resume {board.rid}" in await recovery.for_run(board.con, board.rid)
+        assert sorted(calls) == [(1000 + i, f"fixture:{i}") for i in range(4)]
+
+
+async def test_managed_node_watches_for_its_pointer_without_advising_a_different_file(board):
+    from misaka.core.research import recovery
+
+    board.con.execute("UPDATE research_execution SET session_file=NULL WHERE id=?", (board.nid,))
+    assert await recovery.observe_session_file(board.path) == (None, True)
+    runs.set_node(board.con, board.nid, session_file=str(Path(board.path).with_name("different.jsonl")))
+    assert await recovery.observe_session_file(board.path) == (None, False)
+    runs.set_node(board.con, board.nid, session_file=board.path)
+    hint, watch = await recovery.observe_session_file(board.path)
+    assert f"/research resume {board.rid}" in hint and watch
+
+
+@pytest.mark.parametrize("change", ["approved", "lease", "worker"])
+async def test_final_board_snapshot_fences_changes_during_catalog_recheck(board, monkeypatch, change):
+    from misaka.core.research import recovery
+
+    reads = 0
+
+    def registration(path, *, strict=False):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            with closing(tasks.connect(str(board.db))) as writer:
+                if change == "approved":
+                    runs.record_action(
+                        writer, runs.get(writer, board.rid), runs.node(writer, board.nid), "start",
+                        {"plan_tool_call_id": "plan-one"}, session_file=board.path, tool_call_id="approved"
+                    )
+                elif change == "lease":
+                    assert runs.acquire_driver(writer, board.rid, "new-driver")
+                else:
+                    sibling = runs.create_node(
+                        writer, board.rid, question="New worker", parents=[runs.root(writer, board.rid)["id"]]
+                    )
+                    assert runs.prepare_runner(writer, "research_execution", sibling["id"])
+        return {}
+
+    monkeypatch.setattr(session_catalog, "owner_record", registration)
+    result = await recovery.for_run(board.con, board.rid)
+    assert reads == 2
+    if change == "worker":
+        assert "unverified" in result and "/research resume" not in result
+    else:
+        assert result is None
