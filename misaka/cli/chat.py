@@ -195,7 +195,7 @@ async def follow_session(screen, path, *, catalog=False, attach=False, expect_se
     """One conversation screen; attach sends input to its owner, history only reads."""
     from misaka.core.keybindings import KeybindingsManager
     from misaka.core.platform import processes
-    from misaka.core.research.recovery import for_session_file, is_node_session_path
+    from misaka.core.research.recovery import for_session_file, observe_session_file
     from misaka.core.settings_manager import SettingsManager
     from misaka.modes.interactive.components.keybinding_hints import keyHint
     from misaka.modes.interactive.theme.theme import initTheme, theme
@@ -220,6 +220,7 @@ async def follow_session(screen, path, *, catalog=False, attach=False, expect_se
     saved_path = None
     recovery_hint = None
     hint_checked = False
+    watch_recovery = False
     next_hint_check = 0.0
     receipt = ""
     unconfirmed = {}
@@ -351,7 +352,7 @@ async def follow_session(screen, path, *, catalog=False, attach=False, expect_se
         screen.ui.requestRender()
 
     async def poll_read_only():
-        nonlocal stamp, recovery_hint, next_hint_check
+        nonlocal stamp, recovery_hint, next_hint_check, watch_recovery
         current = _path_stamp(path)
         changed = current != stamp or catalog
         if changed:
@@ -366,14 +367,16 @@ async def follow_session(screen, path, *, catalog=False, attach=False, expect_se
             else:
                 info, entries = await asyncio.to_thread(read_session_snapshot, path)
                 if info["id"] != session_id:
-                    recovery_hint = _display_value(await for_session_file(path))
+                    hint, watch_recovery = await observe_session_file(path)
+                    recovery_hint = _display_value(hint)
                     next_hint_check = monotonic() + 5
                     apply_read_only_header(info)
                 screen.updateEntries(entries)
                 show_notice(recovery_hint or ("" if screen.chatContainer.children else "Waiting for saved messages…"))
             stamp = current
-        if not catalog and (recovery_hint or is_node_session_path(path)) and monotonic() >= next_hint_check:
-            updated_hint = _display_value(await for_session_file(path))
+        if not catalog and watch_recovery and monotonic() >= next_hint_check:
+            hint, watch_recovery = await observe_session_file(path)
+            updated_hint = _display_value(hint)
             next_hint_check = monotonic() + 5
             if updated_hint != recovery_hint:
                 recovery_hint = updated_hint

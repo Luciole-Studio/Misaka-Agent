@@ -356,7 +356,7 @@ async def test_saved_node_shows_recovery_next_to_its_history_without_rechecking_
 
     async def recovery_for_session(transcript):
         reads.append(transcript)
-        return hint
+        return hint, True
 
     async def next_poll(waiter, *, timeout):
         nonlocal polls
@@ -369,7 +369,7 @@ async def test_saved_node_shows_recovery_next_to_its_history_without_rechecking_
             screen.ui.listener("\x04")
         raise TimeoutError
 
-    monkeypatch.setattr(recovery, "for_session_file", recovery_for_session)
+    monkeypatch.setattr(recovery, "observe_session_file", recovery_for_session)
     monkeypatch.setattr(asyncio, "wait_for", next_poll)
     assert await follow_session(screen, path) == 0
     assert reads == [path]
@@ -390,7 +390,7 @@ async def test_saved_node_withdraws_its_hint_after_recovery(viewer, monkeypatch,
 
     async def recovery_for_session(transcript):
         reads.append(transcript)
-        return "Run /research resume r_example" if pending else None
+        return ("Run /research resume r_example" if pending else None), True
 
     async def next_poll(waiter, *, timeout):
         nonlocal now, pending, polls
@@ -413,7 +413,7 @@ async def test_saved_node_withdraws_its_hint_after_recovery(viewer, monkeypatch,
         raise TimeoutError
 
     monkeypatch.setattr(chat, "monotonic", lambda: now, raising=False)
-    monkeypatch.setattr(recovery, "for_session_file", recovery_for_session)
+    monkeypatch.setattr(recovery, "observe_session_file", recovery_for_session)
     monkeypatch.setattr(asyncio, "wait_for", next_poll)
     assert await follow_session(screen, path) == 0
     assert len(reads) == 2
@@ -501,7 +501,7 @@ async def test_read_only_node_viewer_discovers_recovery_hint_after_late_crash(tm
     crashed = False
 
     async def recovery_for_session(_transcript):
-        return "Run /research resume r_1234abcd" if crashed else None
+        return ("Run /research resume r_1234abcd" if crashed else None), True
 
     async def next_poll(waiter, *, timeout):
         nonlocal now, crashed, polls
@@ -518,7 +518,7 @@ async def test_read_only_node_viewer_discovers_recovery_hint_after_late_crash(tm
         raise TimeoutError
 
     monkeypatch.setattr(chat, "monotonic", lambda: now, raising=False)
-    monkeypatch.setattr(recovery, "for_session_file", recovery_for_session)
+    monkeypatch.setattr(recovery, "observe_session_file", recovery_for_session)
     monkeypatch.setattr(asyncio, "wait_for", next_poll)
     assert await follow_session(screen, path) == 0
 

@@ -37,7 +37,13 @@ from somewhere else.
 ### Windows profile permissions
 
 Run setup and `misaka create` in a regular terminal for the Windows account that uses the
-profiles. If Explorer can see a Sister's name but cannot open her directory, check that
+profiles. When the full setup wizard, `misaka setup sisters`, or `misaka create`
+first creates the Sister directory from an elevated process,
+they show its path before creating it. Press Enter to exit and reopen a regular terminal;
+type `yes` only if you intend to create it with administrator permissions. A noninteractive
+first creation from an elevated process exits without creating the directory.
+
+If Explorer can see a Sister's name but cannot open her directory, check that
 account's access. Explorer usually runs with a standard access token, even for an account
 in Administrators. The folder's owner alone does not establish who can read it.
 

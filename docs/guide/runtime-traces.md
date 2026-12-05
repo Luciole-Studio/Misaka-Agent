@@ -36,6 +36,13 @@ For a single shared panel, time-based estimates use the Board's binding periods 
 
 Provider and session retries randomize locally calculated waits within their existing limits. A valid server `Retry-After` takes priority. A delay above the configured limit stops automatic retries and is recorded as `retry_delay_limit`.
 
+For Codex over SSE, a disconnect with an empty error message before the first provider
+event can consume one of the request's remaining HTTP retries. Once the first event
+arrives, this early-disconnect retry ends. If a later read error has a retryable message,
+the session can still start another assistant turn. An exception raised by the response
+header or stream event callback stops the turn. When investigating repeated work, check
+HTTP attempts, assistant turns and completed tool calls separately.
+
 Five consecutive transient logical failures within two minutes open the circuit on that session's model route for 30 seconds. A transient HTTP failure still counts when the provider asks the client to skip automatic retries. Invalid local URLs, protocols and request headers stop without retrying or counting against the route. The next foreground request after cooldown tests the route. Concurrent requests on the same route fail immediately while that trial runs. A successful trial restores normal requests. A transient failure starts a new cooldown. The trace records the opening, refusals and trial outcome. Research cards honor a Provider decision to stop automatic retries, including a deterministic HTTP error or explicit quota exhaustion. A card also stops after five consecutive rate-limit outcomes in the same generation. Use `misaka research --resume RUN_ID` after correcting the problem or when the service recovers.
 
 Trace segments live under `state/runtime-traces/` in `MISAKA_HOME`. They store execution metadata, while the existing session files hold conversation and tool content. A malformed row marks the trace incomplete. The valid rows remain readable. If a trace file cannot be written, Misaka logs a warning and continues the underlying operation.

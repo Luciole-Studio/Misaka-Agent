@@ -946,6 +946,58 @@ def main(argv=None):
         from misaka.cli import trace
 
         return trace.run(argv[1:])
+    if argv[:1] in (["-h"], ["--help"]):
+        from misaka import extensions
+
+        _parser(extensions.commands()).parse_args(argv)
+    parsed = _parser().parse_args(argv) if argv[:1] in (["create"], ["setup"]) else None
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if notice := _first_profile_notice(argv, parsed, interactive):
+        from misaka.core.network import roster
+
+        print(notice, file=sys.stderr)
+        if not interactive:
+            return 1
+        try:
+            answer = input("Create this profile directory with administrator permissions? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            return 1
+        if answer.strip().casefold() not in {"y", "yes"}:
+            return 1
+        with roster.confirmed_elevation(CFG["profiles_root"]):
+            return _run(argv, parsed)
+    return _run(argv, parsed)
+
+
+def _first_profile_notice(argv, parsed, interactive):
+    bare = not argv and interactive
+    if not bare and (parsed is None or (parsed.cmd == "setup" and parsed.section not in (None, "sisters"))):
+        return None
+    root = CFG["profiles_root"]
+    try:
+        os.stat(root)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # An inaccessible existing root needs the regular permission diagnostic.
+        return None
+    else:
+        return None
+    from misaka.core.network import roster
+
+    notice = roster.elevation_notice(root)
+    if notice and bare:
+        from misaka.cli import setup_wizard as setup
+        from misaka.config import env as env_file
+
+        # Match bare startup's full-wizard decision; both checks must see the home's credentials.
+        env_file.load()
+        if setup.model_saved() or setup.configured_anywhere():
+            return None
+    return notice
+
+
+def _run(argv, parsed):
     bootstrap.install(check_settings=argv[:1] not in (["setup"], ["update"], ["uninstall"]))
     from misaka.config import env as env_file
     from misaka.config.engine import configure_logging
@@ -990,10 +1042,7 @@ def main(argv=None):
         from misaka.cli.package_manager import handleConfigCommand
 
         raise SystemExit(asyncio.run(handleConfigCommand(argv)))
-    if argv[0] in ("-h", "--help"):
-        from misaka import extensions
-        _parser(extensions.commands()).parse_args(argv)
-    args = _parser().parse_args(argv)
+    args = parsed or _parser().parse_args(argv)
     from misaka.config.product import ProfilePermissionError
     from misaka.core.skills.layers import SkillsConfigError
 
