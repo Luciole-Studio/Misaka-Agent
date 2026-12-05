@@ -31,11 +31,12 @@ def _pending(con, condition, parameters):
     for raw in con.execute(_WAITING + condition, parameters):
         row = dict(raw)
         rid, nid = row["run_id"], row["node_id"]
-        _, plan = runs.current_plan(con, rid, nid)
+        current = runs.current_plan(con, rid, nid)
+        _, plan = current
         if (
             plan
             and plan["payload"].get("status") == "ready"
-            and not runs.plan_started(con, rid, nid)
+            and not runs.plan_started(con, rid, nid, current=current)
             and not runs.skipped(con, rid, nid)
         ):
             row["plan_call"] = plan["tool_call_id"]

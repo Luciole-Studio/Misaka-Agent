@@ -1037,9 +1037,10 @@ def _resume(con, run_id, *, driver_lock, clarification):
         if previous and previous["payload"].get("status") == "clarify":
             delete_action(con, run_id, branch["id"], plan_key(round))
     reopen_cards(con, run_id, resume_retry_stops=True)
+    # A plan already waiting for a decision must still wait if the default changed during downtime.
     con.execute(
         "UPDATE research_execution SET status='planning',updated_at=? "
-        "WHERE run_id=? AND status IN ('waiting_input','awaiting_approval','failed')", (int(time.time()), run_id),
+        "WHERE run_id=? AND status IN ('waiting_input','failed')", (int(time.time()), run_id),
     )
     con.execute(
         "UPDATE research_runs SET stop_requested=0,status='active',phase='active',last_error='',"
@@ -1915,6 +1916,27 @@ def start_key(round):
     return "start" if int(round) <= 1 else f"start:{int(round)}"
 
 
+def record_start_delivery(con, run, node, key, plan, summary, *, approved, session_file, tool_call_id):
+    """Under the review tool's owner transaction, bind each received call to the plan it saw."""
+    rid, nid = run["id"], node["id"]
+    delivery_key = f"approval-delivery:{tool_call_id}"
+    # Older journals keep the original approval call even after its plan was revised.
+    known = action(con, rid, nid, delivery_key) or any(
+        (entry.proposer or {}).get("tool_call_id") == tool_call_id
+        for entry in graph.entries(con, rid, scope=nid, key_prefix="start")
+    )
+    if known:
+        if not approved:
+            raise ValueError("This approval was recorded for an earlier plan. The current plan still awaits approval.")
+        return
+    payload = {"plan_tool_call_id": plan["tool_call_id"], "summary": summary}
+    if approved:
+        # Remember a redundant delivery without replacing the user's standing approval.
+        record_action(con, run, node, delivery_key, payload, session_file=session_file, tool_call_id=tool_call_id)
+    else:
+        replace_action(con, run, node, key, payload, session_file=session_file, tool_call_id=tool_call_id)
+
+
 def dispose_key(round):
     """The action key of Last Order's dispositions for review round ``round``."""
     return f"dispose:{int(round)}"
@@ -1963,11 +1985,12 @@ def red_team(con, run_id, node_id):
     return (plan["payload"].get("red_team") if plan else None) or None
 
 
-def plan_started(con, run_id, node_id):
+def plan_started(con, run_id, node_id, *, current=None):
     """True once Last Order has recorded the user's go-ahead for the plan as it stands now: a
     start names the plan it was given for, so a revision after it needs a new start, and each
-    round has its own start."""
-    round, plan = current_plan(con, run_id, node_id)
+    round has its own start. A caller already inspecting the current plan can pass
+    the (round, plan action) pair returned by current_plan."""
+    round, plan = current if current is not None else current_plan(con, run_id, node_id)
     start = action(con, run_id, node_id, start_key(round)) if round else None
     return bool(plan and start and start["payload"].get("plan_tool_call_id") == plan["tool_call_id"])
 

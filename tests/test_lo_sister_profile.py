@@ -191,8 +191,8 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(Path(path), document, "tool must read only DESCRIBE.md")
                 return real_open(path, *args, **kwargs)
 
-            with patch.object(network, "_sisters", return_value=["10032"]) as list_sisters, \
-                    patch.object(network, "_cfg", return_value={"profiles_root": directory}), \
+            with patch.dict(network.CFG, profiles_root=directory), \
+                    patch.object(network, "sisters", wraps=network.sisters) as list_sisters, \
                     patch.object(network, "_con", side_effect=AssertionError("database accessed")), \
                     patch("builtins.open", side_effect=guarded_open) as reads:
                 result = await tool.execute("fixture", {"sister": "10032"}, None, None,
@@ -201,7 +201,7 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
                 list_sisters.reset_mock()
                 missing = await tool.execute("fixture", {"sister": "99999"}, None, None,
                                              SimpleNamespace(cwd=directory))
-                list_sisters.assert_called_once_with()
+                list_sisters.assert_called_once_with(directory)
                 self.assertIn("not in the roster (10032)", missing["content"][0]["text"])
                 reads.assert_called_once()
                 self.assertEqual(document.read_bytes(), original)
@@ -224,12 +224,25 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(hidden, json.dumps(blank, ensure_ascii=False))
             self.assertEqual(document.read_bytes(), b"")
 
+    async def test_tool_reports_access_denied_without_the_local_profile_path(self):
+        collector = wiring.ToolCollector()
+        network._install(collector, SimpleNamespace())
+        tool = next(tool for tool in collector.tools if tool.name == "misaka_sister_view")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(network.CFG, profiles_root=directory):
+            (Path(directory) / "Maeve").mkdir()
+            for blocked in ("builtins.open", "os.scandir"):
+                with self.subTest(blocked=blocked), patch(blocked, side_effect=PermissionError("denied")):
+                    result = await tool.execute("view", {"sister": "Maeve"}, None, None,
+                                                SimpleNamespace(cwd=directory))
+                    text = result["content"][0]["text"]
+                    self.assertIn("permission denied", text.lower())
+                    self.assertNotIn(Path(directory).name, text)
+
     async def test_tool_pages_the_live_authored_body_for_an_existing_unicode_id(self):
         collector = wiring.ToolCollector()
         network._install(collector, SimpleNamespace())
         tool = next(tool for tool in collector.tools if tool.name == "misaka_sister_view")
-        with tempfile.TemporaryDirectory() as directory, patch.dict(network.CFG, profiles_root=directory), \
-                patch.object(network, "_cfg", return_value={"profiles_root": directory}):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(network.CFG, profiles_root=directory):
             folder = Path(directory) / "小洁"
             folder.mkdir()
             document = folder / "DESCRIBE.md"

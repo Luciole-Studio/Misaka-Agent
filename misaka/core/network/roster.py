@@ -451,6 +451,7 @@ class RosterPart:
 
 def cli_create(sid=None, desc=None, model=None, root=None, thinking=None):
     """Create a Sister interactively when optional fields are omitted."""
+    root = root or CFG["profiles_root"]
     interactive = sys.stdin.isatty()
     if not sid:
         if not interactive:

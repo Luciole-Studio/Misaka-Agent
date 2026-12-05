@@ -446,6 +446,21 @@ async def test_open_history_follows_active_research_through_wait_disconnect_and_
     assert poll == 4
 
 
+async def test_recovery_reads_current_plan_once_per_initial_and_final_check(board, monkeypatch):
+    from misaka.core.research import recovery
+
+    reads = []
+    current_plan = runs.current_plan
+
+    def counted(con, rid, nid):
+        reads.append((rid, nid))
+        return current_plan(con, rid, nid)
+
+    monkeypatch.setattr(runs, "current_plan", counted)
+    assert f"/research resume {board.rid}" in await recovery.for_run(board.con, board.rid)
+    assert reads == [(board.rid, board.nid)] * 2
+
+
 async def test_unrelated_history_never_reads_a_plan(board, tmp_path, monkeypatch):
     from misaka.core.research import recovery
     calls = []
