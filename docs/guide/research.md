@@ -415,8 +415,10 @@ conversation.
 If a node is waiting for approval, select its conversation in Sessions to reach its Last
 Order. If the run was interrupted, the saved conversation and `/research status RUN_ID`
 show where to resume. For a run started in chat, enter the displayed command in the original
-Last Order session. For a run started from the shell, use `misaka research --resume RUN_ID`. The saved plan
-still needs your approval. If the input endpoint is marked unverified, check the original
+Last Order session. For a run started from the shell, use `misaka research --resume RUN_ID`.
+A plan already waiting for approval still needs your go-ahead after resume, even if the
+default is now automatic. Revising the plan requires fresh approval for that revision.
+If the input endpoint is marked unverified, check the original
 node window and run status before attempting recovery.
 
 `tell` reaches a node's Last Order as if you typed in her window: while she is mid-turn it steers

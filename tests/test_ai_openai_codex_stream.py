@@ -341,6 +341,34 @@ async def test_processes_a_terminal_sse_event_without_a_trailing_blank_line(fetc
     assert _text(result) == "Hello"
 
 
+@pytest.mark.parametrize("scenario", ["clean-eof", "invalid-event", "completed"])
+async def test_sse_close_error_cannot_replay_or_replace_the_stream_outcome(fetchMock, recordedSleeps, scenario):
+    class CloseFails(ControlledBody):
+        async def aclose(self):
+            await super().aclose()
+            raise httpx.ReadError("")
+
+    payload = {"invalid-event": "data: {\n\n", "clean-eof": ": heartbeat\n\n", "completed": buildSSEPayload("completed")}
+    body = CloseFails(payload[scenario])
+    fetchMock.impl = lambda _request: sseResponse(body if len(fetchMock.calls) == 1 else buildSSEPayload("completed"))
+    result = await streamOpenAICodexResponses(codexModel(), helloContext(), {
+        "apiKey": mockToken(), "transport": "sse", "maxRetries": 1,
+    }).result()
+
+    assert body.cancelled
+    assert len(fetchMock.calls) == 1
+    assert recordedSleeps == []
+    if scenario == "completed":
+        assert result.stopReason == "stop" and _text(result) == "Hello"
+    elif scenario == "invalid-event":
+        assert result.stopReason == "error"
+        assert result.retryStop == "provider_terminal"
+        assert result.errorMessage.startswith("Invalid Codex SSE JSON")
+    else:
+        assert result.stopReason == "error"
+        assert result.diagnostics[-1].error.name == "ReadError"
+
+
 @pytest.mark.parametrize("split_bom", [False, True], ids=["single-chunk", "split-bytes"])
 async def test_sse_bom_first_event_prevents_replay_after_disconnect(fetchMock, split_bom):
     event = {"type": "response.created", "response": {"id": "test\ufeffid"}}
@@ -375,7 +403,7 @@ async def test_sse_bom_first_event_prevents_replay_after_disconnect(fetchMock, s
     assert result.diagnostics[-1].error.name == "ReadError"
 
 
-async def _sse_session(tmp_path, *, provider_retries, transport="sse"):
+async def _sse_session(tmp_path, *, provider_retries, transport="sse", tools=()):
     from misaka.core.auth_storage import AuthStorage
     from misaka.core.model_runtime import ModelRuntime
     from misaka.core.sdk import createAgentSession
@@ -395,7 +423,7 @@ async def _sse_session(tmp_path, *, provider_retries, transport="sse"):
             "transport": transport,
             "retry": {"enabled": True, "maxRetries": 1, "provider": {"maxRetries": provider_retries}},
         }),
-        "sessionManager": manager, "resourceLoader": createTestResourceLoader(), "noTools": "all",
+        "sessionManager": manager, "resourceLoader": createTestResourceLoader(), "tools": list(tools),
     }))["session"]
     return session
 
@@ -549,6 +577,46 @@ async def test_sse_disconnect_request_budget(
     assert closed
     record_property("http_attempts", len(fetchMock.calls))
     assert len(fetchMock.calls) == expected_http
+
+
+async def test_sse_session_retry_executes_completed_tool_once(fetchMock, tmp_path):
+    from misaka.utils.values import read_field
+
+    item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "write",
+            "arguments": json.dumps({"path": "receipt.txt", "content": "written once"})}
+    tool_frame = "data: " + json.dumps({"type": "response.output_item.done", "output_index": 0, "item": item}) + "\n\n"
+
+    class DisconnectBeforeCompletion(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield tool_frame.encode()
+            raise httpx.ReadError("peer reset")
+
+    replies = iter([
+        httpx.Response(200, stream=DisconnectBeforeCompletion()),
+        sseResponse(tool_frame + "data: " + json.dumps(_completedEvent("resp_2")) + "\n\n"),
+        sseResponse(buildSSEPayload("completed")),
+    ])
+    fetchMock.impl = lambda _request: next(replies)
+    session = await _sse_session(tmp_path, provider_retries=1, tools=["write"])
+    executions = []
+    stop_reasons = []
+
+    def observe(event):
+        message = read_field(event, "message")
+        if read_field(event, "type") == "tool_execution_start":
+            executions.append(read_field(event, "toolCallId"))
+        if read_field(event, "type") == "message_end" and read_field(message, "role") == "assistant":
+            stop_reasons.append(read_field(message, "stopReason"))
+
+    try:
+        session.subscribe(observe)
+        await session.prompt("Write the receipt")
+        assert (tmp_path / "receipt.txt").read_text() == "written once"
+        assert executions == ["call_1|fc_1"]
+        assert len(fetchMock.calls) == 3
+        assert stop_reasons == ["error", "toolUse", "stop"]
+    finally:
+        session.dispose()
 
 
 async def test_completes_after_response_completed_even_when_the_sse_body_stays_open(fetchMock):

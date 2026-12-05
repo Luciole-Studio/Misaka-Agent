@@ -42,8 +42,10 @@ def test_first_create_without_or_with_explicit_elevation_consent(tmp_path, monke
     from misaka.cli import app
     target = tmp_path / "fresh-home"
     root = target / "profiles" / "sisters"
+    previous_root = tmp_path / "previous-home" / "profiles" / "sisters"
     monkeypatch.setenv("MISAKA_HOME", str(target))
-    monkeypatch.setattr(roster, "ROOT", str(root))
+    # The CLI may be called after roster was imported for a different home.
+    monkeypatch.setattr(roster, "ROOT", str(previous_root))
     monkeypatch.setattr(roster, "_windows_elevated", lambda: elevated)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
@@ -59,6 +61,7 @@ def test_first_create_without_or_with_explicit_elevation_consent(tmp_path, monke
         app.main(["--offline", "create", "Maeve"])
     assert exit_info.value.code == 0
     assert len(prompts) == int(elevated)
+    assert not previous_root.exists()
     assert capsys.readouterr().err.count("elevated") == int(elevated)
     assert roster.roster_names(root) == ["Maeve"]
     assert (root / "Maeve" / "DESCRIBE.md").is_file()

@@ -1469,7 +1469,8 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
                 set_node(status="waiting_input")
                 return {"reason": "waiting_input", "questions": plan["clarifying_questions"],
                         "run": runs.summary(con, run["id"])}
-            if planner.plan_needs_user(cfg, run, plan) and not runs.plan_started(con, run["id"], nid):
+            needs_approval = status == "awaiting_approval" or planner.plan_needs_user(cfg, run, plan)
+            if needs_approval and not runs.plan_started(con, run["id"], nid):
                 halted = await _await_approval(con, cfg, runner, worker, run, node, round=round,
                                                poll_seconds=poll_seconds, progress=progress)
                 if halted == "skipped":
@@ -1853,8 +1854,10 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
     session_file = current["session_file"] or run["root_session"]
     roster = planner._roster({**cfg, "workspace": run["workspace"]})
     forks = planner.decisions_allowed(con, run, node, round)
+    review_open = True
     tools = commands.review_tools(
         con, run, current, session_file=session_file, round=round, forks=forks,
+        active=lambda: review_open,
         validate=lambda value: planner.validate_plan(value, roster, decisions_allowed=forks,
                                                      root=runs.is_root(node) and round <= 1,
                                                      red_team_required=round <= 1, workspace=run["workspace"]))
@@ -1867,6 +1870,16 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
         where = f"with `misaka chat --attach --session {session_file}`"
     session = getattr(worker, "session", None)
     control = _session_control(session)
+
+    def decision_for(latest):
+        if latest is None:
+            return "withdrawn"
+        if runs.skipped(con, run["id"], nid):
+            return "skipped"
+        if runs.plan_started(con, run["id"], nid, current=(round, latest)):
+            return "approved"
+        return None
+
     try:
         await _progress(progress, "plan_review",
                         f"{_label(node)}: the plan{f' (round {round})' if round > 1 else ''} is written and waits for "
@@ -1886,28 +1899,27 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
             _halt_at_cap(con, run)
             runs._owned(con, run, node)
             latest = runs.action(con, run["id"], nid, runs.plan_key(round))
-            if latest is None:
-                _forget_plan(con, run, node, round)
-                return None
-            if runs.skipped(con, run["id"], nid):
-                return "skipped"
-            if latest["tool_call_id"] != plan["tool_call_id"]:
+            if latest and latest["tool_call_id"] != plan["tool_call_id"]:
                 plan = latest
                 _write_plan(con, run, node, plan["payload"], round)
                 await _progress(progress, "plan_revised", f"{_label(node)}: Last Order revised the plan; it still waits for your go-ahead.",
                                 run, node=nid, round=round)
-            if runs.plan_started(con, run["id"], nid):
-                return None
+            if decision_for(latest):
+                # Another window may revise the plan before this owner gets the writer lock.
+                with runs.owned_txn(con, run, node):
+                    decision = decision_for(runs.action(con, run["id"], nid, runs.plan_key(round)))
+                    if decision:
+                        if decision == "withdrawn":
+                            _forget_plan(con, run, node, round)
+                        runs.set_node(con, nid, status="planning")
+                        return "skipped" if decision == "skipped" else None
             await asyncio.sleep(poll_seconds)
     finally:
+        review_open = False
         if session is not None:
             session.unregisterCustomTools(tools)
         if control is not None and control.review_tools is tools:
             control.review_tools = ()
-        with task_store.write_txn(con):
-            if runs.holds_driver(con, run["id"], run["driver_lock"]):
-                con.execute("UPDATE research_execution SET status='planning' WHERE id=? "
-                            "AND runner_key IS ? AND status='awaiting_approval'", (nid, node["runner_key"]))
 
 
 async def _skip_node(con, run, node, progress):

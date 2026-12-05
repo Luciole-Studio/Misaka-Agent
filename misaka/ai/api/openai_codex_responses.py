@@ -422,13 +422,9 @@ def stream(
                             startEmitted = True
                             stream.push(StartEvent(partial=output))
                         await _processStream(response, output, stream, model, grammarToolInputProperties, options, allowReplay)
-                    except _ProviderCallbackError:
-                        # Preserve the hook failure even if closing the interrupted response also fails.
-                        await _close_stream(response)
-                        raise
                     finally:
-                        if not response.is_closed:
-                            await response.aclose()
+                        # Releasing the response must not overwrite a terminal event or an earlier failure.
+                        await _close_stream(response)
 
                 await retryProviderRequest(streamAttempt, {
                     "maxRetries": _option(options, "maxRetries"),
@@ -791,7 +787,8 @@ async def _parseSSE(
             except httpx.ReadTimeout as error:
                 raise httpx.ReadTimeout("terminated", request=response.request) from error
             except (httpx.ReadError, httpx.RemoteProtocolError) as error:
-                if onEarlyDisconnect is not None and not providerEventSeen and not str(error):
+                # HTTPX also closes at EOF inside its iterator. An error from that close is not a read failure.
+                if onEarlyDisconnect is not None and not response.is_closed and not providerEventSeen and not str(error):
                     onEarlyDisconnect(error)
                 raise
             if signal_aborted(signal):

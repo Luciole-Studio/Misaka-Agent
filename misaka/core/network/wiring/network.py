@@ -17,6 +17,7 @@ from misaka.config.identity import (
     COORDINATOR_BOARD_STATUS,
     COORDINATOR_RECEIPTS,
 )
+from misaka.config.product import ProfilePermissionError
 from misaka.core.network import validate
 from misaka.core.network.sister_runtime import SisterRuntime
 from misaka.core.platform import budget, owners, toolkit
@@ -1046,11 +1047,14 @@ def _install(harn, runtime):
     async def misaka_sister_view(tool_call_id, params, signal, on_update, ctx):
         from misaka.core.network import roster as roster_mod
         sid = params.sister.strip()
-        roster = _sisters()
+        root = CFG["profiles_root"]
+        try:
+            roster = sisters(root)
+        except ProfilePermissionError:
+            return _text("Permission denied listing Sister profiles.")
         if sid not in roster:
-            return _text(f"Sister {sid} is not in the roster ({', '.join(roster)}).")
-        root = _cfg()["profiles_root"]
-        desc, body = roster_mod.describe(sid, root=root)
+            return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
+        desc, body = roster_mod.describe(sid, root=root, include_access_path=False)
         profile = roster_mod.coordinator_profile({"id": sid, "description": desc, "profile": body})
         body = body or ""
         end = params.offset + 4000
