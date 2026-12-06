@@ -413,7 +413,7 @@ class ResearchPart:
             for row in runs.for_session(con, session_id):
                 if row["status"] == "stopping" and runs.driverless(runs.get(con, row["id"])):
                     launch(row["id"], ctx, settling=True)
-                elif (row["status"] == "active" and root_file and row.get("root_session")
+                elif (row["status"] in {"active", "stopped"} and root_file and row.get("root_session")
                       and home.folded(row["root_session"]) == home.folded(root_file)
                       and runs.driverless(runs.get(con, row["id"]))):
                     pending.append(row["id"])

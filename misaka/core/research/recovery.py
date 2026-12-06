@@ -14,13 +14,15 @@ from misaka.core.platform import processes, tasks
 from misaka.core.research import runs
 from misaka.core.session_manager import readSessionHeader
 
-_WAITING = """
+_ACTIVE_RUN = "r.status='active' AND r.stop_requested=0"
+_WAITING = f"""
 SELECT n.id AS node_id, n.run_id, n.session_file, n.runner_pid, n.runner_identity, n.runner_key,
-       r.root_session, r.origin_session, g.lease_token AS driver_lock, g.lease_expires AS driver_expires
+       r.root_session, r.origin_session, r.status AS run_status,
+       g.lease_token AS driver_lock, g.lease_expires AS driver_expires
 FROM research_execution AS n
 JOIN research_runs AS r ON r.id=n.run_id
 JOIN graphs AS g ON g.id=r.id
-WHERE n.status='awaiting_approval' AND r.status='active' AND r.stop_requested=0
+WHERE n.status='awaiting_approval' AND (({_ACTIVE_RUN}) OR r.status='stopped')
   AND COALESCE(n.last_error,'')='' AND """
 _NODE_DIR = re.compile(r"(r_[0-9a-f]+)--node-(b_[0-9a-f]+)")
 _ROOT_DIR = re.compile(r"(r_[0-9a-f]+)--root-lo")
@@ -207,17 +209,17 @@ async def _recoverable_claims(read, row, liveness):
 def _final_rows(con, rows, states, claims):
     # This read-only snapshot is taken after the last IPC, process and catalog check.
     # Do not borrow another thread's transaction on the driver's shared Board connection.
+    run_id = rows[0]["run_id"]
+    node_ids = [row["node_id"] for row, state in zip(rows, states) if state != "live"]
+    placeholders = ",".join("?" for _ in node_ids)
     with con.serialized() if hasattr(con, "serialized") else nullcontext():
         con.execute("SAVEPOINT research_notice")
         try:
-            same_workers = claims is not None and _worker_claims(con, rows[0]["run_id"]) == claims
-            current = [
-                _pending(con, "n.id=? AND n.run_id=?", (r["node_id"], r["run_id"])) if state != "live" else []
-                for r, state in zip(rows, states)
-            ]
+            same_workers = claims is not None and _worker_claims(con, run_id) == claims
+            current = _pending(con, f"n.run_id=? AND n.id IN ({placeholders})", (run_id, *node_ids))
         finally:
             con.execute("RELEASE research_notice")
-    return same_workers, current
+    return same_workers, {row["node_id"]: row for row in current}
 
 
 async def _notices(read, rows):
@@ -269,21 +271,24 @@ async def _notices(read, rows):
                 break
 
     same_workers, current_rows = await read(_final_rows, rows, states, claims)
-    outcomes = []
-    for row, state, current in zip(rows, states, current_rows):
-        if not current or state == "live":
-            outcome = None
-        elif current != [row]:
-            outcome = "unverified" if await asyncio.to_thread(runs.driverless, current[0]) else None
+    interrupted, uncertain = [], []
+    for row, state in zip(rows, states):
+        node_id = row["node_id"]
+        current = current_rows.get(node_id)
+        if current is None:
+            continue
+        if current != row:
+            if await asyncio.to_thread(runs.driverless, current):
+                uncertain.append(node_id)
+        elif state == "missing" and same_workers:
+            interrupted.append(row)
         else:
-            outcome = "interrupted" if state == "missing" and same_workers else "unverified"
-        outcomes.append(outcome)
-    interrupted = [row for row, outcome in zip(rows, outcomes) if outcome == "interrupted"]
-    uncertain = [row["node_id"] for row, outcome in zip(rows, outcomes) if outcome == "unverified"]
+            uncertain.append(node_id)
     messages = []
     if interrupted:
         first = interrupted[0]  # Each caller inspects at most one run.
         nodes = ", ".join(row["node_id"] for row in interrupted)
+        reason = "stopped" if first["run_status"] == "stopped" else "interrupted"
         preserved = "The plan is saved." if len(interrupted) == 1 else "The plans are saved."
         rid = first["run_id"]
         headless = _same_path(Path(first["root_session"]).parent, runs.session_dir({"id": rid}, "root-lo"))
@@ -293,7 +298,7 @@ async def _notices(read, rows):
             else f"Open the original Last Order session {first['root_session']} and enter /research resume {rid}"
         )
         messages.append(
-            f"{nodes} — Research was interrupted while waiting for approval. "
+            f"{nodes} — Research was {reason} while waiting for approval. "
             f"{preserved} {instruction}"
         )
     if uncertain:
@@ -330,8 +335,10 @@ def _session_rows(con, path, locator, root_dir):
         condition, params = " AND n.run_id=?", root_dir.groups()
 
     candidates = con.execute(
-        "SELECT n.id, n.run_id, n.status, n.session_file, r.root_session FROM research_execution AS n "
-        "JOIN research_runs AS r ON r.id=n.run_id WHERE r.status='active' AND r.stop_requested=0" + condition, params
+        "SELECT n.id, n.run_id, n.status, n.session_file, r.root_session, r.status AS run_status "
+        "FROM research_execution AS n JOIN research_runs AS r ON r.id=n.run_id "
+        f"WHERE (({_ACTIVE_RUN}) OR (r.status IN ('stopping','stopped') AND n.status='awaiting_approval'))" + condition,
+        params,
     )
     target = home.folded(path)
 
@@ -346,7 +353,7 @@ def _session_rows(con, path, locator, root_dir):
         unbound_managed = (locator and not candidate["session_file"]) or (root_dir and not candidate["root_session"])
         if node_matches or matches(candidate["root_session"]) or unbound_managed:
             watch = True
-        if node_matches and candidate["status"] == "awaiting_approval":
+        if node_matches and candidate["status"] == "awaiting_approval" and candidate["run_status"] != "stopping":
             waiting.extend(_pending(con, "n.run_id=? AND n.id=?", (candidate["run_id"], candidate["id"])))
     return waiting, watch
 

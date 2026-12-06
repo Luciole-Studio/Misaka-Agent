@@ -80,6 +80,39 @@ async def test_status_and_saved_session_offer_only_the_original_pending_plan(boa
     assert await recovery.for_session_file(b.path) is None
 
 
+async def test_settled_stop_shows_original_pending_plan_and_resume_command(board, monkeypatch):
+    from misaka.core.platform import repo
+    from misaka.core.research import recovery, workflow
+
+    b = board
+    monkeypatch.setattr(repo, "enabled", lambda *args: False)
+    monkeypatch.setattr(workflow, "_bundle", lambda *args: None)
+    monkeypatch.setattr(workflow, "_try_refresh_workspace_index", lambda *args: None)
+    runs.request_stop(b.con, b.rid)
+    while_stopping = await recovery.observe_session_file(b.path)
+    result = await workflow.run(b.con, {}, object(), run_id=b.rid)
+    assert result["reason"] == "stopped"
+    assert runs.get(b.con, b.rid)["driver_lock"] is None
+    assert runs.node(b.con, b.nid)["status"] == "awaiting_approval"
+    plan = runs.action(b.con, b.rid, b.nid, "plan")
+    assert plan["tool_call_id"] == "plan-one" and not runs.plan_started(b.con, b.rid, b.nid)
+
+    hint, watch = await recovery.observe_session_file(b.path)
+    assert hint and "was stopped" in hint and b.root in hint and f"/research resume {b.rid}" in hint
+    assert watch and while_stopping == (None, True)
+    part, notices, ctx = window(b, monkeypatch)
+    await part.session_start({}, ctx)
+    assert notices == [hint]
+    await part.commands[0].handler(f"status {b.rid}", ctx)
+    assert hint in notices[-1]
+    assert runs.get(b.con, b.rid)["status"] == "stopped"
+    await part.commands[0].handler(f"close {b.rid}", ctx)
+    assert runs.get(b.con, b.rid)["origin_session"] is None
+    notices.clear()
+    await part.session_start({}, ctx)
+    assert notices == []
+
+
 @pytest.mark.parametrize(
     "variant", ["live-driver", "failed", "already-started", "unrelated-session", "missing-root"]
 )
@@ -543,6 +576,32 @@ async def test_recovery_reads_current_plan_once_per_initial_and_final_check(boar
     monkeypatch.setattr(runs, "current_plan", counted)
     assert f"/research resume {board.rid}" in await recovery.for_run(board.con, board.rid)
     assert reads == [(board.rid, board.nid)] * 2
+
+
+async def test_status_checks_pending_rows_in_one_query_per_snapshot(board):
+    from misaka.core.research import recovery
+
+    run = runs.get(board.con, board.rid)
+    root_id = runs.root(board.con, board.rid)["id"]
+    node_ids = [board.nid]
+    for i in range(3):
+        node = runs.create_node(board.con, board.rid, parents=[root_id], question=f"Child {i}")
+        session = SessionManager.create(run["workspace"], runs.session_dir(run, f"node-{node['id']}"))
+        session.appendMessage({"role": "user", "content": f"saved transcript {i}", "timestamp": i + 3})
+        path = session.getSessionFile()
+        runs.set_node(board.con, node["id"], status="awaiting_approval", session_file=path)
+        runs.record_action(board.con, run, node, "plan", {"status": "ready"}, session_file=path, tool_call_id=f"p{i}")
+        node_ids.append(node["id"])
+
+    queries = []
+    board.con.set_trace_callback(queries.append)
+    try:
+        hint = await recovery.for_run(board.con, board.rid)
+    finally:
+        board.con.set_trace_callback(None)
+    assert f"/research resume {board.rid}" in hint
+    assert all(nid in hint for nid in node_ids)
+    assert sum("JOIN graphs AS g ON g.id=r.id" in sql for sql in queries) == 2
 
 
 async def test_unrelated_history_never_reads_a_plan(board, tmp_path, monkeypatch):

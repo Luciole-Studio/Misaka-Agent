@@ -367,6 +367,23 @@ def test_setup_warns_once_for_two_sisters(tmp_path, monkeypatch):
     assert wizard.state["sisters"] == ["Maeve", "Intel"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows profile names")
+@pytest.mark.parametrize("sid", ["Maeve.", "NUL", "AUX.notes", "LAST-ORDER", "Last_Order"])
+def test_create_cli_rejects_ids_that_cannot_be_registered_as_entered(tmp_path, monkeypatch, capsys, sid):
+    from misaka.cli import app
+
+    target = tmp_path / "home"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    with pytest.raises(SystemExit) as exited:
+        app.main(["create", sid, "--desc", "Review a source"])
+    assert exited.value.code == 1
+    assert "Invalid Sister ID" in capsys.readouterr().out
+    assert roster.roster_names(target / "profiles" / "sisters") == []
+
+
 def test_missing_root_and_denied_listing_are_distinct(tmp_path, monkeypatch):
     monkeypatch.setitem(product.CFG, "profiles_root", str(tmp_path))
     assert not roster.roster_names(tmp_path / "missing")

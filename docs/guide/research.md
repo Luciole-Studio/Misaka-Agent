@@ -413,7 +413,7 @@ Resume a run in the Last Order conversation that started it; from any other wind
 conversation.
 
 If a node is waiting for approval, select its conversation in Sessions to reach its Last
-Order. If the run was interrupted, the saved conversation and `/research status RUN_ID`
+Order. If the run stopped or was interrupted, the saved conversation and `/research status RUN_ID`
 show where to resume. For a run started in chat, enter the displayed command in the original
 Last Order session. For a run started from the shell, use `misaka research --resume RUN_ID`.
 A plan already waiting for approval still needs your go-ahead after resume, even if the

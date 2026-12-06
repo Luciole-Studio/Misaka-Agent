@@ -45,9 +45,16 @@ in session history and ends the turn. The callback error text does not trigger c
 recovery, retries or context compaction. When investigating repeated work, check HTTP
 attempts, assistant turns and completed tool calls separately.
 
-An uncompressed SSE response can finish from a complete event buffered at EOF even
-when closing the connection fails. For an encoded response, that EOF recovery requires
-the HTTP reader to finish decoding the body.
+A complete SSE terminal event or HTTP error body can still be used when closing the
+connection fails. A read or decoding failure cannot complete a partial body. Misaka uses
+the known HTTP status when the error body is unreadable. An HTTP 401 can trigger the
+session's credential recovery even when the body gives no reason.
+
+For Codex over WebSocket, a mapped event, including `codex.rate_limits`, or an
+untyped event delivered to the raw-event hook stops SSE fallback within the same
+request. A `codex.rate_limits` notice can precede a cached response rejection. If the
+provider rejects a cached response ID before any other event has been delivered,
+Misaka can resend the complete input once without that ID.
 
 Five consecutive transient logical failures within two minutes open the circuit on that session's model route for 30 seconds. A transient HTTP failure still counts when the provider asks the client to skip automatic retries. Invalid local URLs, protocols and request headers stop without retrying or counting against the route. The next foreground request after cooldown tests the route. Concurrent requests on the same route fail immediately while that trial runs. A successful trial restores normal requests. A transient failure starts a new cooldown. The trace records the opening, refusals and trial outcome. Research cards honor a Provider decision to stop automatic retries, including a deterministic HTTP error or explicit quota exhaustion. A card also stops after five consecutive rate-limit outcomes in the same generation. Use `misaka research --resume RUN_ID` after correcting the problem or when the service recovers.
 

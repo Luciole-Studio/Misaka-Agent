@@ -271,19 +271,21 @@ def _read_by_hand(raw):
     return None, None
 
 
-def describe(sid, root=None, *, include_access_path=True):
-    """Return the short description and body from DESCRIBE.md."""
+def describe(sid, root=None, *, include_access_path=True, require_readable=False):
+    """Return the description and body. A required read propagates file and decoding errors."""
     from misaka.utils.frontmatter import parseFrontmatter
     path = os.path.join(profile_root(root), sid, "DESCRIBE.md")
     try:
         with open(path, encoding="utf-8-sig") as f:
             raw = f.read()
-    except PermissionError:
-        message = str(ProfilePermissionError("read", path)) if include_access_path else "Permission denied reading DESCRIBE.md"
-        return message, None
-    except UnicodeDecodeError as error:
-        return f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", None
-    except OSError:
+    except (OSError, UnicodeDecodeError) as error:
+        if require_readable:
+            raise
+        if isinstance(error, PermissionError):
+            message = str(ProfilePermissionError("read", path)) if include_access_path else "Permission denied reading DESCRIBE.md"
+            return message, None
+        if isinstance(error, UnicodeDecodeError):
+            return f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", None
         return None, None
     try:
         parsed = parseFrontmatter(raw)
