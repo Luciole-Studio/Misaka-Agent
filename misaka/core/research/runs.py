@@ -382,19 +382,23 @@ def _migrate_from_19(con):
             graph.commit(con, run["id"], "schema", graph_schema(limits(run)), token=token)
 
 
-def _lease_holder_is_dead(lock):
-    """Whether a driver lock (``driver:<host>:<pid>:<nonce>``) names a process on this host
-    that no longer exists. A reused pid reads as alive and leaves the TTL to decide, which
-    is the safe side; a foreign host is never judged from here."""
+def _local_driver_pid(lock):
     parts = str(lock or "").split(":")
     if len(parts) != 4 or parts[0] != "driver" or parts[1] != socket.gethostname():
-        return False
+        return None
     try:
         pid = int(parts[2])
     except ValueError:
-        return False
+        return None
+    return pid if pid > 0 else None
+
+
+def _lease_holder_is_dead(lock):
+    """A reused PID leaves the TTL to decide. A foreign host is never judged from here."""
     import psutil
-    return pid > 0 and not psutil.pid_exists(pid)
+
+    pid = _local_driver_pid(lock)
+    return pid is not None and not psutil.pid_exists(pid)
 
 
 def acquire_driver(con, run_id, lock, ttl_seconds=DRIVER_TTL_SECONDS):

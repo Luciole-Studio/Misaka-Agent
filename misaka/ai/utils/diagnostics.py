@@ -88,12 +88,33 @@ def recordEmptyProviderFailureDiagnostic(message: Any, error: Any) -> None:
         or not isinstance(error, BaseException)
     ):
         return
+    _appendProviderRequestFailureDiagnostic(message, error)
+
+
+def recordProviderCallbackFailureDiagnostic(message: Any, error: Exception, callback: str) -> None:
+    _appendProviderRequestFailureDiagnostic(message, error, {"origin": "local_callback", "callback": callback})
+
+
+def isLocalProviderCallbackFailure(message: Any) -> bool:
+    """Read the failure source even after the session's retry fields have been discarded."""
+    diagnostics = read_field(message, "diagnostics")
+    return isinstance(diagnostics, (list, tuple)) and any(
+        read_field(diagnostic, "type") == "provider_request_failure"
+        and read_field(read_field(diagnostic, "details"), "origin") == "local_callback"
+        for diagnostic in diagnostics
+    )
+
+
+def _appendProviderRequestFailureDiagnostic(
+    message: Any, error: BaseException, details: dict[str, str] | None = None,
+) -> None:
     appendAssistantMessageDiagnostic(
         message,
         AssistantMessageDiagnostic(
             type="provider_request_failure",
             timestamp=time.time_ns() // 1_000_000,
             error=DiagnosticErrorInfo(name=type(error).__name__, message=""),
+            details=details,
         ),
     )
 
@@ -135,5 +156,7 @@ __all__ = [
     "displayedRequestError",
     "extractDiagnosticError",
     "formatThrownValue",
+    "isLocalProviderCallbackFailure",
     "recordEmptyProviderFailureDiagnostic",
+    "recordProviderCallbackFailureDiagnostic",
 ]

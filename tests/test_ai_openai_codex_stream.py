@@ -341,14 +341,27 @@ async def test_processes_a_terminal_sse_event_without_a_trailing_blank_line(fetc
     assert _text(result) == "Hello"
 
 
-@pytest.mark.parametrize("scenario", ["clean-eof", "invalid-event", "completed"])
+@pytest.mark.parametrize("scenario", ["clean-eof", "invalid-event", "completed", "completed-without-blank", "read-failure"])
 async def test_sse_close_error_cannot_replay_or_replace_the_stream_outcome(fetchMock, recordedSleeps, scenario):
     class CloseFails(ControlledBody):
+        async def __aiter__(self):
+            async for chunk in super().__aiter__():
+                yield chunk
+            if scenario == "read-failure":
+                raise httpx.ReadError("peer reset during read")
+
         async def aclose(self):
             await super().aclose()
             raise httpx.ReadError("")
 
-    payload = {"invalid-event": "data: {\n\n", "clean-eof": ": heartbeat\n\n", "completed": buildSSEPayload("completed")}
+    completed = buildSSEPayload("completed")
+    payload = {
+        "invalid-event": "data: {\n\n",
+        "clean-eof": ": heartbeat\n\n",
+        "completed": completed,
+        "completed-without-blank": completed.rstrip("\n"),
+        "read-failure": completed.rstrip("\n"),
+    }
     body = CloseFails(payload[scenario])
     fetchMock.impl = lambda _request: sseResponse(body if len(fetchMock.calls) == 1 else buildSSEPayload("completed"))
     result = await streamOpenAICodexResponses(codexModel(), helloContext(), {
@@ -358,15 +371,47 @@ async def test_sse_close_error_cannot_replay_or_replace_the_stream_outcome(fetch
     assert body.cancelled
     assert len(fetchMock.calls) == 1
     assert recordedSleeps == []
-    if scenario == "completed":
+    if scenario in ("completed", "completed-without-blank"):
         assert result.stopReason == "stop" and _text(result) == "Hello"
     elif scenario == "invalid-event":
         assert result.stopReason == "error"
         assert result.retryStop == "provider_terminal"
         assert result.errorMessage.startswith("Invalid Codex SSE JSON")
+    elif scenario == "read-failure":
+        assert result.stopReason == "error"
+        assert result.errorMessage == "peer reset during read"
     else:
         assert result.stopReason == "error"
         assert result.diagnostics[-1].error.name == "ReadError"
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_sse_decoding_error_after_eof_preserves_failure(fetchMock, monkeypatch, close_fails):
+    class TruncatedDecoder:
+        def decode(self, chunk):
+            return chunk
+
+        def flush(self):
+            raise httpx.DecodingError("incomplete compressed response")
+
+    class Body(ControlledBody):
+        async def aclose(self):
+            await super().aclose()
+            if close_fails:
+                raise httpx.ReadError("peer reset on close")
+
+    response = sseResponse(Body(buildSSEPayload("completed").rstrip("\n")))
+    response.headers["content-encoding"] = "zstd"
+    monkeypatch.setattr(response, "_get_content_decoder", TruncatedDecoder)
+    fetchMock.impl = lambda _request: response
+
+    result = await streamOpenAICodexResponses(codexModel(), helloContext(), {
+        "apiKey": mockToken(), "transport": "sse", "maxRetries": 1,
+    }).result()
+
+    assert response.is_closed and len(fetchMock.calls) == 1
+    assert result.stopReason == "error"
+    assert result.errorMessage == ("peer reset on close" if close_fails else "incomplete compressed response")
 
 
 @pytest.mark.parametrize("split_bom", [False, True], ids=["single-chunk", "split-bytes"])
@@ -403,7 +448,7 @@ async def test_sse_bom_first_event_prevents_replay_after_disconnect(fetchMock, s
     assert result.diagnostics[-1].error.name == "ReadError"
 
 
-async def _sse_session(tmp_path, *, provider_retries, transport="sse", tools=()):
+async def _sse_session(tmp_path, *, provider_retries, transport="sse", tools=(), session_file=None):
     from misaka.core.auth_storage import AuthStorage
     from misaka.core.model_runtime import ModelRuntime
     from misaka.core.sdk import createAgentSession
@@ -415,7 +460,11 @@ async def _sse_session(tmp_path, *, provider_retries, transport="sse", tools=())
     auth = AuthStorage.inMemory({model.provider: {
         "type": "oauth", "access": mockToken(), "refresh": "test", "expires": 2**53 - 1,
     }})
-    manager = SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
+    manager = (
+        SessionManager.open(session_file)
+        if session_file
+        else SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
+    )
     session = (await createAgentSession({
         "cwd": str(tmp_path), "agentDir": str(tmp_path), "model": model,
         "modelRuntime": await ModelRuntime.create({"authStorage": auth, "allowModelNetwork": False}),
@@ -475,12 +524,129 @@ async def test_sse_local_callback_failure_ends_turn_and_closes_response(
         session.dispose()
 
 
+@pytest.mark.parametrize(("transport", "callback"), [
+    ("sse", "onResponse"),
+    ("sse", "onProviderStreamEvent"),
+    ("websocket", "onProviderStreamEvent"),
+    ("sse", None),
+], ids=["sse-header", "sse-event", "websocket-event", "server-401"])
+async def test_codex_credential_recovery_requires_a_provider_failure(fetchMock, monkeypatch, tmp_path, transport, callback):
+    from misaka.core.model_runtime import ModelRuntime
+    from misaka.utils.values import read_field
+
+    wire_attempts = []
+    credential_attempts = []
+    error_text = "HTTP 401 unauthorized"
+
+    async def renew(_runtime, provider, _session_id):
+        credential_attempts.append(provider)
+        return True
+
+    def respond(request):
+        wire_attempts.append(request.method)
+        if callback is None and len(wire_attempts) == 1:
+            return httpx.Response(401, json={"error": {"message": error_text}})
+        return sseResponse(buildSSEPayload("completed"))
+
+    def socket_reply(socket, _body):
+        wire_attempts.append("response.create")
+        socket.dispatchEvents([_completedEvent("callback-test")])
+
+    def fail_first(_value, _model):
+        if len(wire_attempts) == 1:
+            raise RuntimeError(error_text)
+
+    monkeypatch.setattr(ModelRuntime, "recoverRejectedCredential", renew)
+    fetchMock.impl = respond
+    sockets = stubWebSocket(monkeypatch, socket_reply)
+    session = await _sse_session(tmp_path, provider_retries=1, transport=transport)
+    if callback is not None:
+        setattr(session.agent, callback, fail_first)
+    events = []
+    try:
+        session.subscribe(lambda event: events.append(read_field(event, "type")))
+        await session.prompt("Say hello")
+        last = session.state.messages[-1]
+        if callback is None:
+            assert credential_attempts == ["openai-codex"]
+            assert wire_attempts == ["POST", "POST"] and events.count("turn_start") == 2
+            assert read_field(last, "stopReason") == "stop"
+        else:
+            assert credential_attempts == []
+            assert wire_attempts == (["POST"] if transport == "sse" else ["response.create"])
+            assert len(fetchMock.calls) == (1 if transport == "sse" else 0)
+            assert len(sockets) == (0 if transport == "sse" else 1)
+            assert events.count("turn_start") == 1
+            assert read_field(last, "errorMessage") == error_text
+            assert read_field(last, "retryStop") == "provider_terminal"
+            diagnostic, = read_field(last, "diagnostics")
+            assert diagnostic.details == {"origin": "local_callback", "callback": callback}
+    finally:
+        session.dispose()
+
+
+@pytest.mark.parametrize("reopen", [False, True], ids=["live", "reopened"])
+async def test_codex_callback_error_does_not_trigger_compaction(fetchMock, monkeypatch, tmp_path, reopen):
+    from pathlib import Path
+
+    from misaka.ai.utils.retry import isRetryableAssistantError
+    from misaka.cli.chat import read_session_snapshot
+    from misaka.core.agent_session import AgentSession
+
+    error_text = "context_length_exceeded: connection reset in local hook"
+    compaction_attempts = []
+
+    async def record_compaction(_session, reason, will_retry, **_kwargs):
+        compaction_attempts.append((reason, will_retry))
+        return False
+
+    def fail_first(_value, _model):
+        if len(fetchMock.calls) == 1:
+            raise RuntimeError(error_text)
+
+    monkeypatch.setattr(AgentSession, "_runAutoCompaction", record_compaction)
+    fetchMock.impl = lambda _request: sseResponse(buildSSEPayload("completed"))
+    session = await _sse_session(tmp_path, provider_retries=1)
+    session.settingsManager.setCompactionEnabled(not reopen)
+    session.agent.onResponse = fail_first
+    try:
+        await session.prompt("First request")
+        session_file = session.sessionManager.getSessionFile()
+        assert len(fetchMock.calls) == 1
+    finally:
+        session.dispose()
+
+    if reopen:
+        session = await _sse_session(tmp_path, provider_retries=1, session_file=session_file)
+        try:
+            restored = session.state.messages[-1]
+            await session.prompt("New request after reopening")
+            assert restored.retryStop is None
+            assert len(fetchMock.calls) == 2
+        finally:
+            session.dispose()
+    assert ("overflow", True) not in compaction_attempts
+    if reopen:
+        assert not isRetryableAssistantError(restored)
+
+    _, entries = read_session_snapshot(Path(session_file))
+    assert all(entry["type"] != "context_edit" for entry in entries)
+    failure = next(e["message"] for e in entries if e.get("message", {}).get("stopReason") == "error")
+    assert failure["errorMessage"] == error_text
+    diagnostic, = failure["diagnostics"]
+    assert diagnostic["type"] == "provider_request_failure"
+    assert diagnostic["details"] == {"origin": "local_callback", "callback": "onResponse"}
+    assert diagnostic["error"]["name"] == "RuntimeError"
+    assert diagnostic["error"]["message"] == ""
+
+
 @pytest.mark.parametrize(("first_event", "failure", "budget", "outcome", "expected_http"), [
     (None, httpx.ReadError(""), 1, "stop", 2),
     (None, httpx.RemoteProtocolError(""), 1, "stop", 2),
     (None, httpx.ReadError(""), 0, "error", 1),
     (None, httpx.ReadError("original detail"), 1, "stop", 2),
     ("created", httpx.ReadError(""), 1, "error", 1),
+    ("untyped", httpx.ReadError(""), 1, "error", 1),
     ("done-marker", httpx.ReadError(""), 1, "error", 1),
     ("tool", httpx.RemoteProtocolError(""), 1, "error", 1),
     ("tool", httpx.ReadError("peer reset"), 1, "stop", 2),
@@ -508,6 +674,8 @@ async def test_sse_disconnect_request_budget(
             yield b": heartbeat\n\n"
             if first_event == "created":
                 yield b'data: {"type":"response.created","response":{"id":"res-test"}}\n\n'
+            if first_event == "untyped":
+                yield b'data: {"gateway_notice":"test"}\n\n'
             if first_event == "done-marker":
                 yield b"data: [DONE]\n\n"
             if first_event and first_event.startswith("tool"):
@@ -542,6 +710,9 @@ async def test_sse_disconnect_request_budget(
     monkeypatch.setattr("misaka.ai.utils.provider_retry.fullJitterMs", lambda _: 0)
     session = await _sse_session(tmp_path, provider_retries=budget, transport="auto" if first_event == "ws-fallback" else "sse")
     events = []
+    raw_events = []
+    if first_event == "untyped":
+        session.agent.onProviderStreamEvent = lambda item, _model: raw_events.append(item)
     try:
         session.subscribe(lambda event: events.append(
             (read_field(event, "type"), read_field(read_field(event, "message"), "role"))
@@ -568,6 +739,8 @@ async def test_sse_disconnect_request_budget(
                 assert [block["type"] for block in replies[0]["content"]] == ["toolCall"]
             if first_event == "ws-fallback":
                 assert [diag["type"] for diag in reply["diagnostics"]] == ["provider_transport_failure"]
+            if first_event == "untyped":
+                assert raw_events == [{"gateway_notice": "test"}]
             assert events.count(("message_start", "assistant")) == len(replies)
             assert all(kind != "tool_execution_start" for kind, _role in events)
             record_property("session_attempts", len(replies))

@@ -9,6 +9,7 @@ import pytest
 from misaka.core import session_catalog
 from misaka.core.platform import processes
 from misaka.ui.panel import panel
+from misaka.utils import local_socket
 
 
 def session_row(path, kind="node"):
@@ -57,7 +58,8 @@ def test_stale_history_discovers_new_control_and_reuses_the_attached_viewer(tmp_
     owner = {"id": row["id"], "state": "idle", "control": "new-control", "instance": "new-instance",
              "pid": os.getpid(), "identity": processes.identity(os.getpid())}
     monkeypatch.setattr(session_catalog, "owner_record", lambda path, **kwargs: owner)
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda endpoint: endpoint == "new-control")
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda endpoint:
+                        "listening" if endpoint == "new-control" else "absent")
 
     assert panel._session_open_mode(row, pane(row, "history", "--read-only")) == "attach"
     assert panel._session_open_mode(row, pane(row, "attached", "--attach")) == "focus"
@@ -84,10 +86,13 @@ def test_a_saved_foreground_row_never_restarts_an_unverified_owner(tmp_path, mon
     monkeypatch.setattr(session_catalog, "owner_record", lambda path, **kwargs: owner)
 
     def liveness(pid, identity):
-        return (True, "alive") if pid == os.getpid() and identity == "this-process" else (False, "identity mismatch")
+        if pid == os.getpid() and identity == "this-process":
+            return processes.ProcessLiveness(True, "alive")
+        return processes.ProcessLiveness(False, "identity mismatch")
 
-    monkeypatch.setattr(processes, "explain_liveness", liveness)
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda endpoint: endpoint == "live-endpoint")
+    monkeypatch.setattr(processes, "observe_liveness", liveness)
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda endpoint:
+                        "listening" if endpoint == "live-endpoint" else "absent")
     assert panel._session_open_mode(row, None) == mode
 
 
@@ -106,7 +111,7 @@ def test_ephemeral_session_rereads_its_catalog_file(tmp_path, monkeypatch):
     owner = {"id": row["id"], "state": "working", "pid": os.getpid(), "identity": processes.identity(os.getpid()),
              "instance": "instance", "control": "live-endpoint"}
     session_catalog._write(record, owner)
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda endpoint: endpoint == "live-endpoint")
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda endpoint: "listening")
     assert panel._session_open_mode(row, None) == "attach"
 
 
@@ -134,13 +139,38 @@ def test_confirmed_gone_foreground_owner_can_resume_but_a_listening_endpoint_blo
     owner = {"id": row["id"], "state": "idle", "pid": 1357, "identity": "exited-owner",
              "instance": "retired", "control": "old-endpoint"}
     monkeypatch.setattr(session_catalog, "owner_record", lambda path, **kwargs: owner)
-    monkeypatch.setattr(processes, "explain_liveness", lambda *args: (False, "pid gone"))
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda endpoint: False)
+    monkeypatch.setattr(processes, "observe_liveness", lambda *args: processes.ProcessLiveness(False, "pid gone", "gone"))
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda endpoint: "absent")
     assert panel._session_open_mode(row, None) == "resume"
 
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda endpoint: True)
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda endpoint: "listening")
     assert panel._session_open_mode(row, None) == "history"
     assert panel._session_open_mode(row, pane(row, "attached", "--attach")) == "focus"
+
+
+@pytest.mark.parametrize(("endpoint_error", "expected"), [
+    (FileNotFoundError, "resume"), (ConnectionRefusedError, "resume"),
+    (PermissionError, "focus"), (TimeoutError, "focus"),
+])
+def test_sidebar_reopens_original_root_after_pid_reuse_only_with_an_absent_endpoint(
+    tmp_path, monkeypatch, endpoint_error, expected
+):
+    path = tmp_path / "last-order.jsonl"
+    row = session_row(path, "foreground")
+    path.write_text(json.dumps({"type": "session", "id": row["id"], "cwd": str(tmp_path)}) + "\n", encoding="utf-8")
+    pid = os.getpid()
+    host_pid, started = processes.identity(pid).rsplit(":", 1)
+    owner = {"id": row["id"], "path": str(path), "pid": pid, "identity": f"{host_pid}:{float(started) - 86400}",
+             "state": "idle", "instance": "old-instance", "control": "old-endpoint"}
+    monkeypatch.setattr(session_catalog, "owner_record", lambda *args, **kwargs: owner)
+
+    def connect(endpoint, timeout):
+        assert endpoint == "old-endpoint"
+        raise endpoint_error
+
+    monkeypatch.setattr(local_socket, "connect", connect)
+    history = pane(row, "old-history", "--read-only")
+    assert panel._session_open_target(row["action"], row, [history])[0] == expected
 
 
 def test_corrupt_catalog_cannot_resume_a_saved_foreground_row(tmp_path, monkeypatch):
@@ -179,7 +209,7 @@ def test_node_click_uses_current_writer_and_preserves_unbound_old_viewer(tmp_pat
     owner = {"id": row["id"], "pid": pid, "identity": processes.identity(pid),
              "instance": "current", "control": "current.sock", "state": "idle"}
     monkeypatch.setattr(session_catalog, "owner_record", lambda *args, **kw: owner)
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda _: True)
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda _: "listening")
     old = {**pane(row, "p1"), "pid": -1}
     current = {**pane(row, "p9"), "pid": pid}
     legacy = pane(row, "p2", "--attach")
@@ -211,7 +241,7 @@ def test_retired_but_alive_node_writer_is_ignored_while_fresh_unreported_writer_
     pid = os.getpid()
     retired_owner = {"id": row["id"], "pid": pid, "identity": processes.identity(pid), "state": "saved"}
     monkeypatch.setattr(session_catalog, "owner_record", lambda *args, **kw: retired_owner)
-    monkeypatch.setattr(session_catalog, "_live_socket", lambda _: False)
+    monkeypatch.setattr(session_catalog, "control_endpoint_state", lambda _: "absent")
 
     retired_pane = {**pane(row, "p1"), "pid": pid}
     assert panel._session_open_target(row["action"], row, [retired_pane])[0] == "history"
@@ -313,3 +343,34 @@ def test_mark_open_sessions_indexes_live_panes_once_across_multiple_rows(tmp_pat
     panel.mark_open_sessions(rows, unrelated, focused="u0")
     # 6 live panes indexed once + 5 node row keys looked up = 11 (not 5 * (6 + 1) = 35).
     assert calls <= 12
+
+
+def test_repainting_the_sidebar_snapshot_does_not_recheck_node_owners(tmp_path, monkeypatch):
+    rows, panes = [], []
+    for i in range(4):
+        row = session_row(tmp_path / f"node-{i}.jsonl")
+        row["id"] = f"session-{i}"
+        rows.append(row)
+        panes.append({**pane(row, f"p{i}"), "pid": i + 1})
+
+    owner_reads, ancestry_reads = [], []
+
+    def owner(path, *, strict):
+        owner_reads.append(path)
+        i = next(i for i, row in enumerate(rows) if row["path"] == path)
+        return {"id": rows[i]["id"], "pid": i + 1, "identity": f"owner-{i}", "state": "idle"}
+
+    def ancestry(pid, identity):
+        ancestry_reads.append(pid)
+        return {pid}
+
+    monkeypatch.setattr(session_catalog, "owner_record", owner)
+    monkeypatch.setattr(panel, "_process_ancestry", ancestry)
+    snapshot = panel.mark_open_sessions(rows, panes)
+    assert owner_reads == [row["path"] for row in rows] and ancestry_reads == [1, 2, 3, 4]
+    owner_reads.clear()
+    ancestry_reads.clear()
+    for i in range(35):
+        marked = panel._focus_session_rows(snapshot, f"p{i % 4}")
+        assert [row["pane"] for row in marked if row["active"]] == [f"p{i % 4}"]
+    assert owner_reads == [] and ancestry_reads == []

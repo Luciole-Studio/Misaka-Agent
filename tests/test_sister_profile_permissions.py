@@ -3,7 +3,8 @@
 import builtins
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -45,7 +46,7 @@ def test_first_create_without_or_with_explicit_elevation_consent(tmp_path, monke
     previous_root = tmp_path / "previous-home" / "profiles" / "sisters"
     monkeypatch.setenv("MISAKA_HOME", str(target))
     # The CLI may be called after roster was imported for a different home.
-    monkeypatch.setattr(roster, "ROOT", str(previous_root))
+    monkeypatch.setattr(roster, "ROOT", str(previous_root), raising=False)
     monkeypatch.setattr(roster, "_windows_elevated", lambda: elevated)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
@@ -67,6 +68,187 @@ def test_first_create_without_or_with_explicit_elevation_consent(tmp_path, monke
     assert (root / "Maeve" / "DESCRIBE.md").is_file()
 
 
+@pytest.mark.parametrize("interactive,answer,created", [(False, "", False), (True, "", False), (True, "yes", True)])
+def test_elevated_create_checks_consent_in_an_existing_root(tmp_path, monkeypatch, capsys, interactive, answer, created):
+    from misaka.cli import app
+
+    root = tmp_path / "profiles" / "sisters"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
+    confirmations = []
+
+    def reply(question):
+        assert interactive
+        if "[y/N]" in question:
+            confirmations.append(question)
+            assert not (root / "Maeve").exists()
+            return answer
+        return ""
+
+    monkeypatch.setattr("builtins.input", reply)
+    before = set(tmp_path.rglob("*"))
+    try:
+        code = app.main(["create", "Maeve"])
+    except SystemExit as result:
+        code = result.code
+    assert (root / "Maeve" / "DESCRIBE.md").is_file() is created
+    assert code == (0 if created else 1)
+    if not created:
+        assert set(tmp_path.rglob("*")) == before
+    assert len(confirmations) == int(interactive)
+    assert str(root) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("section", [[], ["sisters"]])
+def test_noninteractive_elevated_setup_does_not_seed_existing_homes(tmp_path, monkeypatch, section):
+    from misaka.cli import app
+
+    root = tmp_path / "profiles" / "sisters"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    before = set(tmp_path.rglob("*"))
+    try:
+        code = app.main(["setup", *section])
+    except SystemExit as result:
+        code = result.code
+    assert code == 1
+    assert set(tmp_path.rglob("*")) == before
+
+
+def test_first_elevated_consent_cannot_authorize_a_different_home(tmp_path, monkeypatch):
+    from misaka.cli import app
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setenv("MISAKA_HOME", str(first))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def reply(question):
+        if "[y/N]" in question:
+            assert not first.exists() and not second.exists()
+            monkeypatch.setenv("MISAKA_HOME", str(second))
+            return "yes"
+        return ""
+
+    monkeypatch.setattr("builtins.input", reply)
+    try:
+        code = app.main(["create", "Maeve"])
+    except SystemExit as exit_info:
+        code = exit_info.code
+    assert not first.exists() and not second.exists()
+    assert code == 1
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_elevated_setup_checks_consent_before_adding_to_an_existing_roster(tmp_path, monkeypatch, accepted):
+    from misaka.cli import app
+
+    root = tmp_path / "profiles" / "sisters"
+    (root / "Intel").mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(setup_wizard.Wizard, "_sister_model", lambda self: None)
+    answers = iter(["Maeve", ""])
+    monkeypatch.setattr(setup_wizard, "prompt", lambda *args: next(answers))
+    confirmations = []
+
+    def choose(question, default=True):
+        if "administrator permissions" in question:
+            assert not default
+            assert not (root / "Maeve").exists()
+            confirmations.append(question)
+            return accepted
+        return question == "Add another Sister?"
+
+    monkeypatch.setattr(setup_wizard, "prompt_yes_no", choose)
+    with pytest.raises(SystemExit) as result:
+        app.main(["setup", "sisters"])
+    assert result.value.code == 0
+    assert (root / "Maeve" / "DESCRIBE.md").is_file() is accepted
+    assert len(confirmations) == 1
+
+
+def _create_command_context(choice):
+    ui = SimpleNamespace(input=AsyncMock(return_value="archive research"), select=AsyncMock(side_effect=choice),
+                         confirm=AsyncMock(return_value=True), notify=Mock())
+    runtime = SimpleNamespace(getAvailableSnapshot=list)
+    return SimpleNamespace(ui=ui, modelRegistry=SimpleNamespace(modelRuntime=runtime))
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_elevated_slash_create_defaults_to_no(tmp_path, monkeypatch, accepted):
+    root = tmp_path / "profiles" / "sisters"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(roster, "ROOT", str(root), raising=False)
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    confirmations = []
+
+    async def choose(title, choices):
+        if "administrator permissions" in title:
+            assert choices[0] == "No"
+            assert str(root) in title
+            assert not (root / "Maeve").exists()
+            confirmations.append(title)
+            return "Yes" if accepted else choices[0]
+        return roster.DEFAULT_CHOICE
+
+    context = _create_command_context(choose)
+    await roster.commands()[0].handler("Maeve", context)
+    assert (root / "Maeve" / "DESCRIBE.md").is_file() is accepted
+    assert len(confirmations) == 1
+
+
+async def test_slash_create_uses_current_home_for_duplicate_check_prompt_and_write(tmp_path, monkeypatch):
+    old_root = tmp_path / "old" / "profiles" / "sisters"
+    (old_root / "Maeve").mkdir(parents=True)
+    target = tmp_path / "current"
+    root = target / "profiles" / "sisters"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "ROOT", str(old_root), raising=False)
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: False)
+    context = _create_command_context(lambda *_: roster.DEFAULT_CHOICE)
+
+    await roster.commands()[0].handler("Maeve", context)
+
+    assert (root / "Maeve" / "DESCRIBE.md").is_file()
+    assert not (old_root / "Maeve" / "DESCRIBE.md").exists()
+    assert str(root / "Maeve") in context.ui.confirm.call_args.args[1]
+    assert roster.roster_names() == ["Maeve"]
+
+
+def test_setup_summary_reads_the_same_root_as_sister_creation(tmp_path, monkeypatch):
+    previous = tmp_path / "old" / "profiles" / "sisters"
+    (previous / "Intel").mkdir(parents=True)
+    target = tmp_path / "current"
+    root = target / "profiles" / "sisters"
+    monkeypatch.setenv("MISAKA_HOME", str(target))
+    monkeypatch.setattr(roster, "ROOT", str(previous), raising=False)
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: False)
+    wizard = setup_wizard.Wizard()
+    monkeypatch.setattr(wizard, "_sister_model", lambda: None)
+    answers = iter(["Maeve", ""])
+    monkeypatch.setattr(setup_wizard, "prompt", lambda *args: next(answers))
+    monkeypatch.setattr(setup_wizard, "prompt_yes_no", lambda *args: False)
+    monkeypatch.setattr(setup_wizard, "find_tool", lambda _: None)
+
+    wizard.sisters()
+    assert (root / "Maeve" / "DESCRIBE.md").is_file()
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path / "after"))
+    with patch.object(setup_wizard.ui, "print_check") as report:
+        wizard.summary()
+    report.assert_any_call(True, "sisters", "Maeve")
+
+
 @pytest.mark.parametrize("args", [["setup", "sisters"], []])
 def test_explicit_consent_reaches_the_wizard_once(tmp_path, monkeypatch, capsys, args):
     from misaka.cli import app
@@ -86,8 +268,14 @@ def test_explicit_consent_reaches_the_wizard_once(tmp_path, monkeypatch, capsys,
     monkeypatch.setattr(setup_wizard, "prompt_yes_no", lambda *args: False)
     responses = iter(["Maeve", ""])
     monkeypatch.setattr(setup_wizard, "prompt", lambda *args: next(responses))
-    monkeypatch.setattr(ghostty, "unavailable", lambda: None)
-    monkeypatch.setitem(app.COMMANDS, "panel", lambda args: 0)
+    monkeypatch.setattr(ghostty, "unavailable", lambda: "test fixture opens chat in the same process")
+
+    def after_setup(args):
+        assert (root / "Maeve" / "DESCRIBE.md").is_file()
+        assert roster.elevation_notice(root), "the next creation must get its own consent"
+        return 0
+
+    monkeypatch.setitem(app.COMMANDS, "chat", after_setup)
     def consent(question):
         assert not target.exists() and "[y/N]" in question
         return "y"
@@ -142,24 +330,22 @@ def test_startup_outside_the_roles_wizard_keeps_its_route(tmp_path, monkeypatch,
     assert calls == expected
 
 
-@pytest.mark.parametrize("elevated", [False, True])
-def test_create_warns_before_writing_only_when_elevated(tmp_path, monkeypatch, capsys, elevated):
-    monkeypatch.setattr(roster, "_windows_elevated", lambda: elevated, raising=False)
-    real_open = builtins.open
-    def check_notice(path, mode="r", *args, **kwargs):
-        if Path(path).name == "SOUL.md" and mode == "w":
-            output = capsys.readouterr().err
-            if elevated:
-                assert "elevated" in output and str(tmp_path) in output
-            else:
-                assert not output
-        return real_open(path, mode, *args, **kwargs)
-    with patch("builtins.open", side_effect=check_notice):
-        assert roster.create_sister("Seth", root=str(tmp_path))[0]
+def test_elevated_writer_requires_consent_for_its_root_even_without_a_ui(tmp_path, monkeypatch):
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    root = tmp_path / "sisters"
+    with roster.confirmed_elevation(tmp_path / "other-sisters"):
+        ok, reason = roster.create_sister("Seth", root=root)
+    assert not ok and "elevated" in reason and str(root) in reason
+    assert not root.exists()
+
+    with roster.confirmed_elevation(root):
+        assert roster.create_sister("Seth", root=root)[0]
+    assert (root / "Seth" / "DESCRIBE.md").is_file()
+    assert not roster.create_sister("Maeve", root=root)[0]
+    assert roster.roster_names(root) == ["Seth"]
 
 
 def test_setup_warns_once_for_two_sisters(tmp_path, monkeypatch):
-    monkeypatch.setattr(roster, "ROOT", str(tmp_path))
     monkeypatch.setitem(product.CFG, "profiles_root", str(tmp_path))
     monkeypatch.setattr(roster, "_windows_elevated", lambda: True, raising=False)
     wizard = setup_wizard.Wizard()
@@ -167,7 +353,13 @@ def test_setup_warns_once_for_two_sisters(tmp_path, monkeypatch):
     prompts = iter(["Maeve", "", "Intel", ""])
     more = iter([True, False])
     monkeypatch.setattr(setup_wizard, "prompt", lambda *args: next(prompts))
-    monkeypatch.setattr(setup_wizard, "prompt_yes_no", lambda *args: next(more))
+    def choose(question, default=True):
+        if "administrator permissions" in question:
+            assert not default
+            return True
+        return next(more)
+
+    monkeypatch.setattr(setup_wizard, "prompt_yes_no", choose)
     with patch.object(setup_wizard.ui, "print_warning") as warn:
         wizard.sisters()
     warn.assert_called_once()

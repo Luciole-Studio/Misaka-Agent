@@ -5,10 +5,10 @@ import re
 import shutil
 import sys
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
-from misaka.config import home, profiles
+from misaka.config import profiles
 from misaka.config.product import (
     CFG,
     SISTER_STAGING_PREFIX,
@@ -18,11 +18,11 @@ from misaka.config.product import (
 )
 from misaka.core.moments import CoreCommand
 
-ROOT = CFG["profiles_root"]
 ACTIVE = ("running", "review", "ready", "todo", "blocked", "triage")
 DEFAULT_CHOICE = "default (use global setting)"
 CUSTOM_CHOICE = "Custom…"
 PIN_EXAMPLE = "anthropic/claude-opus-5"
+ELEVATED_CREATION_QUESTION = "Create Sister profiles with administrator permissions?"
 
 
 def _runtime():
@@ -76,8 +76,13 @@ def _valid_new(sid):
     return _valid(sid) and sid.isascii()
 
 
+def profile_root(root=None):
+    """Resolve the Sister directory at the start of a profile operation."""
+    return os.path.abspath(os.path.expanduser(root or CFG["profiles_root"]))
+
+
 def roster_names(root=None):
-    return sorted(sisters(root or ROOT))
+    return sorted(sisters(profile_root(root)))
 
 
 def _windows_elevated():
@@ -104,8 +109,8 @@ _confirmed_root = ContextVar("confirmed_sister_profile_root", default=None)
 
 @contextmanager
 def confirmed_elevation(root):
-    """Share the CLI's explicit confirmation with its nested wizard or Sister creation."""
-    token = _confirmed_root.set(os.path.abspath(root))
+    """Scope explicit consent to a single operation and its intended profile root."""
+    token = _confirmed_root.set(profile_root(root))
     try:
         yield
     finally:
@@ -113,10 +118,21 @@ def confirmed_elevation(root):
 
 
 def elevation_notice(root):
-    if os.path.abspath(root) != _confirmed_root.get() and _windows_elevated():
-        return (f"This Windows process is elevated. Use a regular terminal to create Sisters in {os.path.abspath(root)}; "
-                "depending on inherited permissions, File Explorer may be unable to open their profiles.")
+    root = profile_root(root)
+    if root != _confirmed_root.get() and _windows_elevated():
+        return (f"This Windows process is elevated. Use a regular terminal to create Sisters in {root}. "
+                "Depending on inherited permissions, File Explorer may be unable to open their profiles.")
     return None
+
+
+def confirm_elevation_in_terminal(notice, *, interactive):
+    print(notice, file=sys.stderr)
+    if not interactive:
+        return False
+    try:
+        return input(f"{ELEVATED_CREATION_QUESTION} [y/N] ").strip().casefold() in {"y", "yes"}
+    except (EOFError, KeyboardInterrupt):
+        return False
 
 
 def card_counts(sid, db_path=None):
@@ -137,16 +153,23 @@ def card_counts(sid, db_path=None):
         con.close()
 
 
-def create_sister(sid, root=None, specialty=None, model=None, thinking=None, runtime=None, *, warn_elevated=True):
-    """Create a Sister profile and return ``(success, message)``."""
-    root = root or ROOT
-    if warn_elevated and (notice := elevation_notice(root)):
-        print(notice, file=sys.stderr)
+def _creation_problem(sid, root):
     if not _valid_new(sid):
-        return False, f"Invalid Sister ID '{sid}'; use letters, numbers, '.', '_', or '-', but not last-order."
+        return f"Invalid Sister ID '{sid}'; use letters, numbers, '.', '_', or '-', but not last-order."
     prof = os.path.join(root, sid)
-    if os.path.exists(prof):
-        return False, f"Sister {sid} is already registered: {prof}"
+    if os.path.lexists(prof):
+        return f"Sister {sid} is already registered: {prof}"
+    return None
+
+
+def create_sister(sid, root=None, specialty=None, model=None, thinking=None, runtime=None):
+    """Create a Sister profile and return ``(success, message)``."""
+    root = profile_root(root)
+    if problem := _creation_problem(sid, root):
+        return False, problem
+    if notice := elevation_notice(root):
+        return False, notice
+    prof = os.path.join(root, sid)
     pin = None
     if model:
         try:
@@ -237,7 +260,7 @@ def _read_by_hand(raw):
 def describe(sid, root=None, *, include_access_path=True):
     """Return the short description and body from DESCRIBE.md."""
     from misaka.utils.frontmatter import parseFrontmatter
-    path = os.path.join(root or ROOT, sid, "DESCRIBE.md")
+    path = os.path.join(profile_root(root), sid, "DESCRIBE.md")
     try:
         with open(path, encoding="utf-8-sig") as f:
             raw = f.read()
@@ -299,7 +322,7 @@ def coordinator_profile(entry):
 
 def routing_catalog(root=None):
     """Public routing summaries, without inspecting peers' tools, skills or settings."""
-    root = os.path.expanduser(root or CFG["profiles_root"])
+    root = profile_root(root)
     out = []
     for sid in roster_names(root):
         if _valid(sid):
@@ -317,7 +340,7 @@ def capability_catalog(root=None, *, workspace=None, platform="cli"):
     """
     from misaka.core.skills import index, layers, visibility
 
-    root = os.path.expanduser(root or CFG["profiles_root"])
+    root = profile_root(root)
     out = []
     for sid in roster_names(root):
         if not _valid(sid):
@@ -335,7 +358,7 @@ def capability_catalog(root=None, *, workspace=None, platform="cli"):
 
 def remove_sister(sid, root=None, db_path=None):
     """Remove a Sister profile unless it has active cards; return ``(success, message)``."""
-    root = root or ROOT
+    root = profile_root(root)
     prof = os.path.join(root, sid)
     if not _valid(sid) or not os.path.isdir(prof):
         return False, f"Sister '{sid}' is not in the roster. Use /sister to list available Sisters."
@@ -351,6 +374,7 @@ def remove_sister(sid, root=None, db_path=None):
 def commands():
     """``/create`` and ``/remove`` as the part's commands."""
     async def create_cmd(args, ctx):
+        root = profile_root()
         sid = (args or "").strip()
         if not sid:
             sid = await ctx.ui.input("New Sister ID", "For example: 10033")
@@ -358,9 +382,8 @@ def commands():
             if not sid:
                 ctx.ui.notify("Creation cancelled: no Sister ID was entered.", "info")
                 return
-        if not _valid_new(sid) or os.path.exists(os.path.join(ROOT, sid)):
-            ok, msg = create_sister(sid)
-            ctx.ui.notify(msg, "error")
+        if problem := _creation_problem(sid, root):
+            ctx.ui.notify(problem, "error")
             return
         specialty = await ctx.ui.input(
             f"Describe Sister {sid}'s specialty for Last Order's task routing.",
@@ -396,22 +419,27 @@ def commands():
             return
         thinking = None if thinking_pick == DEFAULT_CHOICE else thinking_pick
         summary = (f"Specialty: {specialty.strip() or 'not specified'} | Model: {model or 'global default'}"
-                   f" | Thinking: {thinking or 'global default'}")
-        if notice := elevation_notice(ROOT):
-            ctx.ui.notify(notice, "warning")
-        if not await ctx.ui.confirm(f"Create Sister {sid}?", summary):
+                   f" | Thinking: {thinking or 'global default'}\n{os.path.join(root, sid)}")
+        notice = elevation_notice(root)
+        if notice:
+            selection = await ctx.ui.select(f"{ELEVATED_CREATION_QUESTION}\n{notice}\n{summary}", ["No", "Yes"])
+            approved = selection == "Yes"
+        else:
+            approved = await ctx.ui.confirm(f"Create Sister {sid}?", summary)
+        if not approved:
             ctx.ui.notify("Creation cancelled.", "info")
             return
-        ok, msg = create_sister(sid, specialty=specialty, model=model, thinking=thinking, runtime=runtime,
-                                warn_elevated=False)
+        with confirmed_elevation(root) if notice else nullcontext():
+            ok, msg = create_sister(sid, root=root, specialty=specialty, model=model, thinking=thinking, runtime=runtime)
         ctx.ui.notify(msg, "info" if ok else "error")
 
     async def remove_cmd(args, ctx):
+        root, db_path = profile_root(), CFG["db"]
         raw = (args or "").strip()
         force = raw.endswith("!")
         sid = raw.rstrip("!").strip()
         if not sid:
-            names = roster_names()
+            names = roster_names(root)
             if not names:
                 ctx.ui.notify('The roster is empty.', "info")
                 return
@@ -425,18 +453,18 @@ def commands():
             )
             return
         if not force:
-            counts = card_counts(sid)
+            counts = card_counts(sid, db_path)
             rest = ','.join(f"{k}×{v}" for k, v in sorted(counts.items())) or 'none'
             ok = await ctx.ui.confirm(
                 f"Remove Sister {sid}?",
                 f"Delete the profile and mounted skills. Historical cards ({rest}) and workspaces remain.")
             if not ok:
                 return
-        ok, msg = remove_sister(sid)
+        ok, msg = remove_sister(sid, root, db_path)
         ctx.ui.notify(msg, "info" if ok else "error")
 
     return [
-        CoreCommand("create", f"Create a Sister profile with an ID, description, and model under {home.display(home.path('profiles_root'))}/.", create_cmd),
+        CoreCommand("create", "Create a Sister profile with an ID, description, and model.", create_cmd),
         CoreCommand("remove", "Remove a Sister profile; task history and workspaces remain, and active Sisters are protected.", remove_cmd),
     ]
 
@@ -451,7 +479,7 @@ class RosterPart:
 
 def cli_create(sid=None, desc=None, model=None, root=None, thinking=None):
     """Create a Sister interactively when optional fields are omitted."""
-    root = root or CFG["profiles_root"]
+    root = profile_root(root)
     interactive = sys.stdin.isatty()
     if not sid:
         if not interactive:
@@ -461,6 +489,12 @@ def cli_create(sid=None, desc=None, model=None, root=None, thinking=None):
         if not sid:
             print("Creation cancelled.")
             return 1
+    if problem := _creation_problem(sid, root):
+        print(problem)
+        return 1
+    notice = elevation_notice(root)
+    if notice and not confirm_elevation_in_terminal(notice, interactive=interactive and sys.stdout.isatty()):
+        return 1
     if desc is None and interactive:
         desc = input("Specialty for Last Order's task routing (optional): ").strip()
     if model is None and interactive:
@@ -468,13 +502,15 @@ def cli_create(sid=None, desc=None, model=None, root=None, thinking=None):
     if thinking is None and interactive:
         thinking = input("Default thinking level: off, minimal, low, medium, high, xhigh or max "
                          "(blank uses the global default): ").strip()
-    ok, msg = create_sister(sid, root=root, specialty=desc or None, model=model or None, thinking=thinking or None)
+    with confirmed_elevation(root) if notice else nullcontext():
+        ok, msg = create_sister(sid, root=root, specialty=desc or None, model=model or None, thinking=thinking or None)
     print(msg)
     return 0 if ok else 1
 
 
 def cli_remove(sid, yes=False, root=None, db_path=None):
     """Remove a Sister, asking for confirmation when interactive."""
+    root, db_path = profile_root(root), db_path or CFG["db"]
     if not yes:
         counts = card_counts(sid, db_path)
         rest = ','.join(f"{k}×{v}" for k, v in sorted(counts.items())) or 'none'

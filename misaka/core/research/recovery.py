@@ -3,6 +3,7 @@
 import asyncio
 import re
 import sqlite3
+import time
 from contextlib import closing, nullcontext
 from functools import cache
 from pathlib import Path
@@ -49,14 +50,9 @@ def _same_path(first, second):
     return bool(first and second and home.folded(first) == home.folded(second))
 
 
-def _gone(liveness):
-    alive, reason = liveness
-    return not alive and reason in {"pid gone", "status dead", "status zombie"}
-
-
 async def _identities_agree(row, record, liveness):
     pid, identity = record.get("pid"), record.get("identity")
-    if record.get("state") == "saved" or await liveness(pid, identity) != (True, "alive"):
+    if record.get("state") == "saved" or (await liveness(pid, identity)).reason != "alive":
         return False
     if not row["runner_pid"] and not row["runner_identity"]:
         return True
@@ -90,7 +86,10 @@ async def _endpoint(row, record, driverless, liveness):
         or record.get("state") not in {"idle", "working", "saved"}
     ):
         return "unverified"
-    if record.get("control"):
+    control = record.get("control")
+    if control is not None and (not isinstance(control, str) or not control):
+        return "unverified"
+    if control:
         try:
             async with asyncio.timeout(1.0):
                 reply = await session_control.request(record, "probe")
@@ -118,7 +117,8 @@ async def _endpoint(row, record, driverless, liveness):
             return "live"
     if record and record["state"] != "saved":
         pid, identity = record.get("pid"), record.get("identity")
-        if not pid or not identity or not _gone(await liveness(pid, identity)):
+        exit_kind = (await liveness(pid, identity)).exit_kind
+        if exit_kind != "gone" and not (exit_kind == "reused" and control):
             return "unverified"
     return "missing"
 
@@ -136,29 +136,72 @@ def _worker_claims(con, run_id):
     return claims, root["id"] if root else None
 
 
-async def _workers_gone(snapshot, root_session, liveness):
-    claims, root_id = snapshot
-    for nid, path, _, pid, identity in claims:
-        if pid or identity:
-            if not _gone(await liveness(pid, identity)):
-                return False
-        elif nid != root_id or not _same_path(path, root_session):
-            return False
-    return True
+async def _reused_owner(path, pid, liveness, *, identity=None, session_id=None, lease_expires=None):
+    if not path:
+        return None
+    try:
+        record = await asyncio.to_thread(session_catalog.owner_record, path, strict=True)
+        sid = session_id or (await asyncio.to_thread(readSessionHeader, path)).get("id")
+        expected = record.get("identity")
+        instance = record.get("instance")
+        control = record.get("control")
+        if (
+            not sid or record.get("id") != sid or not _same_path(record.get("path"), path)
+            or record.get("pid") != pid or not isinstance(instance, str) or not instance
+            or record.get("state") not in {"idle", "working", "saved"}
+            or (record["state"] != "saved" and not control)
+            or (identity is not None and not processes.same_identity(expected, identity))
+        ):
+            return None
+        observed = await liveness(pid, expected if identity is None else identity)
+        if observed.reuse_times is None:
+            return None
+        if lease_expires is not None:
+            old_start, new_start = observed.reuse_times
+            # Match the lease to the old process, rather than a later process that used the same PID.
+            tolerance = processes.IDENTITY_TOLERANCE_SECONDS
+            if not old_start - tolerance <= lease_expires < new_start - tolerance:
+                return None
+        if await asyncio.to_thread(session_catalog.control_endpoint_state, control) == "absent":
+            return record
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
 
 
 async def _recoverable_claims(read, row, liveness):
+    root_session = row["root_session"]
+    original = (await asyncio.to_thread(readSessionHeader, root_session)).get("id") if root_session else None
+    if not original or (row["origin_session"] and row["origin_session"] != original):
+        return None
+    reused = {}
     # An expired lease can still belong to a live driver.
     lock = row["driver_lock"]
     if lock and not await asyncio.to_thread(runs._lease_holder_is_dead, lock):
-        return None
+        pid, expires = runs._local_driver_pid(lock), row["driver_expires"]
+        if pid is None or expires is None or expires >= int(time.time()):
+            return None
+        record = await _reused_owner(root_session, pid, liveness, session_id=original, lease_expires=expires)
+        if record is None:
+            return None
+        reused[root_session] = record
     snapshot = await read(_worker_claims, row["run_id"])
-    if not row["root_session"] or not await _workers_gone(snapshot, row["root_session"], liveness):
-        return None
-    original = (await asyncio.to_thread(readSessionHeader, row["root_session"])).get("id")
-    if not original or (row["origin_session"] and row["origin_session"] != original):
-        return None
-    return snapshot
+    claims, root_id = snapshot
+    for nid, path, _, pid, identity in claims:
+        if not pid and not identity:
+            if nid != root_id or not _same_path(path, root_session):
+                return None
+            continue
+        exit_kind = (await liveness(pid, identity)).exit_kind
+        if exit_kind == "gone":
+            continue
+        if exit_kind != "reused":
+            return None
+        record = await _reused_owner(path, pid, liveness, identity=identity)
+        if record is None or (path in reused and reused[path] != record):
+            return None
+        reused[path] = record
+    return snapshot, reused
 
 
 def _final_rows(con, rows, states, claims):
@@ -186,7 +229,7 @@ async def _notices(read, rows):
 
     @cache
     def liveness(pid, identity):
-        return asyncio.create_task(asyncio.to_thread(processes.explain_liveness, pid, identity))
+        return asyncio.create_task(asyncio.to_thread(processes.observe_liveness, pid, identity))
 
     async def inspect(row):
         try:
@@ -202,9 +245,11 @@ async def _notices(read, rows):
     states = [state for state, _ in endpoints]
     if all(state == "live" for state in states):
         return None
-    claims = None
+    claims, reused = None, {}
     if driverless and "missing" in states:
-        claims = await _recoverable_claims(read, first, liveness)
+        result = await _recoverable_claims(read, first, liveness)
+        if result is not None:
+            claims, reused = result
     if claims is not None:
         for i, (row, (state, record)) in enumerate(zip(rows, endpoints)):
             if state != "missing":
@@ -214,6 +259,14 @@ async def _notices(read, rows):
                     states[i] = "unverified"
             except (OSError, ValueError, TypeError):
                 states[i] = "unverified"
+        for path, record in reused.items():
+            try:
+                unchanged = await asyncio.to_thread(session_catalog.owner_record, path, strict=True) == record
+            except (OSError, ValueError, TypeError):
+                unchanged = False
+            if not unchanged:
+                claims = None
+                break
 
     same_workers, current_rows = await read(_final_rows, rows, states, claims)
     outcomes = []
@@ -244,7 +297,8 @@ async def _notices(read, rows):
             f"{preserved} {instruction}"
         )
     if uncertain:
-        messages.append(f"{', '.join(uncertain)} — {_UNVERIFIED}")
+        original = f" Original Last Order session: {first['root_session']}." if first["root_session"] else ""
+        messages.append(f"{', '.join(uncertain)} — {_UNVERIFIED} Research run {first['run_id']}.{original}")
     return "\n".join(messages) or None
 
 

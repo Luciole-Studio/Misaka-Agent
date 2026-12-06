@@ -1353,7 +1353,11 @@ def _filter_node_panes(action, row, listing, *, require_guarded_attach, by_path=
     return filtered
 
 
-def mark_open_sessions(rows, listing, focused):
+def _focus_session_rows(rows, focused):
+    return [{**row, "active": row["pane"] == focused} if "pane" in row else row for row in rows]
+
+
+def mark_open_sessions(rows, listing, focused=None):
     """Mark open conversations; only a writer pane overrides the session's state dot."""
     live = None
     by_id = {pane["id"]: pane for pane in listing}
@@ -1384,12 +1388,12 @@ def mark_open_sessions(rows, listing, focused):
                 histories = _history_panes(listing)
             pane = _matching_session_pane(row["action"], row, histories, by_id) or pane
         if pane:
-            row = {**row, "pane": pane["id"], "active": pane["id"] == focused}
+            row = {**row, "pane": pane["id"]}
             if _session_pane_rank(pane) == _WRITER_PANE:
                 state, seen = pane_state(pane)
                 row.update(state=state, seen=seen)
         out.append(row)
-    return out
+    return _focus_session_rows(out, focused) if focused is not None else out
 
 
 def _current_session_owner(row, *, writer):
@@ -1418,23 +1422,27 @@ def _current_session_owner(row, *, writer):
     if not record:
         return "saved" if row["state"] == "saved" else "history"
     control = record.get("control")
-    if control is not None and not isinstance(control, str):
-        return "unverified"
-    listening = bool(control and session_catalog._live_socket(control))
+    endpoint = session_catalog.control_endpoint_state(control)
     if record.get("state") == "saved":
-        return "unverified" if listening else "saved"
+        return "saved" if endpoint == "absent" else "unverified"
     try:
-        alive, reason = processes.explain_liveness(record.get("pid"), record.get("identity"))
+        observed = processes.observe_liveness(record.get("pid"), record.get("identity"))
     except (TypeError, ValueError, AttributeError):
         return "unverified"
-    if reason == "alive" and alive:
-        if listening and record.get("instance"):
+    if observed.alive and observed.reason == "alive":
+        if endpoint == "listening" and record.get("instance"):
             return "attach"
-        return "unverified" if listening else "history"
-    # A crashed foreground chat can resume after both the original process and its
-    # endpoint are gone. Conflicting or unreadable identity evidence cannot start a writer.
-    if reason in {"pid gone", "status dead", "status zombie"} and not listening:
+        return "history" if endpoint == "absent" else "unverified"
+    if endpoint != "absent":
+        return "unverified"
+    if observed.exit_kind == "gone":
         return "saved"
+    if observed.exit_kind == "reused" and header_id and recorded_path and control and record.get("instance"):
+        try:
+            if _read_row_owner_record(row, strict=True) == record and readSessionHeader(path).get("id") == header_id:
+                return "saved"
+        except (OSError, ValueError):
+            pass
     return "unverified"
 
 
@@ -2227,6 +2235,8 @@ def launch(*, diagnostics=False):
 
     cards_cache = {"items": [], "sessions": []}       # Board cards and the unified session inventory
     sessions_cache = {"rows": []}     # the sidebar draws from here: scanning on every frame would stat the disk per keystroke
+    matched_sessions = []
+    matched_rows = matched_listing = None
     sess_folds = set()                # session groups start open; a click folds one
     meta_cache = {}
 
@@ -3490,7 +3500,7 @@ def launch(*, diagnostics=False):
         side_lines, ui_map["hits"], ui_map["sections"] = format_sidebar(
             rows_, agents, side["w"], rows, collapsed=side["collapsed"],
             scrolls=side_scrolls, sort=side["sort"],
-            sessions=mark_open_sessions(sessions_cache["rows"], listing, focused),
+            sessions=_focus_session_rows(matched_sessions, focused),
             session_mode=side["sess_mode"], reveal_space=side["reveal"])
         if ui_map["sections"].get("spaces", {}).get("revealed"):
             side["reveal"] = False
@@ -4846,6 +4856,9 @@ def launch(*, diagnostics=False):
                     relayout()
                 else:
                     request_render()
+            if matched_rows is not sessions_cache["rows"] or matched_listing is not listing:
+                matched_rows, matched_listing = sessions_cache["rows"], listing
+                matched_sessions = mark_open_sessions(matched_rows, matched_listing)
             render()
     except Exception as error:   # noqa: BLE001
         import traceback

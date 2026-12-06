@@ -3,6 +3,7 @@ import argparse
 import os
 import sys
 import time
+from contextlib import nullcontext
 
 from misaka.cli import bootstrap
 from misaka.config import CFG, VERSION, current_config, home, layout
@@ -952,39 +953,37 @@ def main(argv=None):
         _parser(extensions.commands()).parse_args(argv)
     parsed = _parser().parse_args(argv) if argv[:1] in (["create"], ["setup"]) else None
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    if notice := _first_profile_notice(argv, parsed, interactive):
+    if profile_creation := _profile_creation_notice(argv, parsed, interactive):
         from misaka.core.network import roster
 
-        print(notice, file=sys.stderr)
-        if not interactive:
+        root, notice = profile_creation
+        if not roster.confirm_elevation_in_terminal(notice, interactive=interactive):
             return 1
-        try:
-            answer = input("Create this profile directory with administrator permissions? [y/N] ")
-        except (EOFError, KeyboardInterrupt):
+        if roster.profile_root() != root:
+            print("The Sister profile directory changed. Run the command again to confirm the new location.", file=sys.stderr)
             return 1
-        if answer.strip().casefold() not in {"y", "yes"}:
-            return 1
-        with roster.confirmed_elevation(CFG["profiles_root"]):
-            return _run(argv, parsed)
+        return _run(argv, parsed, profile_confirmation=roster.confirmed_elevation(root))
     return _run(argv, parsed)
 
 
-def _first_profile_notice(argv, parsed, interactive):
+def _profile_creation_notice(argv, parsed, interactive):
     bare = not argv and interactive
     if not bare and (parsed is None or (parsed.cmd == "setup" and parsed.section not in (None, "sisters"))):
         return None
-    root = CFG["profiles_root"]
-    try:
-        os.stat(root)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        # An inaccessible existing root needs the regular permission diagnostic.
-        return None
-    else:
-        return None
     from misaka.core.network import roster
 
+    root = roster.profile_root()
+    # `create` and noninteractive setup can refuse before any initialization. An interactive
+    # wizard with existing profiles asks only if the user reaches the Sister creation step.
+    if bare or (interactive and parsed.cmd == "setup"):
+        try:
+            os.stat(root)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None  # Give the regular permission diagnostic for an inaccessible root.
+        else:
+            return None
     notice = roster.elevation_notice(root)
     if notice and bare:
         from misaka.cli import setup_wizard as setup
@@ -994,10 +993,10 @@ def _first_profile_notice(argv, parsed, interactive):
         env_file.load()
         if setup.model_saved() or setup.configured_anywhere():
             return None
-    return notice
+    return (root, notice) if notice else None
 
 
-def _run(argv, parsed):
+def _run(argv, parsed, *, profile_confirmation=None):
     bootstrap.install(check_settings=argv[:1] not in (["setup"], ["update"], ["uninstall"]))
     from misaka.config import env as env_file
     from misaka.config.engine import configure_logging
@@ -1021,7 +1020,8 @@ def _run(argv, parsed):
                     code = setup.run("model")
                 else:
                     print("No provider credential is configured yet; starting `misaka setup`.")
-                    code = setup.run()
+                    with profile_confirmation or nullcontext():
+                        code = setup.run()
                 if code != 0:
                     return 1
             from misaka.ui.panel import ghostty
@@ -1047,7 +1047,8 @@ def _run(argv, parsed):
     from misaka.core.skills.layers import SkillsConfigError
 
     try:
-        return COMMANDS[args.cmd](args)
+        with profile_confirmation if parsed is not None and profile_confirmation is not None else nullcontext():
+            return COMMANDS[args.cmd](args)
     except (SkillsConfigError, ProfilePermissionError) as error:
         print(f"misaka: {error}", file=sys.stderr)
         return 1

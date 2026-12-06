@@ -366,10 +366,12 @@ async def follow_session(screen, path, *, catalog=False, attach=False, expect_se
                 show_notice("Ephemeral session: message history is not saved.")
             else:
                 info, entries = await asyncio.to_thread(read_session_snapshot, path)
-                if info["id"] != session_id:
+                new_session = info["id"] != session_id
+                if new_session or not watch_recovery:
                     hint, watch_recovery = await observe_session_file(path)
                     recovery_hint = _display_value(hint)
                     next_hint_check = monotonic() + 5
+                if new_session:
                     apply_read_only_header(info)
                 screen.updateEntries(entries)
                 show_notice(recovery_hint or ("" if screen.chatContainer.children else "Waiting for saved messages…"))
