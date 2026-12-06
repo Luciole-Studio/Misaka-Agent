@@ -52,6 +52,56 @@ def dark_theme():
     initTheme("dark")
 
 
+@pytest.mark.parametrize("diagnostics", [None, [
+    {"type": "provider_transport_failure", "error": {"name": "EarlierWebSocketError"}},
+]])
+def test_legacy_error_ignores_websocket_fallback(diagnostics):
+    message = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": ""}
+    if diagnostics is not None:
+        message["diagnostics"] = diagnostics
+    assert "Error: Unknown error" in stripAnsi("\n".join(AssistantMessageComponent(message).render(80)))
+
+
+def test_empty_failure_diagnostic_skips_aborted():
+    from misaka.ai.utils.diagnostics import (
+        recordEmptyProviderFailureDiagnostic,
+    )
+
+    aborted = createAssistantMessage([], stopReason="aborted")
+    aborted.errorMessage = ""
+    recordEmptyProviderFailureDiagnostic(aborted, RuntimeError(""))
+    assert not aborted.diagnostics
+
+
+def test_empty_failure_diagnostic_omits_implicit_context_and_preserves_whitespace_error_message():
+    from misaka.ai.utils.diagnostics import (
+        displayedRequestError,
+        recordEmptyProviderFailureDiagnostic,
+    )
+
+    message = createAssistantMessage([], stopReason="error")
+    message.errorMessage = "   \n"
+    try:
+        try:
+            raise ConnectionResetError("reset by peer")
+        except ConnectionResetError:
+            raise RuntimeError("")
+    except RuntimeError as outer:
+        recordEmptyProviderFailureDiagnostic(message, outer)
+
+    assert message.errorMessage == "   \n"
+    assert displayedRequestError(message) == "RuntimeError"
+    assert message.diagnostics[-1].error.message == ""
+
+
+@pytest.mark.parametrize(("name", "expected"), [("ReadError", "ReadError"), (None, "Unknown error")])
+def test_legacy_terminal_diagnostic_never_displays_its_nested_detail(name, expected):
+    message = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "",
+               "diagnostics": [{"type": "provider_request_failure",
+                                "error": {"name": name, "message": "private nested error detail"}}]}
+    assert stripAnsi("\n".join(AssistantMessageComponent(message).render(120))).strip() == f"Error: {expected}"
+
+
 def test_adds_osc_133_zone_markers_to_assistant_messages_without_tool_calls():
     component = AssistantMessageComponent(createAssistantMessage([{"type": "text", "text": "hello"}]))
     lines = component.render(40)

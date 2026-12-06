@@ -25,6 +25,13 @@ def test_explain_liveness_names_the_verdict():
     assert processes.explain_liveness(None, None) == (False, "no pid or no recorded identity")
 
 
+def test_invalid_legacy_catalog_identity_does_not_break_missing_pid_checks(monkeypatch):
+    monkeypatch.setattr(processes, "identity", lambda pid: None)
+    monkeypatch.setattr(processes.psutil, "pid_exists", lambda pid: False)
+    assert processes.explain_liveness(4_194_297, 999) == (False, "pid gone")
+    assert processes.observe_liveness(4_194_297, 999).exit_kind is None
+
+
 def test_only_anomalous_verdicts_are_logged_and_only_once(caplog):
     processes._REPORTED.clear()
     me = os.getpid()

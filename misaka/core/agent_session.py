@@ -52,6 +52,7 @@ from misaka.ai.types import (
     ToolCall,
     validate_message,
 )
+from misaka.ai.utils.diagnostics import isLocalProviderCallbackFailure
 from misaka.ai.utils.headers import providerHeadersToRecord
 from misaka.ai.utils.overflow import isContextOverflow, isRecoverableLength
 from misaka.ai.utils.retry import (
@@ -4400,7 +4401,7 @@ class AgentSession:
         a second refusal of the same one is the account's answer and is reported as it stands."""
         if message.stopReason != "error" or not getattr(message, "provider", None):
             return False
-        if not is_rejected_credential_error(message.errorMessage):
+        if isLocalProviderCallbackFailure(message) or not is_rejected_credential_error(message.errorMessage):
             return False
         # Rotating a token is worth doing once per turn, and only when a retry can follow it:
         # `_retryAttempt` is zero only on a turn's first failure.

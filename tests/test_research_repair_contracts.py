@@ -716,6 +716,8 @@ async def test_approval_progress_cancellation_releases_only_own_wait(
     )
     monkeypatch.setattr(workflow.planner, "_roster", lambda cfg: [])
     entered = asyncio.Event()
+    retired = []
+    worker = SimpleNamespace(session=SimpleNamespace(unregisterCustomTools=retired.extend))
 
     async def progress(event):
         entered.set()
@@ -723,7 +725,7 @@ async def test_approval_progress_cancellation_releases_only_own_wait(
 
     task = asyncio.create_task(
         workflow._await_approval(
-            con, {}, None, None, run, root, poll_seconds=0.001, progress=progress
+            con, {}, None, worker, run, root, poll_seconds=0.001, progress=progress
         )
     )
     try:
@@ -732,7 +734,11 @@ async def test_approval_progress_cancellation_releases_only_own_wait(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert runs.node(con, root["id"])["status"] == "planning"
+        assert runs.node(con, root["id"])["status"] == "awaiting_approval"
+        start = next(t for t in retired if t.name == "misaka_research_start")
+        with pytest.raises(ValueError, match="window has closed"):
+            await start.execute("late-approval", {}, None, None, SimpleNamespace())
+        assert not runs.plan_started(con, run["id"], root["id"])
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

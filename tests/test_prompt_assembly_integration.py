@@ -119,6 +119,36 @@ async def final_prompt(session):
     return session.systemPrompt
 
 
+async def test_last_order_reads_saved_sister_profile_in_the_same_session(prompt_home):
+    from misaka.utils.values import read_field
+    from tests.test_lo_sister_profile import payload
+
+    document = prompt_home / "profiles" / "sisters" / "10032" / "DESCRIBE.md"
+    duplicate = prompt_home / "workspace" / ".misaka" / "profiles" / "sisters" / "10032"
+    duplicate.mkdir(parents=True)
+    (duplicate / "DESCRIBE.md").write_text("Workspace copy", encoding="utf-8")
+
+    async with assembled(prompt_home, "last_order", "foreground") as session:
+        assert "verify a saved edit to a Sister's DESCRIBE.md" in await final_prompt(session)
+        assert "misaka_sister_view" in session.getActiveToolNames()
+        tool = next(tool for tool in session.agent.state.tools if tool.name == "misaka_sister_view")
+
+        async def view(call_id):
+            result = await tool.execute(call_id, {"sister": "10032"}, None, None)
+            text = read_field(read_field(result, "content")[0], "text")
+            return payload(text, "sister-profile")
+
+        initial = await view("before-edit")
+        assert initial["description"] == "Fixture historian"
+        assert initial["body"] == "研究" * 120
+        replacement = document.with_suffix(".editor-tmp")
+        replacement.write_text("---\ndescription: Updated expertise\n---\n最新的档案研究方向", encoding="utf-8-sig")
+        replacement.replace(document)
+        updated = await view("after-edit")
+        assert updated["description"] == "Updated expertise"
+        assert updated["body"] == "最新的档案研究方向"
+
+
 @pytest.mark.parametrize(("role", "kind", "research"), [
     ("last_order", "foreground", False),
     ("last_order", "foreground", True),

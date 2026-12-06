@@ -3,6 +3,7 @@ import argparse
 import os
 import sys
 import time
+from contextlib import nullcontext
 
 from misaka.cli import bootstrap
 from misaka.config import CFG, VERSION, current_config, home, layout
@@ -126,6 +127,7 @@ def _parser(extension_commands=None):
     source = ch.add_mutually_exclusive_group()
     source.add_argument("--session", help="Open a session by path or UUID prefix")
     source.add_argument("--catalog", help="With --attach/--read-only: locate an unsaved session")
+    ch.add_argument("--expect-session-id", metavar="ID", help=argparse.SUPPRESS)
     access = ch.add_mutually_exclusive_group()
     access.add_argument("--attach", action="store_true", help="Send input to the original live session, without starting another agent")
     access.add_argument("--read-only", action="store_true",
@@ -262,6 +264,7 @@ def _cmd_chat(args):
     from misaka.cli import chat
     return chat.launch(args.as_agent, model=args.model, cont=args.cont, pick=args.pick,
                        session=args.session, read_only=args.read_only, catalog=args.catalog, attach=args.attach,
+                       **({"expect_session_id": args.expect_session_id} if getattr(args, "expect_session_id", None) else {}),
                        **({"diagnostics": True} if getattr(args, "diagnostics", False) else {}),
                        **({"skills": args.skills} if args.skills else {}))
 
@@ -944,6 +947,59 @@ def main(argv=None):
         from misaka.cli import trace
 
         return trace.run(argv[1:])
+    if argv[:1] in (["-h"], ["--help"]):
+        from misaka import extensions
+
+        _parser(extensions.commands()).parse_args(argv)
+    parsed = _parser().parse_args(argv) if argv[:1] in (["create"], ["setup"]) else None
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if profile_creation := _profile_creation_notice(argv, parsed, interactive):
+        from misaka.core.network import roster
+
+        root, notice = profile_creation
+        if not roster.confirm_elevation_in_terminal(notice, interactive=interactive):
+            return 1
+        if roster.profile_root() != root:
+            print("The Sister profile directory changed. Run the command again to confirm the new location.", file=sys.stderr)
+            return 1
+        return _run(argv, parsed, profile_confirmation=roster.confirmed_elevation(root))
+    return _run(argv, parsed)
+
+
+def _profile_creation_notice(argv, parsed, interactive):
+    bare = not argv and interactive
+    if not bare and (parsed is None or (parsed.cmd == "setup" and parsed.section not in (None, "sisters"))):
+        return None
+    from misaka.core.network import roster
+
+    root = roster.profile_root()
+    if (parsed is not None and parsed.cmd == "create" and getattr(parsed, "sid", None)
+            and os.path.exists(root) and roster._creation_problem(parsed.sid, root)):
+        return None
+    # `create` and noninteractive setup can refuse before any initialization. An interactive
+    # wizard with existing profiles asks only if the user reaches the Sister creation step.
+    if bare or (interactive and parsed.cmd == "setup"):
+        try:
+            os.stat(root)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None  # Give the regular permission diagnostic for an inaccessible root.
+        else:
+            return None
+    notice = roster.elevation_notice(root)
+    if notice and bare:
+        from misaka.cli import setup_wizard as setup
+        from misaka.config import env as env_file
+
+        # Match bare startup's full-wizard decision; both checks must see the home's credentials.
+        env_file.load()
+        if setup.model_saved() or setup.configured_anywhere():
+            return None
+    return (root, notice) if notice else None
+
+
+def _run(argv, parsed, *, profile_confirmation=None):
     bootstrap.install(check_settings=argv[:1] not in (["setup"], ["update"], ["uninstall"]))
     from misaka.config import env as env_file
     from misaka.config.engine import configure_logging
@@ -967,7 +1023,8 @@ def main(argv=None):
                     code = setup.run("model")
                 else:
                     print("No provider credential is configured yet; starting `misaka setup`.")
-                    code = setup.run()
+                    with profile_confirmation or nullcontext():
+                        code = setup.run()
                 if code != 0:
                     return 1
             from misaka.ui.panel import ghostty
@@ -988,14 +1045,13 @@ def main(argv=None):
         from misaka.cli.package_manager import handleConfigCommand
 
         raise SystemExit(asyncio.run(handleConfigCommand(argv)))
-    if argv[0] in ("-h", "--help"):
-        from misaka import extensions
-        _parser(extensions.commands()).parse_args(argv)
-    args = _parser().parse_args(argv)
+    args = parsed or _parser().parse_args(argv)
+    from misaka.config.product import ProfilePermissionError
     from misaka.core.skills.layers import SkillsConfigError
 
     try:
-        return COMMANDS[args.cmd](args)
-    except SkillsConfigError as error:
+        with profile_confirmation if parsed is not None and profile_confirmation is not None else nullcontext():
+            return COMMANDS[args.cmd](args)
+    except (SkillsConfigError, ProfilePermissionError) as error:
         print(f"misaka: {error}", file=sys.stderr)
         return 1

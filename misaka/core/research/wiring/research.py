@@ -7,13 +7,13 @@ import re
 import shlex
 import time
 
-from misaka.config import CFG, current_config
+from misaka.config import CFG, current_config, home
 from misaka.core import session_overrides
 from misaka.core.moments import CoreCommand
 from misaka.core.platform import budget
 from misaka.core.platform import tasks as task_store
 from misaka.core.research import node as research_node
-from misaka.core.research import planner, runs, usage, window, workflow
+from misaka.core.research import planner, recovery, runs, usage, window, workflow
 from misaka.modes.interactive.components.ask_user_question import (
     AskUserQuestionComponent,
 )
@@ -274,8 +274,8 @@ def _find_run(con, target, workspace, *, active=False):
     return runs.latest(con, workspace=workspace, active_only=active)
 
 
-def _status(con, target, workspace):
-    run = _find_run(con, target, workspace)
+def _status(con, target, workspace, *, run=None):
+    run = run or _find_run(con, target, workspace)
     if not run:
         return "No matching research run was found."
     value = runs.summary(con, run["id"])
@@ -408,9 +408,16 @@ class ResearchPart:
             crashed one gets none. The run stayed ``stopping`` under a dead holder's lease, and the
             workflow's rules stood in this conversation from then on (2026-10-26/27, R61)."""
             session_id = getattr(getattr(ctx, "sessionManager", None), "sessionId", None)
+            root_file = getattr(getattr(ctx, "sessionManager", None), "sessionFile", None)
+            pending = []
             for row in runs.for_session(con, session_id):
                 if row["status"] == "stopping" and runs.driverless(runs.get(con, row["id"])):
                     launch(row["id"], ctx, settling=True)
+                elif (row["status"] in {"active", "stopped"} and root_file and row.get("root_session")
+                      and home.folded(row["root_session"]) == home.folded(root_file)
+                      and runs.driverless(runs.get(con, row["id"]))):
+                    pending.append(row["id"])
+            return pending
 
         self._settle_orphans = settle_orphans
 
@@ -491,7 +498,11 @@ class ResearchPart:
                         ctx.ui.notify(f"Research mode is waiting for a question | {_limits_text(choice['limits'])} | "
                                       f"plan approval {'required' if choice['plan_approval'] else 'automatic'}.", "info")
                     else:
-                        ctx.ui.notify(_status(con, spec["target"], _workspace(ctx)), "info")
+                        workspace = _workspace(ctx)
+                        run = _find_run(con, spec["target"], workspace)
+                        status = _status(con, spec["target"], workspace, run=run)
+                        hint = await recovery.for_run(con, run["id"]) if run else None
+                        ctx.ui.notify(f"{status}\n{hint}" if hint else status, "info")
                     return
                 if spec["action"] == "stop":
                     run = _find_run(con, spec["run_id"], _workspace(ctx), active=True)
@@ -756,7 +767,13 @@ class ResearchPart:
         self.session = session
 
     async def session_start(self, event, ctx):
-        self._settle_orphans(ctx)
+        pending = self._settle_orphans(ctx)
+        notify = getattr(getattr(ctx, "ui", None), "notify", None)
+        if callable(notify):
+            for run_id in pending:
+                hint = await recovery.for_run(_con(), run_id)
+                if hint:
+                    notify(hint, "info")
 
     async def input(self, event, ctx):
         return await self._capture_question(event, ctx)

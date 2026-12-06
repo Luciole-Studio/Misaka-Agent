@@ -16,7 +16,7 @@ from misaka.core.tools.truncate import TruncationResult
 from misaka.ui.tui import Container, Spacer
 from misaka.utils.values import read_field
 
-from .assistant_message import AssistantMessageComponent
+from .assistant_message import AssistantMessageComponent, displayedRequestError
 from .bash_execution import BashExecutionComponent
 from .branch_summary_message import BranchSummaryMessageComponent
 from .compaction_summary_message import CompactionSummaryMessageComponent
@@ -175,7 +175,7 @@ class TranscriptRenderer:
                 error = (f"Aborted after {self.retryAttempt} retry attempt{'s' if self.retryAttempt > 1 else ''}"
                          if self.retryAttempt else "Operation aborted")
                 if stop == "error":
-                    error = str(read_field(message, "errorMessage", "") or "Error")
+                    error = displayedRequestError(message)
                 component.updateResult({"content": [{"type": "text", "text": error}], "isError": True})
             else:
                 pending[call_id] = component

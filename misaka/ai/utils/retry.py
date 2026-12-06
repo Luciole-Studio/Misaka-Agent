@@ -17,6 +17,7 @@ from typing import Any
 
 from misaka.ai.runtime_observation import observe
 from misaka.ai.types import AssistantMessage
+from misaka.ai.utils.diagnostics import isLocalProviderCallbackFailure
 from misaka.utils.js import addAbortListener
 from misaka.utils.values import maybe_await, signal_aborted
 
@@ -117,6 +118,7 @@ _RETRYABLE_PROVIDER_ERROR_PATTERN = _buildProviderErrorPattern(
         "unexpected EOF",
         "stream_read_error",
         "peer closed connection",
+        "server disconnected without sending a response",
         "incomplete chunked read",
         "connection.?reset",
         "connection.?aborted",
@@ -349,7 +351,7 @@ def isRetryableAssistantError(message: AssistantMessage) -> bool:
     """
     if message.stopReason != "error" or not message.errorMessage:
         return False
-    if message.retryStop is not None:
+    if message.retryStop is not None or isLocalProviderCallbackFailure(message):
         return False
     if message.retryTransient:
         return True

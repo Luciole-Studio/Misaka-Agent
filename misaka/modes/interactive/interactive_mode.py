@@ -172,7 +172,10 @@ from misaka.utils.shell import killTrackedDetachedChildren
 from misaka.utils.tools_manager import ToolStatus, ensureTool
 from misaka.utils.values import maybe_await, read_field, signal_aborted
 
-from .components.assistant_message import AssistantMessageComponent
+from .components.assistant_message import (
+    AssistantMessageComponent,
+    displayedRequestError,
+)
 from .components.bash_execution import BashExecutionComponent
 from .components.branch_summary_message import BranchSummaryMessageComponent
 from .components.compaction_summary_message import CompactionSummaryMessageComponent
@@ -3352,7 +3355,7 @@ class InteractiveMode:
                     )
                     self.ui.requestRender()
                 elif entryType == "compaction":
-                    entries = self.sessionManager.buildContextEntries()
+                    entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "id") != entryId:
                         return
                     self.chatContainer.clear()
@@ -3471,7 +3474,7 @@ class InteractiveMode:
 
                     if read_field(self.streamingMessage, "stopReason") in ("aborted", "error"):
                         if not errorMessage:
-                            errorMessage = read_field(self.streamingMessage, "errorMessage") or "Error"
+                            errorMessage = displayedRequestError(self.streamingMessage)
                         for pendingComponent in self.pendingTools.values():
                             pendingComponent.updateResult(
                                 {"content": [{"type": "text", "text": errorMessage}], "isError": True}
@@ -3589,7 +3592,7 @@ class InteractiveMode:
                     else:
                         self.showStatus("Auto-compaction cancelled")
                 elif result:
-                    entries = self.sessionManager.buildContextEntries()
+                    entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "type") != "compaction":
                         raise RuntimeError("Completed compaction is missing from the session context")
                     self.chatContainer.clear()
@@ -3941,7 +3944,7 @@ class InteractiveMode:
                                     else "Operation aborted"
                                 )
                             else:
-                                errorMessage = read_field(message, "errorMessage") or "Error"
+                                errorMessage = displayedRequestError(message)
                             toolComponent.updateResult(
                                 {"content": [{"type": "text", "text": errorMessage}], "isError": True}
                             )
@@ -4089,7 +4092,7 @@ class InteractiveMode:
         self.chatContainer.addChild(ThemedText(lambda: theme.fg("warning", f"{label}: {reBilled}"), 1, 0))
 
     def renderInitialMessages(self) -> None:
-        entries = self.sessionManager.buildContextEntries()
+        entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
         self.renderSessionEntries(entries, {"updateFooter": True, "populateHistory": True})
         self.renderProjectTrustWarningIfNeeded()
 
@@ -4145,7 +4148,9 @@ class InteractiveMode:
 
     def rebuildChatFromMessages(self) -> None:
         self.chatContainer.clear()
-        self.renderSessionEntries(self.sessionManager.buildContextEntries())
+        self.renderSessionEntries(
+            getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
+        )
 
     # =========================================================================
     # Key handlers

@@ -27,13 +27,19 @@ from misaka.utils import atomic, file_lock, local_socket
 SESSION_KINDS = KINDS
 
 
-def _object(path):
+def _object(path, *, strict=False):
     """One record. Its transcript pointer is kept home-relative on disk and is a real path here."""
     try:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    if not isinstance(value, dict):
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
+    if not isinstance(value, dict) or not value:
+        if strict:
+            raise ValueError("Invalid session catalog record")
         return {}
     if isinstance(value.get("path"), str):
         value["path"] = str(home.from_stored(value["path"]))
@@ -54,9 +60,9 @@ def _index_dir():
     return Path(sessions.sessions_root()) / ".catalog"
 
 
-def owner_record(path):
+def owner_record(path, *, strict=False):
     key = os.path.realpath(path)
-    return _object(_index_dir() / (hashlib.sha256(key.encode()).hexdigest() + ".json"))
+    return _object(_index_dir() / (hashlib.sha256(key.encode()).hexdigest() + ".json"), strict=strict)
 
 
 @contextmanager
@@ -121,15 +127,24 @@ def _release_control(value):
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def _live_socket(path):
-    """Whether a session is still listening on this control socket."""
-    if not os.path.exists(path):
-        return False
+def control_endpoint_state(path):
+    """An inaccessible or busy endpoint does not prove that its owner left."""
+    if path is None:
+        return "absent"
+    if not isinstance(path, str) or not path:
+        return "unverified"
     try:
         local_socket.connect(path, 0.2).close()
-        return True
+    except (FileNotFoundError, ConnectionRefusedError):
+        return "absent"
     except OSError:
-        return False
+        return "unverified"
+    return "listening"
+
+
+def _live_socket(path):
+    """Whether a session is still listening on this control socket."""
+    return os.path.exists(path) and control_endpoint_state(path) == "listening"
 
 
 def _sweep_orphan_controls(spoken_for):

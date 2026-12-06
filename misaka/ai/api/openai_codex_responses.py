@@ -28,7 +28,7 @@ import re
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, NamedTuple, TypedDict
+from typing import Any, Literal, NamedTuple, TypedDict, TypeGuard, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -71,6 +71,8 @@ from misaka.ai.utils.diagnostics import (
     appendAssistantMessageDiagnostic,
     createAssistantMessageDiagnostic,
     formatThrownValue,
+    recordEmptyProviderFailureDiagnostic,
+    recordProviderCallbackFailureDiagnostic,
 )
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -205,6 +207,23 @@ def _compressRequestBodyZstd(bodyJson: str) -> bytes | None:
 # ============================================================================
 
 
+class _CodexResponseBody(httpx.AsyncByteStream):
+    """Keep response cleanup from interrupting HTTPX's EOF decoder flush."""
+
+    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+        self._stream = stream
+        self.closeError: Exception | None = None
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return self._stream.__aiter__()
+
+    async def aclose(self) -> None:
+        try:
+            await self._stream.aclose()
+        except Exception as error:  # noqa: BLE001 - the reader decides whether there was a terminal result
+            self.closeError = error
+
+
 def stream(
     model: Model,
     context: TranscriptContext,
@@ -269,18 +288,23 @@ def stream(
 
             if transport != "sse" and not websocketDisabledForSession:
                 websocketStarted = False
+                websocketResponseStarted = False
                 retriedWebSocketConnectionLimit = False
                 retriedMissingWebSocketContinuation = False
 
-                def onStart() -> None:
-                    nonlocal websocketStarted, startEmitted
+                def onFrame(eventType: str | None) -> None:
+                    nonlocal websocketStarted, websocketResponseStarted, startEmitted
                     websocketStarted = True
-                    if not startEmitted:
+                    # A rate-limit notice blocks fallback. Cached continuation can still be rejected before output.
+                    if eventType != "codex.rate_limits":
+                        websocketResponseStarted = True
+                    if eventType is not None and not startEmitted:
                         startEmitted = True
                         stream.push(StartEvent(partial=output))
 
                 while True:
                     websocketStarted = False
+                    websocketResponseStarted = False
                     try:
                         await _processWebSocketStream(
                             _resolveCodexWebSocketUrl(model.baseUrl),
@@ -289,7 +313,7 @@ def stream(
                             output,
                             stream,
                             model,
-                            onStart,
+                            onFrame,
                             httpTimeoutMs,
                             websocketConnectTimeoutMs,
                             cacheSessionId,
@@ -314,8 +338,12 @@ def stream(
                         connectionLimitBeforeStart = not websocketStarted and _isWebSocketConnectionLimitReachedError(
                             error
                         )
-                        previousResponseNotFound = _isPreviousResponseNotFoundError(error)
-                        if not aborted and previousResponseNotFound and not retriedMissingWebSocketContinuation:
+                        rejectedContinuation = (
+                            not websocketResponseStarted
+                            and _isPreviousResponseNotFoundError(error)
+                            and error.usedCachedContinuation
+                        )
+                        if not aborted and rejectedContinuation and not retriedMissingWebSocketContinuation:
                             retriedMissingWebSocketContinuation = True
                             continue
                         if not aborted and connectionLimitBeforeStart and not retriedWebSocketConnectionLimit:
@@ -378,7 +406,7 @@ def stream(
                     )
                     send = client.send(request, stream=True)
                     try:
-                        received = await _await_with_signal(
+                        return await _await_with_signal(
                             asyncio.wait_for(send, readTimeout) if readTimeout is not None else send, signal
                         )
                     except (TimeoutError, httpx.ReadTimeout) as error:
@@ -386,36 +414,52 @@ def stream(
                             f"Codex SSE response headers timed out after {httpTimeoutMs}ms", request=request
                         ) from error
 
+                # Keep header failures and early disconnects on the same HTTP retry budget.
+                # Only the original exception can authorize a replay (including when closing fails).
+                replayableFailure: Exception | None = None
+
+                def allowReplay(error: Exception) -> None:
+                    nonlocal replayableFailure
+                    replayableFailure = error
+
+                async def streamAttempt() -> None:
+                    nonlocal startEmitted, replayableFailure
+                    replayableFailure = None
+                    try:
+                        response = await sendRequest()
+                    except Exception as error:
+                        replayableFailure = error
+                        raise
+                    response.stream = _CodexResponseBody(cast(httpx.AsyncByteStream, response.stream))
                     try:
                         onResponse = _option(options, "onResponse")
                         if onResponse:
-                            await maybe_await(
-                                onResponse({"status": received.status_code, "headers": headersToRecord(received.headers)}, model)
-                            )
-                        if received.is_success:
-                            return received
-                        try:
-                            body = await _await_with_signal(received.aread(), signal)
-                        except httpx.TransportError as error:
-                            raise _parseErrorResponse(received, b"") from error
-                        raise _parseErrorResponse(received, body)
-                    except BaseException:
-                        await received.aclose()
-                        raise
+                            info = {"status": response.status_code, "headers": headersToRecord(response.headers)}
+                            await _callProviderCallback("onResponse", onResponse, info, model)
+                        if not response.is_success:
+                            try:
+                                errorBody = await _await_with_signal(response.aread(), signal)
+                            except (httpx.TransportError, httpx.DecodingError) as error:
+                                replayableFailure = _parseErrorResponse(response, b"")
+                                raise replayableFailure from error
+                            replayableFailure = _parseErrorResponse(response, errorBody)
+                            raise replayableFailure
+                        if response.status_code in (204, 205):
+                            raise RuntimeError("No response body")
+                        if not startEmitted:
+                            startEmitted = True
+                            stream.push(StartEvent(partial=output))
+                        await _processStream(response, output, stream, model, grammarToolInputProperties, options, allowReplay)
+                    finally:
+                        # Releasing the response must not overwrite a terminal event or an earlier failure.
+                        await _close_stream(response)
 
-                response = await retryProviderRequest(sendRequest, {
+                await retryProviderRequest(streamAttempt, {
                     "maxRetries": _option(options, "maxRetries"),
                     "maxRetryDelayMs": _option(options, "maxRetryDelayMs"),
                     "signal": signal,
+                    "canReplay": lambda error: error is replayableFailure,
                 })
-                try:
-                    if response.status_code in (204, 205):
-                        raise RuntimeError("No response body")
-                    if not startEmitted:
-                        stream.push(StartEvent(partial=output))
-                    await _processStream(response, output, stream, model, grammarToolInputProperties, options)
-                finally:
-                    await response.aclose()
 
                 if signal_aborted(signal):
                     raise RuntimeError("Request was aborted")
@@ -430,7 +474,11 @@ def stream(
                 output.errorMessage = retryDelayLimitMessage(error.delayMs, error.maxDelayMs, None).removesuffix(".")
             else:
                 output.errorMessage = formatProviderError(normalizeProviderError(error))
-                if isinstance(error, _CodexProtocolError | _ProviderStreamEventCallbackError):
+                if isinstance(error, _ProviderCallbackError):
+                    recordProviderCallbackFailureDiagnostic(output, error.cause, error.callback)
+                else:
+                    recordEmptyProviderFailureDiagnostic(output, error)
+                if isinstance(error, _CodexProtocolError | _ProviderCallbackError):
                     output.retryStop = "provider_terminal"
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
@@ -610,11 +658,13 @@ async def _processStream(
     stream: AssistantMessageEventStream,
     model: Model,
     grammarToolInputProperties: Mapping[str, str],
-    options: OpenAICodexResponsesOptions | Mapping[str, Any] | None = None,
+    options: OpenAICodexResponsesOptions | Mapping[str, Any] | None,
+    onEarlyDisconnect: Callable[[Exception], None],
 ) -> None:
     await processResponsesStream(
         _mapCodexEvents(
-            _parseSSE(response, _option(options, "signal")), output, model, _option(options, "onProviderStreamEvent")
+            _parseSSE(response, _option(options, "signal"), onEarlyDisconnect),
+            output, model, _option(options, "onProviderStreamEvent"),
         ),
         output,
         stream,
@@ -632,6 +682,7 @@ class _CodexApiError(ProviderResponseError):
     def __init__(self, message: str, options: Mapping[str, Any] | None = None) -> None:
         super().__init__(message, code=None if options is None else options.get("code"))
         self.name = "CodexApiError"
+        self.usedCachedContinuation = False
         self.payload = None if options is None else options.get("payload")
         self.__cause__ = None if options is None else options.get("cause")
 
@@ -644,18 +695,32 @@ class _CodexProtocolError(RuntimeError):
         self.__cause__ = None if options is None else options.get("cause")
 
 
-class _ProviderStreamEventCallbackError(RuntimeError):
-    def __init__(self, cause: Any) -> None:
+class _ProviderCallbackError(RuntimeError):
+    """A caller's hook failed after the server replied."""
+
+    def __init__(self, callback: str, cause: Exception) -> None:
         super().__init__(formatThrownValue(cause))
-        self.name = "ProviderStreamEventCallbackError"
-        self.__cause__ = cause if isinstance(cause, BaseException) else None
+        self.callback = callback
+        self.cause = cause
+
+
+async def _callProviderCallback(
+    name: Literal["onResponse", "onProviderStreamEvent"],
+    callback: Callable[[Any, Model], Any],
+    payload: Any,
+    model: Model,
+) -> None:
+    try:
+        await maybe_await(callback(payload, model))
+    except Exception as error:
+        raise _ProviderCallbackError(name, error) from error
 
 
 def _isCodexNonTransportError(error: Any) -> bool:
     return (
         isinstance(error, _CodexApiError)  # noqa: SIM101 - upstream spells out the three instanceof checks
         or isinstance(error, _CodexProtocolError)
-        or isinstance(error, _ProviderStreamEventCallbackError)
+        or isinstance(error, _ProviderCallbackError)
     )
 
 
@@ -663,7 +728,7 @@ def _isWebSocketConnectionLimitReachedError(error: Any) -> bool:
     return isinstance(error, _CodexApiError) and error.code == _WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE
 
 
-def _isPreviousResponseNotFoundError(error: Any) -> bool:
+def _isPreviousResponseNotFoundError(error: Any) -> TypeGuard[_CodexApiError]:
     return isinstance(error, _CodexApiError) and error.code == _PREVIOUS_RESPONSE_NOT_FOUND_CODE
 
 
@@ -688,17 +753,18 @@ async def _mapCodexEvents(
     output: AssistantMessage,
     model: Model,
     onProviderStreamEvent: Any,
+    onWebSocketFrame: Callable[[str | None], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     try:
         async for event in events:
-            try:
-                if onProviderStreamEvent:
-                    await maybe_await(onProviderStreamEvent(event, model))
-            except Exception as error:
-                # Keep callback failures out of Codex's WebSocket retry and SSE fallback path.
-                raise _ProviderStreamEventCallbackError(error) from error
-            type = event["type"] if isinstance(event.get("type"), str) else None
-            if not type:
+            if onProviderStreamEvent:
+                await _callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, event, model)
+            if not isinstance(event, dict):
+                raise _CodexProtocolError("Invalid Codex event: expected a JSON object")
+            type = event.get("type")
+            if not isinstance(type, str) or not type:
+                if onWebSocketFrame is not None and onProviderStreamEvent:
+                    onWebSocketFrame(None)
                 continue
 
             if type == "error":
@@ -719,6 +785,8 @@ async def _mapCodexEvents(
                 message = None if responseError is None else responseError.get("message")
                 raise _CodexApiError(message or "Codex response failed", {"code": code, "payload": event})
 
+            if onWebSocketFrame is not None:
+                onWebSocketFrame(type)
             if type == "response.done" or type == "response.completed" or type == "response.incomplete":
                 response = event.get("response")
                 if isinstance(response, Mapping) and isinstance(response.get("end_turn"), bool):
@@ -745,8 +813,14 @@ def _normalizeCodexStatus(status: Any) -> str | None:
 # ============================================================================
 
 
-async def _parseSSE(response: httpx.Response, signal: Any = None) -> AsyncIterator[dict[str, Any]]:
+async def _parseSSE(
+    response: httpx.Response, signal: Any = None, onEarlyDisconnect: Callable[[Exception], None] | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    # Event streams are UTF-8; the incremental decoder consumes one optional leading BOM.
+    response.encoding = "utf-8-sig"
     reader = _iterate_async_iterable(response.aiter_text(), signal, on_abort=lambda: response.aclose())
+    previousChunkEndedWithCR = False
+    providerDataSeen = False
     buffer = ""
 
     try:
@@ -761,38 +835,48 @@ async def _parseSSE(response: httpx.Response, signal: Any = None) -> AsyncIterat
                 done = True
             except httpx.ReadTimeout as error:
                 raise httpx.ReadTimeout("terminated", request=response.request) from error
+            except (httpx.ReadError, httpx.RemoteProtocolError) as error:
+                if onEarlyDisconnect is not None and not providerDataSeen and not str(error):
+                    onEarlyDisconnect(error)
+                raise
             if signal_aborted(signal):
                 raise RuntimeError("Request was aborted")
-            buffer += value
+            # A CR ends its line immediately, even if the network drops before the optional LF.
+            if value:
+                if previousChunkEndedWithCR:
+                    value = value.removeprefix("\n")
+                previousChunkEndedWithCR = value.endswith("\r")
+                buffer += value.replace("\r\n", "\n").replace("\r", "\n")
             # Treat EOF as terminating the residual SSE frame.
             if done and jsTrim(buffer):
                 buffer += "\n\n"
 
-            idx = buffer.find("\n\n")
-            while idx != -1:
+            while (idx := buffer.find("\n\n")) != -1:
                 chunk = buffer[:idx]
                 buffer = buffer[idx + 2 :]
 
                 # `line`, not upstream's `l`: ruff's E741.
                 dataLines = [jsTrim(line[5:]) for line in chunk.split("\n") if line.startswith("data:")]
-                if len(dataLines) > 0:
-                    data = jsTrim("\n".join(dataLines))
-                    if data and data != "[DONE]":
-                        try:
-                            parsed = jsonParse(data)
-                        except ValueError as cause:
-                            raise _CodexProtocolError(
-                                f"Invalid Codex SSE JSON: {formatThrownValue(cause)}",
-                                {
-                                    "cause": cause,
-                                    "payload": data,
-                                },
-                            ) from cause
-                        yield parsed
-                        await asyncio.sleep(0)
-                idx = buffer.find("\n\n")
+                data = jsTrim("\n".join(dataLines))
+                if not data:
+                    continue
+                providerDataSeen = True
+                if data == "[DONE]":
+                    continue
+                try:
+                    parsed = jsonParse(data)
+                except ValueError as cause:
+                    raise _CodexProtocolError(
+                        f"Invalid Codex SSE JSON: {formatThrownValue(cause)}", {"cause": cause, "payload": data},
+                    ) from cause
+                yield parsed
+                await asyncio.sleep(0)
 
             if done:
+                # Yield a complete buffered terminal frame before surfacing a failed close.
+                body = response.stream
+                if isinstance(body, _CodexResponseBody) and body.closeError is not None:
+                    raise body.closeError
                 break
     finally:
         await reader.aclose()
@@ -1285,21 +1369,6 @@ def _buildCachedWebSocketRequestBody(entry: _CachedWebSocketConnection, body: di
     }
 
 
-async def _startWebSocketOutputOnFirstEvent(
-    events: AsyncIterable[dict[str, Any]],
-    onStart: Callable[[], None],
-) -> AsyncIterator[dict[str, Any]]:
-    started = False
-    try:
-        async for event in events:
-            if not started:
-                started = True
-                onStart()
-            yield event
-    finally:
-        await _close_stream(events)
-
-
 async def _processWebSocketStream(
     url: str,
     body: dict[str, Any],
@@ -1307,7 +1376,7 @@ async def _processWebSocketStream(
     output: AssistantMessage,
     stream: AssistantMessageEventStream,
     model: Model,
-    onStart: Callable[[], None],
+    onFrame: Callable[[str | None], None],
     idleTimeoutMs: int | None,
     websocketConnectTimeoutMs: int | None,
     cacheSessionId: str | None,
@@ -1353,14 +1422,12 @@ async def _processWebSocketStream(
     try:
         await maybe_await(socket.send(jsonStringify({"type": "response.create", **requestBody})))
         await processResponsesStream(
-            _startWebSocketOutputOnFirstEvent(
-                _mapCodexEvents(
-                    _parseWebSocket(socket, _option(options, "signal"), idleTimeoutMs),
-                    output,
-                    model,
-                    _option(options, "onProviderStreamEvent"),
-                ),
-                onStart,
+            _mapCodexEvents(
+                _parseWebSocket(socket, _option(options, "signal"), idleTimeoutMs),
+                output,
+                model,
+                _option(options, "onProviderStreamEvent"),
+                onFrame,
             ),
             output,
             stream,
@@ -1393,7 +1460,12 @@ async def _processWebSocketStream(
                 lastResponseId=output.responseId,
                 lastResponseItems=responseItems,
             )
-    except BaseException:
+    except BaseException as error:
+        if isinstance(error, _CodexApiError):
+            # A retry can drop only the reference that the cache added to the request.
+            error.usedCachedContinuation = bool(requestBody.get("previous_response_id")) and not fullBody.get(
+                "previous_response_id"
+            )
         if entry:
             entry.continuation = None
         keepConnection = False
@@ -1443,6 +1515,9 @@ def _parseErrorResponse(response: httpx.Response, body: bytes) -> ProviderRespon
                     when = f" Try again in ~{minutes} min."
             message = f"You have hit your ChatGPT usage limit{plan}.{when}"
 
+    if response.status_code == 401:
+        # The session also recognizes a rejected credential when the error body is generic or unreadable.
+        message = f"HTTP 401: {message}"
     return ProviderResponseError(
         message,
         status=response.status_code,

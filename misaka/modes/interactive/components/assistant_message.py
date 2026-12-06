@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from misaka.ai.utils.diagnostics import displayedRequestError
 from misaka.core.extensions.types import MarkdownTransformer
 from misaka.modes.interactive.theme.theme import getMarkdownTheme, theme
 from misaka.ui.tui import (
@@ -203,6 +204,6 @@ class AssistantMessageComponent(Container):
                 self.contentContainer.addChild(Spacer(1))
                 self.contentContainer.addChild(Text(theme.fg("error", abortMessage), self.outputPad, 0))
             elif stopReason == "error":
-                errorMsg = errorMessage or "Unknown error"
+                errorMsg = displayedRequestError(message, "Unknown error")
                 self.contentContainer.addChild(Spacer(1))
                 self.contentContainer.addChild(Text(theme.fg("error", f"Error: {errorMsg}"), self.outputPad, 0))

@@ -12,6 +12,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from misaka.utils.values import read_field
+
 
 class _DiagnosticsModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -70,6 +72,70 @@ def createAssistantMessageDiagnostic(
     )
 
 
+def _nonBlankText(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def recordEmptyProviderFailureDiagnostic(message: Any, error: Any) -> None:
+    """Keep only the final exception's class when ``errorMessage`` is empty.
+
+    ``isRetryableAssistantError`` reads ``errorMessage``, so leaving ``errorMessage`` untouched
+    guarantees that recording diagnostics never alters session-level retry counts.
+    """
+    if (
+        read_field(message, "stopReason") == "aborted"
+        or _nonBlankText(read_field(message, "errorMessage"))
+        or not isinstance(error, BaseException)
+    ):
+        return
+    _appendProviderRequestFailureDiagnostic(message, error)
+
+
+def recordProviderCallbackFailureDiagnostic(message: Any, error: Exception, callback: str) -> None:
+    _appendProviderRequestFailureDiagnostic(message, error, {"origin": "local_callback", "callback": callback})
+
+
+def isLocalProviderCallbackFailure(message: Any) -> bool:
+    """Read the failure source even after the session's retry fields have been discarded."""
+    diagnostics = read_field(message, "diagnostics")
+    return isinstance(diagnostics, (list, tuple)) and any(
+        read_field(diagnostic, "type") == "provider_request_failure"
+        and read_field(read_field(diagnostic, "details"), "origin") == "local_callback"
+        for diagnostic in diagnostics
+    )
+
+
+def _appendProviderRequestFailureDiagnostic(
+    message: Any, error: BaseException, details: dict[str, str] | None = None,
+) -> None:
+    appendAssistantMessageDiagnostic(
+        message,
+        AssistantMessageDiagnostic(
+            type="provider_request_failure",
+            timestamp=time.time_ns() // 1_000_000,
+            error=DiagnosticErrorInfo(name=type(error).__name__, message=""),
+            details=details,
+        ),
+    )
+
+
+def displayedRequestError(message: Any, default: str = "Error") -> str:
+    """Human-readable failure text for an assistant message, falling back to terminal failure diagnostics."""
+    text = _nonBlankText(read_field(message, "errorMessage"))
+    if text:
+        return text
+    diagnostics = read_field(message, "diagnostics")
+    if not isinstance(diagnostics, (list, tuple)):
+        return default
+    for diagnostic in reversed(diagnostics):
+        if read_field(diagnostic, "type") != "provider_request_failure":
+            continue
+        err = read_field(diagnostic, "error")
+        name = _nonBlankText(read_field(err, "name"))
+        return name or default
+    return default
+
+
 def appendAssistantMessageDiagnostic(message: Any, diagnostic: AssistantMessageDiagnostic) -> None:
     if isinstance(message, dict):
         diagnostics = list(message.get("diagnostics") or [])
@@ -87,6 +153,10 @@ __all__ = [
     "DiagnosticErrorInfo",
     "appendAssistantMessageDiagnostic",
     "createAssistantMessageDiagnostic",
+    "displayedRequestError",
     "extractDiagnosticError",
     "formatThrownValue",
+    "isLocalProviderCallbackFailure",
+    "recordEmptyProviderFailureDiagnostic",
+    "recordProviderCallbackFailureDiagnostic",
 ]

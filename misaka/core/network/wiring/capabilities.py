@@ -2,6 +2,7 @@
 import json
 from contextlib import contextmanager
 
+from misaka.config.product import ProfilePermissionError
 from misaka.core.network.roster import coordinator_profile, routing_catalog
 from misaka.core.platform import owners, prompt_guard
 from misaka.core.platform.vocabulary import DRIVER_OWNED_TOOLS
@@ -89,13 +90,17 @@ class SisterCapabilitiesPart:
             sections["workflow"] = "\n\n".join(context)
         else:
             sections.pop("workflow", None)
-        compact = ([coordinator_profile(entry) for entry in self.catalog]
-                   if self.catalog is not None else routing_catalog())
+        try:
+            compact = ([coordinator_profile(entry) for entry in self.catalog]
+                       if self.catalog is not None else routing_catalog())
+        except ProfilePermissionError:
+            sections["sister_capabilities"] = "The Sister catalog is unavailable: permission denied listing profiles."
+            return
         if self.sister_id is not None:
             compact = [entry for entry in compact if entry["id"] != self.sister_id]
         sections["sister_capabilities"] = (
             "## Sister capability profiles\n"
-            "Choose collaborators by fit. profile_preview contains the first 200 characters of the introduction. "
+            "Choose collaborators by fit. profile_preview shows up to 200 characters from the Sister's introduction. "
             "Query live task state separately; this catalog is not a busy/idle report.\n"
             + prompt_guard.untrusted("sister-capabilities", json.dumps(compact, ensure_ascii=False)))
 

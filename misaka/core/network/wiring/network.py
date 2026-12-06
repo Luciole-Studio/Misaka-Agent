@@ -17,6 +17,7 @@ from misaka.config.identity import (
     COORDINATOR_BOARD_STATUS,
     COORDINATOR_RECEIPTS,
 )
+from misaka.config.product import ProfilePermissionError
 from misaka.core.network import validate
 from misaka.core.network.sister_runtime import SisterRuntime
 from misaka.core.platform import budget, owners, toolkit
@@ -233,13 +234,21 @@ def _install(harn, runtime):
         caps = "; ".join(f"{owner.token_cap_setting} applies to each {owner.scope_label}"
                          for owner in owners.registered() if owner.token_cap_setting)
         from misaka.core.network import roster as roster_mod
-        named = ", ".join(
-            f"{s} ({roster_mod.describe_line(s, root=_cfg()['profiles_root']) or 'no description'})"
-            for s in _sisters())
+        root = roster_mod.profile_root()
+        try:
+            roster_list = roster_mod.roster_names(root)
+        except ProfilePermissionError:
+            named = "(unavailable: permission denied listing profiles)"
+            has_sisters = False
+        else:
+            named = ", ".join(
+                f"{s} ({roster_mod.describe_line(s, root=root) or 'no description'})"
+                for s in roster_list)
+            has_sisters = bool(named)
         allies = ", ".join(sorted(roster_mod.allies()))
         header = (
             f"Sister roster: {named or '(empty)'}"
-            f"{' (use misaka_sister_view for introduction excerpts)' if named else ''}\n"
+            f"{' (use misaka_sister_view to read a capability profile)' if has_sisters else ''}\n"
             + (f"Allies (external agents, assigned cards like a Sister): {allies}\n" if allies else "") +
             f"Tokens recorded on this board: {spent:,}" + (f" ({caps})" if caps else "") + "\n\n"
         )
@@ -1032,23 +1041,43 @@ def _install(harn, runtime):
         return _text(msg)
 
     class SisterViewParams(StrictParams):
-        sister: str = Field(description="Sister ID from the `misaka_board` roster.")
+        sister: str = Field(description="Registered Sister ID, as shown in the Sister roster.")
+        offset: int = Field(0, ge=0, description="Character offset in the DESCRIBE.md body; use next_offset to continue.")
 
     @_register(
         harn,
-        name="misaka_sister_view", label="View Sister summary",
-        description="Read a Sister's ID, summary, and the first 200 characters of her introduction before assigning work.",
-        snippet="View a Sister's routing summary and introduction excerpt",
-        guidelines=["When assignment is uncertain, inspect relevant Sister summaries instead of guessing from an ID."],
+        name="misaka_sister_view", label="View Sister capability profile",
+        description="Read a Sister's current routing summary and up to 4000 characters of her DESCRIBE.md body. "
+                    "Pass the returned next_offset to continue; null means the end.",
+        snippet="Read a Sister's routing summary and capability profile",
+        guidelines=["When assignment is uncertain, inspect relevant Sister summaries instead of guessing from an ID.",
+                    "When asked to verify a saved edit to a Sister's DESCRIBE.md, use this tool to read her current profile."],
         parameters=SisterViewParams)
     async def misaka_sister_view(tool_call_id, params, signal, on_update, ctx):
         from misaka.core.network import roster as roster_mod
         sid = params.sister.strip()
-        if sid not in set(_sisters()):
-            return _text(f"Sister {sid} is not in the roster ({', '.join(_sisters())}).")
-        root = _cfg()["profiles_root"]
-        desc, body = roster_mod.describe(sid, root=root)
+        root = roster_mod.profile_root()
+        try:
+            roster = sisters(root)
+        except ProfilePermissionError:
+            return _text("Permission denied listing Sister profiles.")
+        if sid not in roster:
+            return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
+        try:
+            desc, body = roster_mod.describe(sid, root=root, require_readable=True)
+        except FileNotFoundError:
+            return _text("DESCRIBE.md was not found in the registered Sister profile.")
+        except PermissionError:
+            return _text("Permission denied reading DESCRIBE.md.")
+        except UnicodeDecodeError:
+            return _text("DESCRIBE.md could not be decoded as UTF-8. Save the file as UTF-8 and try again.")
+        except OSError:
+            return _text("DESCRIBE.md could not be read from the registered Sister profile.")
         profile = roster_mod.coordinator_profile({"id": sid, "description": desc, "profile": body})
+        body = body or ""
+        end = params.offset + 4000
+        profile["body"] = body[params.offset:end]
+        profile["next_offset"] = end if end < len(body) else None
         return _text(untrusted("sister-profile", json.dumps(profile, ensure_ascii=False)))
 
 
