@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 
@@ -79,3 +80,39 @@ def test_an_ambiguous_raw_id_names_the_candidates_instead_of_guessing(tmp_path, 
     ok, message = roster.create_sister("10080", root=str(tmp_path), model="openai/gpt-oss-120b")
     assert ok is False and "Ambiguous model" in message and "groq/openai/gpt-oss-120b" in message
     assert not os.path.exists(tmp_path / "10080")
+
+
+@pytest.mark.parametrize("sid", ["Ms.", "10032.", "test..", "CON", "aux", "NUL", "com1", "LPT9", "con.1", "aux.md"])
+def test_create_sister_handles_windows_names_for_the_current_platform(tmp_path, sid):
+    ok, message = roster.create_sister(sid, root=str(tmp_path), specialty="Routing fixture")
+    if sys.platform == "win32":
+        assert not ok and "Invalid Sister ID" in message
+        assert not list(tmp_path.iterdir())
+    else:
+        assert ok, message
+        assert roster.roster_names(root=tmp_path) == [sid]
+        assert roster.describe(sid, root=tmp_path) == ("Routing fixture", "Routing fixture")
+
+
+@pytest.mark.parametrize("bad_id", ["last-order", "last_order", "Last-Order", "LAST_ORDER"])
+def test_create_sister_reserves_product_role_names(tmp_path, bad_id):
+    ok, message = roster.create_sister(bad_id, root=str(tmp_path))
+    assert ok is False and "Invalid Sister ID" in message
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("good_id", ["10032", "Ms.Katie", "console", "aux_1"])
+def test_create_sister_accepts_safe_names_including_dotted_and_prefixed(tmp_path, good_id):
+    ok, message = roster.create_sister(good_id, root=str(tmp_path))
+    assert ok is True, message
+    assert (tmp_path / good_id / "DESCRIBE.md").is_file()
+    assert (tmp_path / good_id / "SOUL.md").is_file()
+
+
+def test_describe_handles_non_utf8_describe_md_without_crashing(tmp_path):
+    sister_dir = tmp_path / "10032"
+    sister_dir.mkdir()
+    (sister_dir / "DESCRIBE.md").write_bytes("---\ndescription: 中文简介\n---\n性格设定\n".encode("gbk"))
+    desc, body = roster.describe("10032", root=str(tmp_path))
+    assert desc and "DESCRIBE.md could not be read" in desc
+    assert body is None

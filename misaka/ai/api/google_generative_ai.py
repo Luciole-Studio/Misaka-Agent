@@ -79,6 +79,7 @@ from misaka.ai.types import (
     Usage,
     UsageCost,
 )
+from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.headers import providerHeadersToRecord
 from misaka.ai.utils.pi_user_agent import getPiUserAgent
@@ -370,6 +371,7 @@ def stream(
         except Exception as error:  # noqa: BLE001 - every failure becomes the stream's error event
             output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
             output.errorMessage = format_google_error(error)
+            recordEmptyProviderFailureDiagnostic(output, error)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:

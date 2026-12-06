@@ -365,7 +365,8 @@ class Wizard:
                 model, Context(messages=[UserMessage(content="Reply with the single word OK.", timestamp=0)]),
                 SimpleStreamOptions(maxTokens=16))
             if reply.stopReason == "error":
-                raise RuntimeError(reply.errorMessage or "request failed")
+                from misaka.ai.utils.diagnostics import displayedRequestError
+                raise RuntimeError(displayedRequestError(reply, "request failed"))
             return "".join(getattr(part, "text", "") for part in reply.content)
         try:
             text = asyncio.run(ping())

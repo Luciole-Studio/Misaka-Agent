@@ -920,7 +920,7 @@ def run_card(
         return {"ok": True, "settled": True, "exit_code": 0}
     reason = r["error"] or "session exited before the card was finalized"
     retry_stop = r.get("retry_stop")
-    if stopped_at_cap(r["error"], retry_stop=retry_stop):
+    if stopped_at_cap(r.get("policy_error", r["error"]), retry_stop=retry_stop):
         return {"ok": False, "reason": reason, "exit_code": 0, "budget_stop": True}
     return {
         "ok": False,
@@ -928,4 +928,5 @@ def run_card(
         "exit_code": 1 if r["error"] else 0,
         "stderr_tail": r["error"] or "",
         "retry_stop": retry_stop,
+        **({"policy_reason": r["policy_error"]} if "policy_error" in r else {}),
     }

@@ -74,6 +74,7 @@ from misaka.ai.utils._streaming_args import StreamingArgs
 from misaka.ai.utils.diagnostics import (
     AssistantMessageDiagnostic,
     appendAssistantMessageDiagnostic,
+    recordEmptyProviderFailureDiagnostic,
 )
 from misaka.ai.utils.error_body import normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -405,6 +406,7 @@ def stream(
             output.errorMessage = _formatBedrockError(thrown)
             if output.stopReason == "error":
                 _appendBedrockFailureDiagnostic(output, thrown, responseRequestId)
+                recordEmptyProviderFailureDiagnostic(output, thrown)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:

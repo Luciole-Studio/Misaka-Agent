@@ -4275,8 +4275,15 @@ class AgentSession:
         if self._transcriptWriteFailed:
             # The tool may have already committed its effect. Its missing transcript entry
             # cannot be resolved by repeating the model turn on a generic I/O error.
+            from misaka.ai.utils.diagnostics import displayedRequestError
+
             self._stopHookContinuationPending = False
-            self._finishFailedRetry(read_field(message, "errorMessage"))
+            detail = (
+                displayedRequestError(message, "") or None
+                if read_field(message, "stopReason") == "error"
+                else read_field(message, "errorMessage")
+            )
+            self._finishFailedRetry(detail)
             return False
         if self._settleBeforeQueuedMessages:
             self._stopHookContinuationPending = False
@@ -4298,7 +4305,9 @@ class AgentSession:
             return False
 
         if message.stopReason == "error":
-            self._finishFailedRetry(message.errorMessage)
+            from misaka.ai.utils.diagnostics import displayedRequestError
+
+            self._finishFailedRetry(displayedRequestError(message, "") or None)
 
         if await self._checkCompaction(message, True, tool_results):
             return not self._agentRunAbortRequested

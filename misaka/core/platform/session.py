@@ -290,17 +290,24 @@ async def _run_session(flags, prompt, cwd, on_event=None, timeout=600, env=None,
                 await asyncio.wait_for(session.abort(), 10)
             except Exception:  # noqa: BLE001, S110 - aborting after a timeout is best-effort
                 pass
-        text, err, retry_stop = None, None, None
+        text, err, retry_stop, policy_error = None, None, None, None
         msgs = session.state.messages or []
         last = msgs[-1] if msgs else None
         if read_field(last, "role") == "assistant":
             stop = read_field(last, "stopReason")
             if stop in ("error", "aborted", "length") and not timed_out:
                 from misaka.ai.utils._output_limit import output_limit_error
-                err = read_field(last, "errorMessage") or (
-                    output_limit_error(last) if stop == "length" else f"request {stop}")
+                from misaka.ai.utils.diagnostics import displayedRequestError
+                err = (
+                    displayedRequestError(last, f"request {stop}")
+                    if stop == "error"
+                    else read_field(last, "errorMessage") or (
+                        output_limit_error(last) if stop == "length" else f"request {stop}"
+                    )
+                )
                 if stop == "error":
                     retry_stop = read_field(last, "retryStop")
+                    policy_error = read_field(last, "errorMessage") or "request error"
             for part in read_field(last, "content") or []:
                 if read_field(part, "type") == "text":
                     text = (text or "") + read_field(part, "text", "")
@@ -309,6 +316,7 @@ async def _run_session(flags, prompt, cwd, on_event=None, timeout=600, env=None,
             "timed_out": timed_out,
             "error": err,
             "retry_stop": retry_stop,
+            **({"policy_error": policy_error} if policy_error is not None and policy_error != err else {}),
             "session_file": session_file,
         }
     except Exception as e:  # noqa: BLE001

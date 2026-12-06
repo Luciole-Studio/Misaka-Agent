@@ -5,6 +5,7 @@ import io
 import json
 import os
 from contextlib import closing
+from pathlib import Path
 from random import Random
 from threading import Event
 from types import SimpleNamespace
@@ -233,6 +234,49 @@ def _card_fixture(server):
     return current_config()
 
 
+def _empty_card_failure(name, counter):
+    """Inject just the SDK failure; the adapter, child protocol and board all run normally."""
+    error = type(name, (Exception,), {})
+
+    def record_attempt():
+        with Path(counter).open("a", encoding="utf-8") as log:
+            log.write("call\n")
+
+    async def fail(*args, **kwargs):
+        await asyncio.to_thread(record_attempt)
+        raise error()
+
+    return fail
+
+
+def _check_diagnostic_card(con, tid, name, counter):
+    row = tasks.get(con, tid)
+    assert row["status"] == "ready" and row["consecutive_failures"] == 1 and row["next_attempt_at"]
+    assert row["last_failure_error"] == name
+    assert json.loads(tasks.latest_payload(con, tid, "failed"))["reason"] == name
+    event = json.loads(tasks.latest_payload(con, tid, "retry_scheduled"))
+    assert event["failure_kind"] == "failure" and event["failures"] == 1
+    assert tasks.latest_payload(con, tid, "cooldown") is None
+    assert Path(counter).read_text(encoding="utf-8").splitlines() == ["call"]
+
+
+@pytest.mark.parametrize("entry", ["direct", "worker-fallback"])
+@pytest.mark.parametrize("name", ["TimeoutError", "RateLimitError", "PermissionDeniedError"])
+def test_card_diagnostic_type_only_changes_the_display(tmp_path, monkeypatch, entry, name):
+    from misaka.ai.api import _openai_sdk
+
+    counter = tmp_path / "calls.txt"
+    monkeypatch.setattr(_openai_sdk, "_create_with_response", _empty_card_failure(name, counter))
+    if entry == "worker-fallback":
+        monkeypatch.setattr(todo.TodoPart, "_settle_failure", lambda *args: None)
+    cfg = _card_fixture(SimpleNamespace(baseUrl="http://127.0.0.1:1"))
+    with closing(tasks.connect(cfg["db"])) as con:
+        tid = cards.create(con, str(tmp_path), "Retry fixture", "Return a fixture result.", "10032")
+        assert dispatch.run_task(con, tasks.get(con, tid), cfg)
+        assert not dispatch.run_task(con, tasks.get(con, tid), cfg)
+        _check_diagnostic_card(con, tid, name, counter)
+
+
 @pytest.mark.parametrize("entry", ["worker", "pane", "worker-fallback"])
 @pytest.mark.parametrize(("status", "error_code", "expected"), [
     (400, None, "provider_terminal"),
@@ -282,7 +326,9 @@ def test_card_retry_stop_reaches_the_board(tmp_path, monkeypatch, entry, status,
             assert len(server.requests) == (2 if is_transient else 1)
 
 
-async def test_sister_supervisor_keeps_child_retry_stop_when_it_settles_the_card(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["provider_terminal", "rate_limit", "TimeoutError", "RateLimitError",
+                                  "PermissionDeniedError", "legacy-child"])
+async def test_sister_supervisor_keeps_child_retry_stop_when_it_settles_the_card(tmp_path, monkeypatch, case):
     from misaka.core.network.sister_runtime import SisterRuntime
     from misaka.core.platform import session as engine_session
     from tests.test_runtime_trace_interruption import _interpreter
@@ -291,20 +337,32 @@ async def test_sister_supervisor_keeps_child_retry_stop_when_it_settles_the_card
     monkeypatch.setenv("MISAKA_OFFLINE", "1")
     python, environment = _interpreter()
     spawn = asyncio.create_subprocess_exec
+    diagnostic = case.endswith("Error") or case == "legacy-child"
+    error_name = "RateLimitError" if case == "legacy-child" else case
+    counter = tmp_path / "calls.txt"
 
     async def launch_child(executable, *args, **options):
         if args[:2] == ("-m", "misaka.cli.subagent_child"):
             # Force the parent supervisor to settle the attempt through the actual child protocol.
             script = ("from misaka.core.network.todo import TodoPart;"
-                      "TodoPart._settle_failure = lambda *args: None;"
-                      "from misaka.cli.subagent_child import main; raise SystemExit(main())")
+                      "TodoPart._settle_failure = lambda *args: None;")
+            if diagnostic:
+                script += ("from misaka.ai.api import _openai_sdk;"
+                           "from tests.test_retry_circuit import _empty_card_failure;"
+                           f"_openai_sdk._create_with_response=_empty_card_failure({error_name!r},{str(counter)!r});")
+            if case == "legacy-child":
+                script += ("from misaka.core.subagent import child;"
+                           "emit=child._emit;child._emit=lambda event:emit({k:v for k,v in event.items() if k!='policyError'});")
+            script += "from misaka.cli.subagent_child import main; raise SystemExit(main())"
             env = options["env"]
             env.update(PYTHONPATH=environment["PYTHONPATH"], PYTHONNOUSERSITE="1")
             return await spawn(python, "-c", script, *args[2:], **options)
         return await spawn(executable, *args, **options)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch_child)
-    with captureServer(lambda _: _response(413, message=budget.EXHAUSTED_MESSAGE)) as server:
+    reply = (_response(429, {"retry-after-ms": "0"}, "rate_limit_exceeded")
+             if case == "rate_limit" else _response(413, message=budget.EXHAUSTED_MESSAGE))
+    with captureServer(lambda _: reply) as server:
         cfg = _card_fixture(server)
         engine, session, error = await engine_session.open_session(["--no-session", "-nt"], str(tmp_path))
         assert error is None
@@ -318,11 +376,19 @@ async def test_sister_supervisor_keeps_child_retry_stop_when_it_settles_the_card
                     await runtime.launch(tid, context=context, tool_call_id="retry-fixture")
                     handle = runtime._handles[tid]
                     await asyncio.wait_for(handle.done.wait(), timeout=45)
-                    assert handle.agent.retry_stop == "provider_terminal", handle.agent.error
-                    row = tasks.get(con, tid)
-                    assert row["status"] == "failed" and row["next_attempt_at"] is None
-                    assert json.loads(tasks.latest_payload(con, tid, "gave_up"))["failure_kind"] == "provider_terminal"
-                    assert len(server.requests) == 1
+                    if diagnostic:
+                        _check_diagnostic_card(con, tid, error_name, counter)
+                        assert not server.requests
+                    else:
+                        row = tasks.get(con, tid)
+                        limited = case == "rate_limit"
+                        assert row["status"] == ("ready" if limited else "failed")
+                        assert bool(row["next_attempt_at"]) is limited
+                        event = "cooldown" if limited else "gave_up"
+                        assert json.loads(tasks.latest_payload(con, tid, event))["failure_kind"] == case
+                        assert len(server.requests) == (2 if limited else 1)
+                        if not limited:
+                            assert handle.agent.retry_stop == "provider_terminal", handle.agent.error
                 finally:
                     await runtime.close()
         finally:
