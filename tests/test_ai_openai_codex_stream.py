@@ -668,6 +668,7 @@ async def test_codex_callback_error_does_not_trigger_compaction(fetchMock, monke
     (None, httpx.RemoteProtocolError(""), 1, "stop", 2),
     (None, httpx.ReadError(""), 0, "error", 1),
     (None, httpx.ReadError("original detail"), 1, "stop", 2),
+    (None, httpx.RemoteProtocolError("Server disconnected without sending a response."), 1, "stop", 2),
     ("created", httpx.ReadError(""), 1, "error", 1),
     ("untyped", httpx.ReadError(""), 1, "error", 1),
     ("done-marker", httpx.ReadError(""), 1, "error", 1),

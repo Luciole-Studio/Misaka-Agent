@@ -172,7 +172,8 @@ class SessionControl:
                     "steering": self.session.getSteeringMessages(), "follow_up": self.session.getFollowUpMessages(),
                     "stream_cursor": stream_cursor,
                     "streaming": streaming if command.get("stream_cursor") != stream_cursor else None,
-                    "entries": manager.buildContextEntries() if command.get("cursor") != cursor else None}
+                    "entries": (getattr(manager, "buildDisplayEntries", manager.buildContextEntries)()
+                                if command.get("cursor") != cursor else None)}
         if not self.accepting:
             raise ValueError("The original owner is finishing; no further input is accepted.")
         self._check_input_owner()

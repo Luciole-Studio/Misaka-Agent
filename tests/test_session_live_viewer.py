@@ -104,6 +104,121 @@ def test_partial_tool_call_displays_the_terminal_failure_in_history(viewer):
     assert "ConnectError" not in rendered(screen)
 
 
+@pytest.mark.parametrize("later_message", [None, "user", "assistant"])
+async def test_read_only_history_displays_the_last_failure_even_after_compaction(viewer, monkeypatch, later_message):
+    screen, path = viewer
+    failure = {**message(""), "stopReason": "error", "errorMessage": "You have hit your ChatGPT usage limit."}
+    user_turn = {"role": "user", "content": "question", "timestamp": 0}
+    records = [
+        {"type": "session", "id": "viewer-session", "cwd": str(path.parent)},
+        entry("u", user_turn),
+        {**entry("failed", failure), "parentId": "u"},
+        {"type": "compaction", "id": "compact", "parentId": "failed", "summary": "LCM",
+         "firstKeptEntryId": "failed", "tokensBefore": 25000, "contextMessages": [user_turn]},
+    ]
+    if later_message:
+        current = {**message("new turn"), "role": later_message}
+        records.append({**entry("current", current), "parentId": "compact"})
+    original = "".join(json.dumps(record) + "\n" for record in records)
+    path.write_text(original, encoding="utf-8")
+
+    async def close_after_render(waiter, *, timeout):
+        waiter.close()
+        screen.ui.listener("\x04")
+
+    monkeypatch.setattr(asyncio, "wait_for", close_after_render)
+    assert await follow_session(screen, path) == 0
+    text = rendered(screen)
+    assert ("ChatGPT usage limit" in text) == (later_message is None)
+    if later_message is None:
+        assert text.index("question") < text.index("ChatGPT usage limit")
+    assert path.read_text(encoding="utf-8") == original
+
+
+async def test_read_only_history_does_not_duplicate_failure_already_kept_in_compaction(viewer, monkeypatch):
+    screen, path = viewer
+    failure = {
+        **message(""),
+        "api": "openai-codex-responses",
+        "provider": "openai-codex",
+        "model": "gpt-5.4",
+        "usage": {
+            "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
+        },
+        "stopReason": "error",
+        "errorMessage": "You have hit your ChatGPT usage limit.",
+    }
+    user_turn = {"role": "user", "content": "question", "timestamp": 0}
+    records = [
+        {"type": "session", "id": "viewer-session", "cwd": str(path.parent)},
+        entry("u", user_turn),
+        {**entry("failed", failure), "parentId": "u"},
+        {"type": "compaction", "id": "compact", "parentId": "failed", "summary": "LCM",
+         "firstKeptEntryId": "failed", "tokensBefore": 25000, "contextMessages": [user_turn, failure]},
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+    async def close_after_render(waiter, *, timeout):
+        waiter.close()
+        screen.ui.listener("\x04")
+
+    monkeypatch.setattr(asyncio, "wait_for", close_after_render)
+    assert await follow_session(screen, path) == 0
+    text = rendered(screen)
+    assert text.count("ChatGPT usage limit") == 1
+    assert text.index("question") < text.index("ChatGPT usage limit")
+
+
+def test_session_manager_display_entries_restores_error_without_altering_model_context(tmp_path):
+    path = tmp_path / "compacted.jsonl"
+    failure = {**message(""), "stopReason": "error", "errorMessage": "You have hit your ChatGPT usage limit."}
+    user_turn = {"role": "user", "content": "question", "timestamp": 0}
+    records = [
+        {"type": "session", "version": 3, "id": "viewer-session", "cwd": str(tmp_path)},
+        entry("u", user_turn),
+        {**entry("failed", failure), "parentId": "u"},
+        {"type": "compaction", "id": "compact", "parentId": "failed", "summary": "LCM",
+         "firstKeptEntryId": "failed", "tokensBefore": 25000, "contextMessages": [user_turn]},
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    manager = SessionManager.open(str(path))
+    assert [e["id"] for e in manager.buildContextEntries()] == ["compact"]
+    assert [e["id"] for e in manager.buildDisplayEntries()] == ["compact", "failed"]
+
+
+def test_display_entries_deduplicates_pydantic_message_against_dumped_compaction_dict(tmp_path):
+    from misaka.ai.types import AssistantMessage, Usage, UsageCost
+    from misaka.ai.utils.diagnostics import (
+        AssistantMessageDiagnostic,
+        DiagnosticErrorInfo,
+    )
+
+    manager = SessionManager.inMemory(str(tmp_path))
+    user_turn = {"role": "user", "content": "question", "timestamp": 1}
+    manager.appendMessage(user_turn)
+    live_failure = AssistantMessage(
+        content=[],
+        api="openai-codex-responses",
+        provider="openai-codex",
+        model="gpt-5.4",
+        usage=Usage(input=0, output=0, cacheRead=0, cacheWrite=0, totalTokens=0,
+                    cost=UsageCost(input=0, output=0, cacheRead=0, cacheWrite=0, total=0)),
+        stopReason="error",
+        errorMessage="",
+        diagnostics=[AssistantMessageDiagnostic(
+            type="provider_request_failure", timestamp=2, error=DiagnosticErrorInfo(name="ReadError", message=""),
+        )],
+        timestamp=2,
+    )
+    failed_id = manager.appendMessage(live_failure)
+    manager.appendCompaction(
+        "LCM", failed_id, 25000,
+        contextMessages=[user_turn, live_failure.model_dump(mode="json")],
+    )
+    assert [e["type"] for e in manager.buildDisplayEntries()] == ["compaction"]
+
+
 async def test_follow_live_thinking_text_commit_and_sanitize(viewer, monkeypatch):
     screen, path = viewer
     history = [entry("u", {"role": "user", "content": "question", "timestamp": 0})]

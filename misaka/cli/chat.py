@@ -145,14 +145,14 @@ def _display_value(value):
 
 
 def read_session_snapshot(path):
-    from misaka.core.session_manager import _parse_jsonl_entries, buildContextEntries
+    from misaka.core.session_manager import _parse_jsonl_entries, buildDisplayEntries
 
     data = path.read_bytes()
     entries = _parse_jsonl_entries(data[:data.rfind(b"\n") + 1].decode("utf-8"), strict=True)
     if not entries or entries[0].get("type") != "session" or not isinstance(entries[0].get("id"), str):
         raise ValueError("Waiting for a complete session header")
     header, *entries = _display_value(entries)
-    return header, buildContextEntries(entries)
+    return header, buildDisplayEntries(entries)
 
 
 def _path_stamp(path):

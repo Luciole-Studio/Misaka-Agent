@@ -222,6 +222,30 @@ def _final_rows(con, rows, states, claims):
     return same_workers, {row["node_id"]: row for row in current}
 
 
+def _format_notices(interrupted, uncertain, first):
+    messages = []
+    if interrupted:
+        first = interrupted[0]  # Each caller inspects at most one run.
+        nodes = ", ".join(row["node_id"] for row in interrupted)
+        reason = "stopped" if first["run_status"] == "stopped" else "interrupted"
+        preserved = "The plan is saved." if len(interrupted) == 1 else "The plans are saved."
+        rid = first["run_id"]
+        headless = _same_path(Path(first["root_session"]).parent, runs.session_dir({"id": rid}, "root-lo"))
+        instruction = (
+            f"In a terminal, run misaka research --resume {rid}"
+            if headless
+            else f"Open the original Last Order session {first['root_session']} and enter /research resume {rid}"
+        )
+        messages.append(
+            f"{nodes} — Research was {reason} while waiting for approval. "
+            f"{preserved} {instruction}"
+        )
+    if uncertain:
+        original = f" Original Last Order session: {first['root_session']}." if first["root_session"] else ""
+        messages.append(f"{', '.join(uncertain)} — {_UNVERIFIED} Research run {first['run_id']}.{original}")
+    return "\n".join(messages) or None
+
+
 async def _notices(read, rows):
     if not rows:
         return None
@@ -284,27 +308,7 @@ async def _notices(read, rows):
             interrupted.append(row)
         else:
             uncertain.append(node_id)
-    messages = []
-    if interrupted:
-        first = interrupted[0]  # Each caller inspects at most one run.
-        nodes = ", ".join(row["node_id"] for row in interrupted)
-        reason = "stopped" if first["run_status"] == "stopped" else "interrupted"
-        preserved = "The plan is saved." if len(interrupted) == 1 else "The plans are saved."
-        rid = first["run_id"]
-        headless = _same_path(Path(first["root_session"]).parent, runs.session_dir({"id": rid}, "root-lo"))
-        instruction = (
-            f"In a terminal, run misaka research --resume {rid}"
-            if headless
-            else f"Open the original Last Order session {first['root_session']} and enter /research resume {rid}"
-        )
-        messages.append(
-            f"{nodes} — Research was {reason} while waiting for approval. "
-            f"{preserved} {instruction}"
-        )
-    if uncertain:
-        original = f" Original Last Order session: {first['root_session']}." if first["root_session"] else ""
-        messages.append(f"{', '.join(uncertain)} — {_UNVERIFIED} Research run {first['run_id']}.{original}")
-    return "\n".join(messages) or None
+    return _format_notices(interrupted, uncertain, first)
 
 
 async def for_run(con, run_id):

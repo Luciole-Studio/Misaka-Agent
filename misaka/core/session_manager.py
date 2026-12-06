@@ -421,6 +421,81 @@ def buildContextEntries(
     return _context_entries_from_path(buildSessionPath(entries, leaf_id, by_id))
 
 
+def _normalized_diagnostics(value: Any) -> tuple[tuple[Any, ...], ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out = []
+    for item in value:
+        err = read_field(item, "error")
+        details = read_field(item, "details")
+        normalized_details = (
+            tuple(sorted((k, v) for k, v in details.items() if v is not None))
+            if isinstance(details, Mapping)
+            else details
+        )
+        out.append((
+            read_field(item, "type"),
+            read_field(item, "timestamp"),
+            read_field(err, "name") if err is not None else None,
+            read_field(err, "message") if err is not None else None,
+            normalized_details,
+        ))
+    return tuple(out)
+
+
+def _message_in_compaction_context(context: list[SessionEntry], target_message: Any) -> bool:
+    target_ts = read_field(target_message, "timestamp")
+    target_err = read_field(target_message, "errorMessage")
+    target_diag = _normalized_diagnostics(read_field(target_message, "diagnostics"))
+    for entry in context:
+        if entry.get("type") != "compaction":
+            continue
+        for message in entry.get("contextMessages") or ():
+            if (
+                _message_role(message) == "assistant"
+                and read_field(message, "stopReason") == "error"
+                and read_field(message, "timestamp") == target_ts
+                and read_field(message, "errorMessage") == target_err
+                and _normalized_diagnostics(read_field(message, "diagnostics")) == target_diag
+            ):
+                return True
+    return False
+
+
+def buildDisplayEntries(
+    entries: list[SessionEntry],
+    leaf_id: str | None | object = _LEAF_UNSET,
+    by_id: Mapping[str, SessionEntry] | None = None,
+) -> list[SessionEntry]:
+    """Return entries to display in conversation viewers without altering model context."""
+    branch = buildSessionPath(entries, leaf_id, by_id)
+    context = list(_context_entries_from_path(branch))
+    if len(context) < len(branch):
+        # Compaction can prune a failed request from model context while it is still
+        # the final reply the user needs to see in the conversation.
+        last_turn = next(
+            (
+                entry
+                for entry in reversed(branch)
+                if entry.get("type") == "message" and _message_role(entry.get("message")) in {"user", "assistant"}
+            ),
+            None,
+        )
+        last_message = None if last_turn is None else last_turn.get("message")
+        if (
+            last_turn is not None
+            and read_field(last_message, "stopReason") == "error"
+            and all(entry is not last_turn for entry in context)
+            and not _message_in_compaction_context(context, last_message)
+        ):
+            compaction_index = next(
+                (i for i in range(len(context) - 1, -1, -1) if context[i].get("type") == "compaction"),
+                -1,
+            )
+            context.insert(compaction_index + 1, last_turn)
+    return context
+
+
 def projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | None) -> list[AgentMessage]:
     messages = sessionEntryToContextMessages(entry)
     if not edit:
@@ -1090,6 +1165,9 @@ class SessionManager:
 
     def buildContextEntries(self) -> list[SessionEntry]:
         return buildContextEntries(self.getEntries(), self.leafId, self.byId)
+
+    def buildDisplayEntries(self) -> list[SessionEntry]:
+        return buildDisplayEntries(self.getEntries(), self.leafId, self.byId)
 
     def buildSessionProjection(self) -> SessionProjection:
         return buildSessionProjection(self.getEntries(), self.leafId, self.byId)
@@ -1821,6 +1899,7 @@ __all__ = [
     "ThinkingLevelChangeEntry",
     "assertValidSessionId",
     "buildContextEntries",
+    "buildDisplayEntries",
     "buildSessionContext",
     "sessionEntryToContextMessages",
     "sessions_root_of",
