@@ -3355,7 +3355,7 @@ class InteractiveMode:
                     )
                     self.ui.requestRender()
                 elif entryType == "compaction":
-                    entries = self.sessionManager.buildContextEntries()
+                    entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "id") != entryId:
                         return
                     self.chatContainer.clear()
@@ -3592,7 +3592,7 @@ class InteractiveMode:
                     else:
                         self.showStatus("Auto-compaction cancelled")
                 elif result:
-                    entries = self.sessionManager.buildContextEntries()
+                    entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "type") != "compaction":
                         raise RuntimeError("Completed compaction is missing from the session context")
                     self.chatContainer.clear()
@@ -4092,7 +4092,7 @@ class InteractiveMode:
         self.chatContainer.addChild(ThemedText(lambda: theme.fg("warning", f"{label}: {reBilled}"), 1, 0))
 
     def renderInitialMessages(self) -> None:
-        entries = self.sessionManager.buildContextEntries()
+        entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
         self.renderSessionEntries(entries, {"updateFooter": True, "populateHistory": True})
         self.renderProjectTrustWarningIfNeeded()
 
@@ -4148,7 +4148,9 @@ class InteractiveMode:
 
     def rebuildChatFromMessages(self) -> None:
         self.chatContainer.clear()
-        self.renderSessionEntries(self.sessionManager.buildContextEntries())
+        self.renderSessionEntries(
+            getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
+        )
 
     # =========================================================================
     # Key handlers

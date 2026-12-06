@@ -235,13 +235,20 @@ def _install(harn, runtime):
                          for owner in owners.registered() if owner.token_cap_setting)
         from misaka.core.network import roster as roster_mod
         root = roster_mod.profile_root()
-        named = ", ".join(
-            f"{s} ({roster_mod.describe_line(s, root=root) or 'no description'})"
-            for s in roster_mod.roster_names(root))
+        try:
+            roster_list = roster_mod.roster_names(root)
+        except ProfilePermissionError:
+            named = "(unavailable: permission denied listing profiles)"
+            has_sisters = False
+        else:
+            named = ", ".join(
+                f"{s} ({roster_mod.describe_line(s, root=root) or 'no description'})"
+                for s in roster_list)
+            has_sisters = bool(named)
         allies = ", ".join(sorted(roster_mod.allies()))
         header = (
             f"Sister roster: {named or '(empty)'}"
-            f"{' (use misaka_sister_view to read a capability profile)' if named else ''}\n"
+            f"{' (use misaka_sister_view to read a capability profile)' if has_sisters else ''}\n"
             + (f"Allies (external agents, assigned cards like a Sister): {allies}\n" if allies else "") +
             f"Tokens recorded on this board: {spent:,}" + (f" ({caps})" if caps else "") + "\n\n"
         )
@@ -1049,7 +1056,7 @@ def _install(harn, runtime):
     async def misaka_sister_view(tool_call_id, params, signal, on_update, ctx):
         from misaka.core.network import roster as roster_mod
         sid = params.sister.strip()
-        root = CFG["profiles_root"]
+        root = roster_mod.profile_root()
         try:
             roster = sisters(root)
         except ProfilePermissionError:

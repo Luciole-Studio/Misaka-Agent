@@ -321,6 +321,35 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             config.assert_not_called()
             list_sisters.assert_called_once_with(str(root))
 
+    async def test_board_handles_denied_profile_listing_without_leaking_local_path(self):
+        collector = wiring.ToolCollector()
+        network._install(collector, SimpleNamespace())
+        tool = next(tool for tool in collector.tools if tool.name == "misaka_board")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, MISAKA_HOME=directory):
+            root = Path(directory) / "profiles" / "sisters"
+            root.mkdir(parents=True)
+            with closing(network.db.connect(str(Path(directory) / "board.sqlite"))) as con, \
+                    patch.dict(network.CFG, profiles_root=str(root)), \
+                    patch.object(network, "_con", return_value=con), \
+                    patch("os.scandir", side_effect=PermissionError("denied")):
+                result = await tool.execute("board", {}, None, None, SimpleNamespace(cwd=directory))
+            text = result["content"][0]["text"]
+            self.assertIn("permission denied listing profiles", text.lower())
+            self.assertNotIn(str(root), text)
+            self.assertIn("(no task cards)", text)
+
+    def test_coordinator_profile_strips_formatted_legacy_template_headings_with_blank_lines(self):
+        formatted_legacy = (
+            "# Misaka Ms.Katie · Capability profile\n\n"
+            "Last Order reads this file to decide which tasks fit this Sister. Put personality in `SOUL.md`.\n\n"
+            "## Areas of responsibility\n\n"
+            "- Sports sociology mentor\n\n"
+            "## Good and poor task fits\n\n"
+            "- Add concrete routing guidance here.\n"
+        )
+        projected = roster.coordinator_profile({"id": "Ms.Katie", "description": "desc", "profile": formatted_legacy})
+        self.assertEqual(projected["profile_preview"], "- Sports sociology mentor")
+
 
 if __name__ == "__main__":
     unittest.main()

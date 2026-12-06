@@ -441,3 +441,25 @@ def test_create_returns_write_failure_with_actual_path(tmp_path):
     with patch("os.makedirs", side_effect=PermissionError(13, "access denied", str(path))):
         ok, reason = roster.create_sister("Seth", root=tmp_path)
     assert not ok and str(path) in reason and "permission" in reason.lower()
+
+
+@pytest.mark.parametrize("sid,expected", [
+    ("Maeve", "already registered"),
+    ("NUL" if sys.platform == "win32" else "last-order", "Invalid Sister ID"),
+])
+def test_elevated_create_rejects_invalid_or_duplicate_id_before_prompting_in_existing_root(
+    tmp_path, monkeypatch, capsys, sid, expected
+):
+    from misaka.cli import app
+
+    root = tmp_path / "profiles" / "sisters"
+    (root / "Maeve").mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda question: pytest.fail(f"unexpected prompt: {question}"))
+    with pytest.raises(SystemExit) as exited:
+        app.main(["create", sid])
+    assert exited.value.code == 1
+    assert expected in capsys.readouterr().out

@@ -103,16 +103,28 @@ def _windows_elevated():
     from ctypes import wintypes
 
     # TOKEN_QUERY on the current process pseudo-handle; TokenElevation (20) is one DWORD.
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
     token = wintypes.HANDLE()
-    api = ctypes.windll.advapi32
-    if not api.OpenProcessToken(wintypes.HANDLE(-1), 0x0008, ctypes.byref(token)):
+    if not advapi32.OpenProcessToken(wintypes.HANDLE(-1), 0x0008, ctypes.byref(token)):
         return False
     try:
         elevated, length = wintypes.DWORD(), wintypes.DWORD()
-        ok = api.GetTokenInformation(token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(length))
+        ok = advapi32.GetTokenInformation(
+            token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(length),
+        )
         return bool(ok and elevated.value)
     finally:
-        ctypes.windll.kernel32.CloseHandle(token)
+        kernel32.CloseHandle(token)
 
 
 _confirmed_root = ContextVar("confirmed_sister_profile_root", default=None)
@@ -328,8 +340,8 @@ def coordinator_profile(entry):
     )
     if body == old_intro or body.startswith(old_intro + "\n"):
         body = body[len(old_intro):].lstrip("\n")
-        body = body.removeprefix("## Areas of responsibility\n").removeprefix("- Not specified yet.\n")
-        body = re.sub(r"(?m)^## Good and poor task fits\n- Add concrete routing guidance here\.$", "", body,
+        body = re.sub(r"\A## Areas of responsibility\n+(?:- Not specified yet\.\n+)?", "", body, count=1)
+        body = re.sub(r"(?m)^## Good and poor task fits\n+- Add concrete routing guidance here\.$", "", body,
                       count=1).strip()
     return {
         "id": entry["id"],

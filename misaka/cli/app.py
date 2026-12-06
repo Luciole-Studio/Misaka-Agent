@@ -973,6 +973,9 @@ def _profile_creation_notice(argv, parsed, interactive):
     from misaka.core.network import roster
 
     root = roster.profile_root()
+    if (parsed is not None and parsed.cmd == "create" and getattr(parsed, "sid", None)
+            and os.path.exists(root) and roster._creation_problem(parsed.sid, root)):
+        return None
     # `create` and noninteractive setup can refuse before any initialization. An interactive
     # wizard with existing profiles asks only if the user reaches the Sister creation step.
     if bare or (interactive and parsed.cmd == "setup"):
