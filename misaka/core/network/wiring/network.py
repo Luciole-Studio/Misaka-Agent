@@ -1033,7 +1033,7 @@ def _install(harn, runtime):
         return _text(msg)
 
     class SisterViewParams(StrictParams):
-        sister: str = Field(description="Sister ID from the `misaka_board` roster.")
+        sister: str = Field(description="Registered Sister ID, as shown in the Sister roster.")
         offset: int = Field(0, ge=0, description="Character offset in the DESCRIBE.md body; use next_offset to continue.")
 
     @_register(
@@ -1042,7 +1042,8 @@ def _install(harn, runtime):
         description="Read a Sister's current routing summary and up to 4000 characters of her DESCRIBE.md body. "
                     "Pass the returned next_offset to continue; null means the end.",
         snippet="Read a Sister's routing summary and capability profile",
-        guidelines=["When assignment is uncertain, inspect relevant Sister summaries instead of guessing from an ID."],
+        guidelines=["When assignment is uncertain, inspect relevant Sister summaries instead of guessing from an ID.",
+                    "When asked to verify a saved edit to a Sister's DESCRIBE.md, use this tool to read her current profile."],
         parameters=SisterViewParams)
     async def misaka_sister_view(tool_call_id, params, signal, on_update, ctx):
         from misaka.core.network import roster as roster_mod

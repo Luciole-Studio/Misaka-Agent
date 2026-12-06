@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from misaka.ai.types import AssistantMessage
+from misaka.ai.utils.diagnostics import isLocalProviderCallbackFailure
 
 # Regex patterns to detect context overflow errors from different providers.
 #
@@ -140,6 +141,9 @@ def isContextOverflow(message: AssistantMessage, contextWindow: int | None = Non
     4. The pattern should be added to OVERFLOW_PATTERNS in this file, or
        check the errorMessage yourself before calling this function
     """
+    if message.stopReason == "error" and isLocalProviderCallbackFailure(message):
+        return False
+
     # Case 1: Check error message patterns
     if message.stopReason == "error" and message.errorMessage:
         # Skip messages matching known non-overflow patterns (e.g. throttling / rate-limit)

@@ -13,6 +13,7 @@ from misaka.core.platform import processes, tasks
 from misaka.core.research import commands, runs
 from misaka.core.research.wiring import research
 from misaka.core.session_manager import SessionManager, readSessionHeader
+from misaka.utils import local_socket
 
 
 @pytest.fixture
@@ -130,7 +131,8 @@ async def test_owner_evidence_is_checked_without_dispatch_or_takeover(board, mon
     }
     if case in {"taken-over", "plan-approved"}:
         # Without the new DB observation this missing control would produce a recovery command.
-        monkeypatch.setattr(processes, "explain_liveness", lambda pid, expected: (False, "pid gone"))
+        monkeypatch.setattr(processes, "observe_liveness", lambda pid, expected:
+                            processes.ProcessLiveness(False, "pid gone", "gone"))
     if case == "pid-mismatch":
         owner["identity"] = "different-host:1:1"
         owner.pop("control")
@@ -372,6 +374,81 @@ async def test_expired_driver_lease_with_live_holder_stays_unverified_for_child_
     assert hint and "unverified" in hint.lower() and "/research resume" not in hint
 
 
+async def test_missing_local_worker_with_legacy_identity_still_allows_recovery(board, monkeypatch):
+    import psutil
+
+    from misaka.core.research import recovery
+
+    pid = 4_194_297
+    monkeypatch.setattr(processes, "identity", lambda candidate: None)
+    monkeypatch.setattr(psutil, "pid_exists", lambda candidate: False)
+    board.con.execute("UPDATE research_execution SET runner_pid=?, runner_identity=? WHERE id=?",
+                      (pid, f"{socket.gethostname()}:{pid}", board.nid))
+    assert f"/research resume {board.rid}" in await recovery.for_session_file(board.path)
+
+
+@pytest.mark.parametrize("uncertain", [
+    None, "driver-host", "lease-older-than-owner", "lease-newer-than-pid", "root-timeout", "other-worker-permission",
+    "changed-root",
+])
+async def test_expired_reused_driver_and_reused_worker_need_matching_old_owners(board, monkeypatch, uncertain):
+    from misaka.core.research import recovery
+
+    b = board
+    pid = os.getpid()
+    host_pid, started = processes.identity(pid).rsplit(":", 1)
+    old_identity = f"{host_pid}:{float(started) - 86400}"
+    host = "different-host" if uncertain == "driver-host" else socket.gethostname()
+    assert runs.acquire_driver(b.con, b.rid, f"driver:{host}:{pid}:old", ttl_seconds=-1)
+    expiry = int(float(started)) - 300
+    if uncertain == "lease-newer-than-pid":
+        expiry = int(float(started)) + 5
+    elif uncertain == "lease-older-than-owner":
+        expiry = int(float(started)) - 86400 - 300
+    b.con.execute("UPDATE graphs SET lease_expires=? WHERE id=?", (expiry, b.rid))
+    worker = runs.create_node(b.con, b.rid, question="Another worker", parents=[runs.root(b.con, b.rid)["id"]])
+    saved = SessionManager.create(str(Path(b.root).parent), runs.session_dir(runs.get(b.con, b.rid), f"node-{worker['id']}"))
+    saved.appendMessage({"role": "user", "content": "saved sibling", "timestamp": 3})
+    worker_path = saved.getSessionFile()
+    runs.set_node(b.con, worker["id"], session_file=worker_path, status="executing")
+    b.con.execute("UPDATE research_execution SET runner_pid=?,runner_identity=? WHERE id=?",
+                  (pid, old_identity, worker["id"]))
+
+    records = {
+        b.root: {"id": readSessionHeader(b.root)["id"], "path": b.root, "pid": pid, "identity": old_identity,
+                 "state": "idle", "instance": "old-root", "control": "root-pipe"},
+        worker_path: {"id": saved.getSessionId(), "path": worker_path, "pid": pid, "identity": old_identity,
+                      "state": "working", "instance": "old-worker", "control": "sibling-pipe"},
+    }
+    root_reads = 0
+
+    def owner(path, *, strict=False):
+        nonlocal root_reads
+        assert strict
+        if path == b.root:
+            root_reads += 1
+            if uncertain == "changed-root" and root_reads > 1:
+                return {**records[path], "instance": "new-root"}
+        return records.get(path, {})
+
+    def connect(endpoint, timeout):
+        if endpoint == "root-pipe" and uncertain == "root-timeout":
+            raise TimeoutError
+        if endpoint == "sibling-pipe" and uncertain == "other-worker-permission":
+            raise PermissionError
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(session_catalog, "owner_record", owner)
+    monkeypatch.setattr(local_socket, "connect", connect)
+    hint = await recovery.for_session_file(b.path)
+    if uncertain:
+        assert "unverified" in hint.lower() and "/research resume" not in hint
+        assert b.root in hint and b.rid in hint
+    else:
+        assert f"/research resume {b.rid}" in hint and b.root in hint
+    assert not runs.plan_started(b.con, b.rid, b.nid)
+
+
 async def test_non_managed_session_lookup_folds_case_and_separators(board, tmp_path):
     from misaka.core.research import recovery
 
@@ -395,7 +472,7 @@ async def test_non_managed_session_lookup_folds_case_and_separators(board, tmp_p
     assert hint and f"/research resume {board.rid}" in hint
 
 
-@pytest.mark.parametrize("role", ["ordinary-root", "custom-node"])
+@pytest.mark.parametrize("role", ["ordinary-root", "custom-node", "late-root"])
 async def test_open_history_follows_active_research_through_wait_disconnect_and_approval(board, monkeypatch, role):
     from misaka.cli import chat
     from misaka.core.settings_manager import SettingsManager
@@ -403,13 +480,16 @@ async def test_open_history_follows_active_research_through_wait_disconnect_and_
     from tests.test_session_live_viewer import ViewerUI
 
     root_id = runs.root(board.con, board.rid)["id"]
-    nid = root_id if role == "ordinary-root" else board.nid
+    nid = board.nid if role == "custom-node" else root_id
     path = Path(board.root)
     if role == "custom-node":
         sm = SessionManager.create(str(path.parent), str(path.parent / "custom"))
         sm.appendMessage({"role": "user", "content": "saved history", "timestamp": 3})
         path = Path(sm.getSessionFile())
-    runs.set_node(board.con, nid, status="planning", session_file=str(path))
+    if role == "late-root":
+        board.con.execute("UPDATE research_runs SET root_session=NULL WHERE id=?", (board.rid,))
+    else:
+        runs.set_node(board.con, nid, status="planning", session_file=str(path))
     assert runs.acquire_driver(board.con, board.rid, "fixture-driver")
     screen = Conversation(ViewerUI(), SettingsManager.inMemory({}), str(path.parent))
     command = f"/research resume {board.rid}"
@@ -424,6 +504,10 @@ async def test_open_history_follows_active_research_through_wait_disconnect_and_
         visible = screen.statusContainer.children[0].text
         if poll == 1:
             assert command not in visible
+            if role == "late-root":
+                runs.set_state(board.con, board.rid, root_session=str(path))
+                runs.set_node(board.con, nid, session_file=str(path))
+                SessionManager.open(str(path)).appendMessage({"role": "user", "content": "now in Research", "timestamp": 4})
             runs.replace_action(board.con, runs.get(board.con, board.rid), runs.node(board.con, nid), "plan",
                                 {"status": "ready"}, session_file=str(path), tool_call_id="this-plan")
             runs.set_node(board.con, nid, status="awaiting_approval")
@@ -480,9 +564,9 @@ async def test_one_status_checks_each_worker_identity_once_and_rechecks_on_next_
     calls = []
     def liveness(pid, identity):
         calls.append((pid, identity))
-        return False, "pid gone"
+        return processes.ProcessLiveness(False, "pid gone", "gone")
 
-    monkeypatch.setattr(processes, "explain_liveness", liveness)
+    monkeypatch.setattr(processes, "observe_liveness", liveness)
     run = runs.get(board.con, board.rid)
     for i in range(4):
         node = runs.create_node(board.con, board.rid, question=f"worker {i}", parents=[runs.root(board.con, board.rid)["id"]])

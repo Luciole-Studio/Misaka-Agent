@@ -36,12 +36,11 @@ from somewhere else.
 
 ### Windows profile permissions
 
-Run setup and `misaka create` in a regular terminal for the Windows account that uses the
-profiles. When the full setup wizard, `misaka setup sisters`, or `misaka create`
-first creates the Sister directory from an elevated process,
-they show its path before creating it. Press Enter to exit and reopen a regular terminal;
-type `yes` only if you intend to create it with administrator permissions. A noninteractive
-first creation from an elevated process exits without creating the directory.
+Run setup, `misaka create`, and the Last Order window in a regular terminal for the Windows
+account that uses the profiles. An elevated process shows the target directory and asks before
+creating a Sister, even when that directory already exists. The default is No. First-run setup
+asks before initializing a new Sister directory. A noninteractive `misaka create` from an
+elevated process exits before creating the Sister.
 
 If Explorer can see a Sister's name but cannot open her directory, check that
 account's access. Explorer usually runs with a standard access token, even for an account
@@ -105,8 +104,9 @@ each Sister.
 
 In `DESCRIBE.md`, put a one-line routing summary in the YAML `description` property and
 describe the Sister's expertise and suitable assignments in the Markdown body. Last Order
-sees a short preview for each Sister. To check a saved edit, ask Last Order to use
-`misaka_sister_view` for that Sister; it reads the current body in pages of 4,000 characters.
+sees a short preview for each Sister. After saving an edit, ask Last Order to use
+`misaka_sister_view` with the Sister's ID in the same conversation. Each call reads the current
+description and up to 4,000 characters of the current body.
 Put instructions for how the Sister herself should behave in `SOUL.md`.
 
 MCP servers are set in `mcp.json` files, in the `mcpServers` shape other MCP clients use. The home's

@@ -418,8 +418,8 @@ show where to resume. For a run started in chat, enter the displayed command in 
 Last Order session. For a run started from the shell, use `misaka research --resume RUN_ID`.
 A plan already waiting for approval still needs your go-ahead after resume, even if the
 default is now automatic. Revising the plan requires fresh approval for that revision.
-If the input endpoint is marked unverified, check the original
-node window and run status before attempting recovery.
+If the input endpoint is marked unverified, use the displayed run ID and original Last Order
+path to check the original window and run status before attempting recovery.
 
 `tell` reaches a node's Last Order as if you typed in her window: while she is mid-turn it steers
 that turn, while she waits on her cards it is a turn of its own. Her answer goes into her

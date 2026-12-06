@@ -72,6 +72,7 @@ from misaka.ai.utils.diagnostics import (
     createAssistantMessageDiagnostic,
     formatThrownValue,
     recordEmptyProviderFailureDiagnostic,
+    recordProviderCallbackFailureDiagnostic,
 )
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -407,7 +408,7 @@ def stream(
                         onResponse = _option(options, "onResponse")
                         if onResponse:
                             info = {"status": response.status_code, "headers": headersToRecord(response.headers)}
-                            await _callProviderCallback(onResponse, info, model)
+                            await _callProviderCallback("onResponse", onResponse, info, model)
                         if not response.is_success:
                             try:
                                 errorBody = await _await_with_signal(response.aread(), signal)
@@ -446,7 +447,10 @@ def stream(
                 output.errorMessage = retryDelayLimitMessage(error.delayMs, error.maxDelayMs, None).removesuffix(".")
             else:
                 output.errorMessage = formatProviderError(normalizeProviderError(error))
-                recordEmptyProviderFailureDiagnostic(output, error)
+                if isinstance(error, _ProviderCallbackError):
+                    recordProviderCallbackFailureDiagnostic(output, error.cause, error.callback)
+                else:
+                    recordEmptyProviderFailureDiagnostic(output, error)
                 if isinstance(error, _CodexProtocolError | _ProviderCallbackError):
                     output.retryStop = "provider_terminal"
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
@@ -666,12 +670,22 @@ class _CodexProtocolError(RuntimeError):
 class _ProviderCallbackError(RuntimeError):
     """A caller's hook failed after the server replied."""
 
+    def __init__(self, callback: str, cause: Exception) -> None:
+        super().__init__(formatThrownValue(cause))
+        self.callback = callback
+        self.cause = cause
 
-async def _callProviderCallback(callback: Callable[[Any, Model], Any], payload: Any, model: Model) -> None:
+
+async def _callProviderCallback(
+    name: Literal["onResponse", "onProviderStreamEvent"],
+    callback: Callable[[Any, Model], Any],
+    payload: Any,
+    model: Model,
+) -> None:
     try:
         await maybe_await(callback(payload, model))
     except Exception as error:
-        raise _ProviderCallbackError(formatThrownValue(error)) from error
+        raise _ProviderCallbackError(name, error) from error
 
 
 def _isCodexNonTransportError(error: Any) -> bool:
@@ -715,7 +729,7 @@ async def _mapCodexEvents(
     try:
         async for event in events:
             if onProviderStreamEvent:
-                await _callProviderCallback(onProviderStreamEvent, event, model)
+                await _callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, event, model)
             type = event["type"] if isinstance(event.get("type"), str) else None
             if not type:
                 continue
@@ -771,7 +785,8 @@ async def _parseSSE(
     response.encoding = "utf-8-sig"
     reader = _iterate_async_iterable(response.aiter_text(), signal, on_abort=lambda: response.aclose())
     previousChunkEndedWithCR = False
-    providerEventSeen = False
+    providerDataSeen = False
+    eofCloseError: Exception | None = None
     buffer = ""
 
     try:
@@ -784,13 +799,29 @@ async def _parseSSE(
             except StopAsyncIteration:
                 value = ""
                 done = True
-            except httpx.ReadTimeout as error:
-                raise httpx.ReadTimeout("terminated", request=response.request) from error
-            except (httpx.ReadError, httpx.RemoteProtocolError) as error:
-                # HTTPX also closes at EOF inside its iterator. An error from that close is not a read failure.
-                if onEarlyDisconnect is not None and not response.is_closed and not providerEventSeen and not str(error):
-                    onEarlyDisconnect(error)
+            except httpx.DecodingError:
+                # HTTPX may flush a failed content decoder after closing the raw stream.
                 raise
+            except Exception as error:
+                if not response.is_closed:
+                    if isinstance(error, httpx.ReadTimeout):
+                        raise httpx.ReadTimeout("terminated", request=response.request) from error
+                    if (
+                        onEarlyDisconnect is not None
+                        and isinstance(error, (httpx.ReadError, httpx.RemoteProtocolError))
+                        and not providerDataSeen
+                        and not str(error)
+                    ):
+                        onEarlyDisconnect(error)
+                    raise
+                # A close failure can short-circuit HTTPX's content-decoder flush.
+                if response.headers.get("content-encoding", "").strip().lower() not in {"", "identity"}:
+                    raise
+                # HTTPX closes inside its iterator at EOF. Deliver any buffered final event before
+                # propagating the close failure. A terminal event ends iteration without reaching that failure.
+                eofCloseError = error
+                value = ""
+                done = True
             if signal_aborted(signal):
                 raise RuntimeError("Request was aborted")
             # A CR ends its line immediately, even if the network drops before the optional LF.
@@ -803,35 +834,32 @@ async def _parseSSE(
             if done and jsTrim(buffer):
                 buffer += "\n\n"
 
-            idx = buffer.find("\n\n")
-            while idx != -1:
+            while (idx := buffer.find("\n\n")) != -1:
                 chunk = buffer[:idx]
                 buffer = buffer[idx + 2 :]
 
                 # `line`, not upstream's `l`: ruff's E741.
                 dataLines = [jsTrim(line[5:]) for line in chunk.split("\n") if line.startswith("data:")]
-                if len(dataLines) > 0:
-                    data = jsTrim("\n".join(dataLines))
-                    if data == "[DONE]":
-                        providerEventSeen = True
-                    elif data:
-                        try:
-                            parsed = jsonParse(data)
-                        except ValueError as cause:
-                            raise _CodexProtocolError(
-                                f"Invalid Codex SSE JSON: {formatThrownValue(cause)}",
-                                {
-                                    "cause": cause,
-                                    "payload": data,
-                                },
-                            ) from cause
-                        if isinstance(parsed, dict) and isinstance(parsed.get("type"), str) and parsed["type"]:
-                            providerEventSeen = True
-                        yield parsed
-                        await asyncio.sleep(0)
-                idx = buffer.find("\n\n")
+                data = jsTrim("\n".join(dataLines))
+                if not data:
+                    continue
+                providerDataSeen = True
+                if data == "[DONE]":
+                    continue
+                try:
+                    parsed = jsonParse(data)
+                except ValueError as cause:
+                    if eofCloseError is not None:
+                        break
+                    raise _CodexProtocolError(
+                        f"Invalid Codex SSE JSON: {formatThrownValue(cause)}", {"cause": cause, "payload": data},
+                    ) from cause
+                yield parsed
+                await asyncio.sleep(0)
 
             if done:
+                if eofCloseError is not None:
+                    raise eofCloseError
                 break
     finally:
         await reader.aclose()

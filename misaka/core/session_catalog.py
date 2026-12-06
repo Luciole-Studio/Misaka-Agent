@@ -127,15 +127,24 @@ def _release_control(value):
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def _live_socket(path):
-    """Whether a session is still listening on this control socket."""
-    if not os.path.exists(path):
-        return False
+def control_endpoint_state(path):
+    """An inaccessible or busy endpoint does not prove that its owner left."""
+    if path is None:
+        return "absent"
+    if not isinstance(path, str) or not path:
+        return "unverified"
     try:
         local_socket.connect(path, 0.2).close()
-        return True
+    except (FileNotFoundError, ConnectionRefusedError):
+        return "absent"
     except OSError:
-        return False
+        return "unverified"
+    return "listening"
+
+
+def _live_socket(path):
+    """Whether a session is still listening on this control socket."""
+    return os.path.exists(path) and control_endpoint_state(path) == "listening"
 
 
 def _sweep_orphan_controls(spoken_for):

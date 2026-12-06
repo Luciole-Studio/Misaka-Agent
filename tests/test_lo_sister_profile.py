@@ -172,6 +172,8 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool.parameters["properties"]["sister"]["type"], "string")
         self.assertFalse(tool.parameters["additionalProperties"])
         prose = " ".join([tool.description, tool.promptSnippet, *tool.promptGuidelines]).lower()
+        self.assertTrue(any("verify" in line.lower() and "describe.md" in line.lower()
+                            for line in tool.promptGuidelines))
         for old_claim in ("full profile", "workload", "model", "current task counts"):
             self.assertNotIn(old_claim, prose)
         self.assertNotIn("for full profiles", inspect.getsource(network._install))
