@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
 import json
 import time
 from collections.abc import Callable
@@ -411,7 +412,24 @@ async def test_sse_decoding_error_after_eof_preserves_failure(fetchMock, monkeyp
 
     assert response.is_closed and len(fetchMock.calls) == 1
     assert result.stopReason == "error"
-    assert result.errorMessage == ("peer reset on close" if close_fails else "incomplete compressed response")
+    assert result.errorMessage == "incomplete compressed response"
+
+
+async def test_sse_compressed_terminal_event_survives_eof_close_failure(fetchMock):
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield gzip.compress(buildSSEPayload("completed").rstrip("\n").encode())
+
+        async def aclose(self):
+            raise httpx.ReadError("peer reset on close")
+
+    fetchMock.impl = lambda _request: httpx.Response(200, headers={"content-encoding": "gzip"}, stream=Body())
+    result = await streamOpenAICodexResponses(codexModel(), helloContext(), {
+        "apiKey": mockToken(), "transport": "sse", "maxRetries": 1,
+    }).result()
+
+    assert len(fetchMock.calls) == 1
+    assert result.stopReason == "stop" and _text(result) == "Hello"
 
 
 @pytest.mark.parametrize("split_bom", [False, True], ids=["single-chunk", "split-bytes"])
@@ -524,13 +542,16 @@ async def test_sse_local_callback_failure_ends_turn_and_closes_response(
         session.dispose()
 
 
-@pytest.mark.parametrize(("transport", "callback"), [
-    ("sse", "onResponse"),
-    ("sse", "onProviderStreamEvent"),
-    ("websocket", "onProviderStreamEvent"),
-    ("sse", None),
-], ids=["sse-header", "sse-event", "websocket-event", "server-401"])
-async def test_codex_credential_recovery_requires_a_provider_failure(fetchMock, monkeypatch, tmp_path, transport, callback):
+@pytest.mark.parametrize(("transport", "callback", "invalid_encoding"), [
+    ("sse", "onResponse", False),
+    ("sse", "onProviderStreamEvent", False),
+    ("websocket", "onProviderStreamEvent", False),
+    ("sse", None, False),
+    ("sse", None, True),
+], ids=["sse-header", "sse-event", "websocket-event", "server-401", "server-401-invalid-gzip"])
+async def test_codex_credential_recovery_requires_a_provider_failure(
+    fetchMock, monkeypatch, tmp_path, transport, callback, invalid_encoding,
+):
     from misaka.core.model_runtime import ModelRuntime
     from misaka.utils.values import read_field
 
@@ -545,7 +566,9 @@ async def test_codex_credential_recovery_requires_a_provider_failure(fetchMock, 
     def respond(request):
         wire_attempts.append(request.method)
         if callback is None and len(wire_attempts) == 1:
-            return httpx.Response(401, json={"error": {"message": error_text}})
+            if invalid_encoding:
+                return httpx.Response(401, headers={"content-encoding": "gzip"}, stream=ControlledBody("invalid gzip"))
+            return httpx.Response(401, json={"error": {"message": "Bad credentials"}})
         return sseResponse(buildSSEPayload("completed"))
 
     def socket_reply(socket, _body):
@@ -1480,6 +1503,49 @@ async def test_errors_when_a_websocket_is_idle_after_the_stream_started(fetchMoc
     assert fetchMock.calls == []
 
 
+@pytest.mark.parametrize(("frame", "report_raw", "falls_back", "emits_start"), [
+    ({"gateway_notice": "test"}, True, False, False),
+    ({"gateway_notice": "test"}, False, True, True),
+    ({"type": "codex.rate_limits"}, False, False, True),
+], ids=["untyped-delivered", "untyped-ignored", "rate-limits-prelude"])
+async def test_websocket_fallback_respects_delivered_events(fetchMock, monkeypatch, frame, report_raw, falls_back, emits_start):
+    sockets = stubWebSocket(monkeypatch, lambda socket, _: socket.dispatchEvents([frame, RuntimeError("peer reset")]))
+    fetchMock.impl = lambda _request: sseResponse(buildSSEPayload("completed"))
+    events = []
+    options = {"apiKey": mockToken(), "transport": "auto"}
+    if report_raw:
+        options["onProviderStreamEvent"] = lambda event, _: events.append(event)
+
+    stream = streamOpenAICodexResponses(codexModel(), helloContext(), options)
+    event_types = [event.type async for event in stream]
+    result = await stream.result()
+
+    assert events == ([frame] if report_raw else [])
+    assert event_types.count("start") == int(emits_start)
+    assert len(sockets) == 1 and len(fetchMock.calls) == int(falls_back)
+    if falls_back:
+        assert result.stopReason == "stop" and _text(result) == "Hello"
+    else:
+        assert result.stopReason == "error" and result.errorMessage == "peer reset"
+
+
+async def test_does_not_replay_a_websocket_request_without_cached_continuation(fetchMock, monkeypatch):
+    sent_bodies = []
+
+    def on_send(socket, body):
+        sent_bodies.append(body)
+        socket.dispatchEvents([{"type": "error", "error": {"code": "previous_response_not_found"}}])
+
+    stubWebSocket(monkeypatch, on_send)
+    result = await streamOpenAICodexResponses(codexModel(), helloContext(), {
+        "apiKey": mockToken(), "transport": "websocket-cached", "sessionId": "no-cached-continuation",
+    }).result()
+
+    assert len(sent_bodies) == 1 and "previous_response_id" not in sent_bodies[0]
+    assert fetchMock.calls == []
+    assert result.stopReason == "error" and "previous_response_not_found" in result.errorMessage
+
+
 async def test_opens_a_fresh_cached_websocket_before_the_backend_connection_age_limit(fetchMock, monkeypatch):
     sentConnectionIds: list[int] = []
 
@@ -1613,7 +1679,7 @@ async def test_sends_only_response_input_deltas_in_websocket_cached_mode(fetchMo
     ) == (2, 1, 1, 2, 0, 1, 1, 2, "resp_1")
 
 
-@pytest.mark.parametrize("recoveryTransport", ["websocket", "sse"])
+@pytest.mark.parametrize("recoveryTransport", ["websocket", "sse", "tool-output"])
 async def test_recovers_a_missing_cached_websocket_continuation(fetchMock, monkeypatch, recoveryTransport):
     sessionId = f"missing-continuation-{recoveryTransport}"
     fetchMock.impl = lambda _request: sseResponse(buildSSEPayload("completed"))
@@ -1622,7 +1688,7 @@ async def test_recovers_a_missing_cached_websocket_continuation(fetchMock, monke
     def onSend(socket: MockWebSocket, body: Any) -> None:
         sentBodies.append({**body, "connectionId": sockets.index(socket) + 1})
         if len(sentBodies) == 2:
-            socket.dispatchEvents([
+            events = [
                 {
                     "type": "codex.rate_limits",
                     "plan_type": "plus",
@@ -1642,16 +1708,25 @@ async def test_recovers_a_missing_cached_websocket_continuation(fetchMock, monke
                     "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
                     "promo": None,
                 },
-                {
-                    "type": "error",
-                    "status": 400,
-                    "error": {
-                        "code": "previous_response_not_found",
-                        "message": "Previous response with id 'resp_1' not found.",
-                        "param": "previous_response_id",
+            ]
+            if recoveryTransport == "tool-output":
+                events.append({
+                    "type": "response.output_item.done", "output_index": 0,
+                    "item": {
+                        "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read",
+                        "arguments": '{"path":"missing.txt"}',
                     },
+                })
+            events.append({
+                "type": "error",
+                "status": 400,
+                "error": {
+                    "code": "previous_response_not_found",
+                    "message": "Previous response with id 'resp_1' not found.",
+                    "param": "previous_response_id",
                 },
-            ])
+            })
+            socket.dispatchEvents(events)
             return
         if len(sentBodies) == 3 and recoveryTransport == "sse":
             socket.dispatchEvents([RuntimeError("retry websocket failed")])
@@ -1708,6 +1783,15 @@ async def test_recovers_a_missing_cached_websocket_continuation(fetchMock, monke
         eventTypes.append(event.type)
     second = await secondStream.result()
 
+    if recoveryTransport == "tool-output":
+        assert second.stopReason == "error"
+        assert "Previous response with id 'resp_1' not found." in second.errorMessage
+        assert [event for event in eventTypes if event in ("toolcall_end", "done", "error")] == ["toolcall_end", "error"]
+        assert len(sockets) == 1 and len(sentBodies) == 2
+        assert sentBodies[1]["previous_response_id"] == "resp_1"
+        assert fetchMock.calls == []
+        return
+
     assert second.stopReason == "stop", second.errorMessage
     assert _text(second) == ("Hello" if recoveryTransport == "sse" else "Recovered")
     assert eventTypes.count("start") == 1
@@ -1734,6 +1818,46 @@ async def test_recovers_a_missing_cached_websocket_continuation(fetchMock, monke
 
 
 # --- SSE retries --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "encoding", "read_fails"), [
+    (429, "identity", False), (429, "gzip", False), (503, "identity", False), (429, "identity", True),
+])
+async def test_sse_http_error_body_survives_eof_close_failure(fetchMock, recordedSleeps, status, encoding, read_fails):
+    data = b'{"error":{"code":"usage_limit_reached","message":"Quota reached","plan_type":"PRO"}}'
+    if encoding == "gzip":
+        data = gzip.compress(data)
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield data[:12]
+            yield data[12:]
+            if read_fails:
+                raise httpx.ReadError("peer reset during read")
+
+        async def aclose(self):
+            raise httpx.ReadError("peer reset on close")
+
+    def respond(_request):
+        if len(fetchMock.calls) == 1:
+            return httpx.Response(status, headers={"content-encoding": encoding}, stream=Body())
+        return sseResponse(buildSSEPayload("completed"))
+
+    fetchMock.impl = respond
+    stream = streamOpenAICodexResponses(codexModel(), helloContext(), {
+        "apiKey": mockToken(), "transport": "sse", "maxRetries": 1,
+    })
+    result = await stream.result()
+
+    if read_fails:
+        assert len(fetchMock.calls) == 2
+        assert result.stopReason == "stop" and _text(result) == "Hello"
+    else:
+        assert len(fetchMock.calls) == 1 and recordedSleeps == []
+        assert result.stopReason == "error"
+        assert result.errorMessage == "You have hit your ChatGPT usage limit (pro plan)."
+        assert stream.error_cause.code == "usage_limit_reached"
+        assert provider_error_status(stream.error_cause) == status
 
 
 @pytest.mark.parametrize(

@@ -234,9 +234,10 @@ def _install(harn, runtime):
         caps = "; ".join(f"{owner.token_cap_setting} applies to each {owner.scope_label}"
                          for owner in owners.registered() if owner.token_cap_setting)
         from misaka.core.network import roster as roster_mod
+        root = roster_mod.profile_root()
         named = ", ".join(
-            f"{s} ({roster_mod.describe_line(s, root=_cfg()['profiles_root']) or 'no description'})"
-            for s in _sisters())
+            f"{s} ({roster_mod.describe_line(s, root=root) or 'no description'})"
+            for s in roster_mod.roster_names(root))
         allies = ", ".join(sorted(roster_mod.allies()))
         header = (
             f"Sister roster: {named or '(empty)'}"
@@ -1055,7 +1056,16 @@ def _install(harn, runtime):
             return _text("Permission denied listing Sister profiles.")
         if sid not in roster:
             return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
-        desc, body = roster_mod.describe(sid, root=root, include_access_path=False)
+        try:
+            desc, body = roster_mod.describe(sid, root=root, require_readable=True)
+        except FileNotFoundError:
+            return _text("DESCRIBE.md was not found in the registered Sister profile.")
+        except PermissionError:
+            return _text("Permission denied reading DESCRIBE.md.")
+        except UnicodeDecodeError:
+            return _text("DESCRIBE.md could not be decoded as UTF-8. Save the file as UTF-8 and try again.")
+        except OSError:
+            return _text("DESCRIBE.md could not be read from the registered Sister profile.")
         profile = roster_mod.coordinator_profile({"id": sid, "description": desc, "profile": body})
         body = body or ""
         end = params.offset + 4000

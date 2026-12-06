@@ -3,8 +3,10 @@ import builtins
 import copy
 import inspect
 import json
+import os
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -269,6 +271,55 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await page(offset=len(body)))["body"], "")
             document.write_text(header + "更新的简介", encoding="utf-8")
             self.assertEqual((await page())["body"], "更新的简介")
+
+    async def test_tool_distinguishes_missing_undecodable_and_empty_profiles(self):
+        collector = wiring.ToolCollector()
+        network._install(collector, SimpleNamespace())
+        tool = next(tool for tool in collector.tools if tool.name == "misaka_sister_view")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(network.CFG, profiles_root=directory):
+            folder = Path(directory) / "Maeve"
+            folder.mkdir()
+            document = folder / "DESCRIBE.md"
+
+            async def read():
+                result = await tool.execute("view", {"sister": "Maeve"}, None, None,
+                                            SimpleNamespace(cwd=directory))
+                return result["content"][0]["text"]
+
+            with self.subTest(profile="missing"):
+                text = await read()
+                self.assertIn("DESCRIBE.md was not found", text)
+                self.assertNotIn(directory, text)
+                self.assertEqual(roster.describe("Maeve", directory), (None, None))
+            with self.subTest(profile="undecodable"):
+                document.write_text("旧的资料", encoding="utf-16")
+                text = await read()
+                self.assertIn("could not be decoded as UTF-8", text)
+                self.assertNotIn(directory, text)
+            with self.subTest(profile="empty"):
+                document.write_text("", encoding="utf-8")
+                self.assertEqual(payload(await read(), "sister-profile"),
+                                 {"id": "Maeve", "description": "", "profile_preview": "", "body": "", "next_offset": None})
+
+    async def test_board_reads_one_profile_root_without_loading_global_configuration(self):
+        collector = wiring.ToolCollector()
+        network._install(collector, SimpleNamespace())
+        tool = next(tool for tool in collector.tools if tool.name == "misaka_board")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, MISAKA_HOME=directory):
+            root = Path(directory) / "profiles" / "sisters"
+            for name in ("Maeve", "小洁"):
+                folder = root / name
+                folder.mkdir(parents=True)
+                (folder / "DESCRIBE.md").write_text(f"---\ndescription: Specialty {name}\n---\n", encoding="utf-8")
+            with closing(network.db.connect(str(Path(directory) / "board.sqlite"))) as con, \
+                    patch.dict(network.CFG, profiles_root=str(root)), \
+                    patch.object(network, "_con", return_value=con), \
+                    patch.object(network, "current_config", wraps=network.current_config) as config, \
+                    patch.object(roster, "sisters", wraps=roster.sisters) as list_sisters:
+                result = await tool.execute("board", {}, None, None, SimpleNamespace(cwd=directory))
+            self.assertIn("Sister roster: Maeve (Specialty Maeve), 小洁 (Specialty 小洁)", result["content"][0]["text"])
+            config.assert_not_called()
+            list_sisters.assert_called_once_with(str(root))
 
 
 if __name__ == "__main__":
