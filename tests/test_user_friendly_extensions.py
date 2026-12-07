@@ -488,23 +488,53 @@ def test_uac_distinguishes_cancellation_and_timeout_without_recursive_grant(tmp_
     assert closed == ([47] if status == 258 else [])
 
 
-def test_elevated_windows_terminal_redirects_doctor_back_to_ordinary_terminal(tmp_path, monkeypatch):
+def test_elevated_windows_terminal_heals_profile_objects_and_warns_to_verify_as_ordinary_user(tmp_path, monkeypatch):
     profile = tmp_path / "profiles" / "sisters" / "Ms.Katie"
     profile.mkdir(parents=True)
+    describe = profile / "DESCRIBE.md"
+    soul = profile / "SOUL.md"
+    describe.write_text("profile", encoding="utf-8")
+    soul.write_text("soul", encoding="utf-8")
+    healed: list[Path] = []
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     monkeypatch.setattr(windows_repair.sys, "platform", "win32")
     monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: True)
-    monkeypatch.setattr(windows_repair, "_verify_access", lambda *_: pytest.fail("Should not probe as Administrator"))
-    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda *_: pytest.fail("Should not repair as Administrator"))
-    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_: pytest.fail("Should not launch UAC as Administrator"))
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda p: (healed.append(Path(p)) or True, ""))
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_: pytest.fail("Already elevated"))
 
     result = windows_repair.repair_profile_permissions(profile)
-    assert result["ok"] is False
-    assert result["verified_readable"] is False
+    assert result["ok"] is True
+    assert result["verified_readable"] is True
     assert result["method"] == "elevated"
-    assert "管理员终端" in result["message"]
-    assert "普通终端" in result["message"]
-    assert str(profile) in result["message"]
+    assert healed == [profile, describe, soul]
+    assert "已" in result["message"] and "普通终端" in result["message"] and str(profile) in result["message"]
+
+
+def test_elevated_windows_terminal_preserves_deny_blocker_and_in_use_file(tmp_path, monkeypatch):
+    profile = tmp_path / "profiles" / "sisters" / "Ms.Katie"
+    profile.mkdir(parents=True)
+    describe = profile / "DESCRIBE.md"
+    describe.write_text("profile", encoding="utf-8")
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair.sys, "platform", "win32")
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: True)
+
+    # Explicit Deny ACE blocker surfaces cleanly as failure.
+    monkeypatch.setattr(
+        windows_repair,
+        "heal_windows_acl",
+        lambda p: (False, "检测到对当前账号的显式拒绝权限，已保留该条目。") if Path(p) == describe else (True, ""),
+    )
+    denied = windows_repair.repair_profile_permissions(describe)
+    assert denied["ok"] is False and denied["method"] == "elevated" and "显式拒绝" in denied["message"]
+
+    # File in use (WinError 32) stops before calling heal_windows_acl.
+    busy_err = PermissionError("busy")
+    busy_err.winerror = 32
+    monkeypatch.setattr(windows_repair, "verify_windows_profile_save", lambda *_: (_ for _ in ()).throw(busy_err))
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda *_: pytest.fail("Should not heal busy file"))
+    busy = windows_repair.repair_profile_permissions(describe)
+    assert busy["ok"] is False and busy["method"] == "elevated" and "占用" in busy["message"]
 
 
 async def test_permission_tool_rejects_sister_with_alternate_stream_separator(tmp_path, monkeypatch):

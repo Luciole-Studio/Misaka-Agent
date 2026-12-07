@@ -313,6 +313,95 @@ def _direct_repair(scope: Path, failure: _AccessFailure) -> tuple[_AccessFailure
     return failure, ""
 
 
+def _repair_elevated_file(path: Path) -> _AccessFailure | None:
+    state, info, error = probe_path_state(path)
+    if state != "file" or info is None:
+        return _access_error(path, error) if error else _AccessFailure(path, "档案不是普通文件。")
+    if (failure := _verify_file(path, info)) and not failure.permission:
+        return failure
+    healed, heal_error = heal_windows_acl(path)
+    if not healed:
+        return _AccessFailure(path, heal_error)
+    return _verify_file(path, info)
+
+
+def _repair_elevated_scope(scope: Path, state: str) -> _AccessFailure | None:
+    """Grant the current user's SID modify rights per object when already running elevated."""
+    if state == "denied":
+        state = acl_target_state(scope)[0]
+    if state == "file":
+        if failure := _repair_elevated_file(scope):
+            return failure
+        return _verify_directory_save(scope.parent)
+    if state != "dir":
+        return _AccessFailure(scope, "无法核实目标类型。")
+
+    profile_tree = Path(roster.profile_root())
+    if scope not in profile_tree.parents or acl_target_state(profile_tree)[0] != "dir":
+        profile_tree = None
+    home_root = Path(os.path.abspath(home.configured_root()))
+    pending = deque([(scope, 0)])
+    seen: set[Path] = set()
+    inodes: set[tuple[int, int]] = set()
+    while pending:
+        directory, depth = pending.popleft()
+        if directory in seen:
+            continue
+        dir_state, info, error = probe_path_state(directory)
+        if dir_state == "link" and directory != scope:
+            continue
+        already_healed = False
+        if dir_state == "denied" and acl_target_state(directory)[0] == "dir":
+            healed, heal_error = heal_windows_acl(directory)
+            if not healed:
+                return _AccessFailure(directory, heal_error)
+            already_healed = True
+            dir_state, info, error = probe_path_state(directory)
+        if dir_state != "dir" or info is None:
+            return _access_error(directory, error) if error else _AccessFailure(directory, "无法核实目录类型。")
+        inode = (info.st_dev, info.st_ino)
+        if all(inode) and inode in inodes:
+            continue
+        seen.add(directory)
+        inodes.add(inode)
+        if not already_healed:
+            healed, heal_error = heal_windows_acl(directory)
+            if not healed:
+                return _AccessFailure(directory, heal_error)
+        for name in ("DESCRIBE.md", "SOUL.md"):
+            child = directory / name
+            child_state, _child_info, child_error = probe_path_state(child)
+            if child_state in {"missing", "link"}:
+                continue
+            if child_state != "file":
+                return _access_error(child, child_error) if child_error else _AccessFailure(child, "档案不是普通文件。")
+            if failure := _repair_elevated_file(child):
+                return failure
+        if failure := _verify_directory_save(directory):
+            return failure
+        skip = {"__pycache__", "node_modules"}
+        if directory == home_root:
+            skip.update(_HOME_RUNTIME_DIRS)
+        if directory == scope and profile_tree is not None:
+            pending.appendleft((profile_tree, 0))
+        if depth >= _MAX_VERIFY_DEPTH:
+            continue
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if _skip_repair_entry(entry, skip) or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    child_dir = Path(entry.path)
+                    if child_dir == profile_tree:
+                        continue
+                    if len(seen) + len(pending) >= _MAX_VERIFY_DIRS:
+                        return _AccessFailure(child_dir, "目录超出单次修复范围，请选择更具体的档案目录。")
+                    pending.append((child_dir, depth + 1))
+        except OSError as scan_error:
+            return _access_error(directory, scan_error)
+    return None
+
+
 def repair_profile_permissions(
     target: str | os.PathLike[str] | None = None,
     *,
@@ -330,11 +419,15 @@ def repair_profile_permissions(
         reason = access.message() if access else "Windows ACL repair is not needed on this OS."
         return _repair_result(scope, "noop", reason, ok=access is None)
     if is_windows_elevated():
+        failure = _repair_elevated_scope(scope, state)
+        if failure is not None:
+            return _repair_result(scope, "elevated", failure.message())
         return _repair_result(
             scope,
             "elevated",
-            "当前是 Windows 管理员终端，管理员权限下的检测无法代表日常普通账号和编辑器权限。"
-            f"请改用普通终端运行 misaka doctor --fix-permissions（需要提权时会弹出一次 UAC，并在同一普通账号下复检）。{scope}",
+            "已在管理员终端中为当前账号补齐读写和替换权限。"
+            f"管理员令牌的复检不能完全替代普通账号，建议用 Obsidian 或普通终端再确认一次可保存。{scope}",
+            ok=True,
         )
     access = _verify_access(scope)
 
