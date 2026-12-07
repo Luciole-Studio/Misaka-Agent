@@ -21,6 +21,7 @@ import httpx
 
 from misaka.ai.runtime_observation import observe
 from misaka.ai.utils._sdk_error import provider_error_headers, provider_error_status
+from misaka.ai.utils.diagnostics import ProviderCallbackError
 from misaka.ai.utils.retry import (
     _NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN,
     _RETRYABLE_PROVIDER_ERROR_PATTERN,
@@ -164,7 +165,12 @@ def classifyProviderFailure(error: BaseException | None) -> tuple[str | None, bo
         retryStop = "retry_delay_limit"
         error = error.__cause__
 
-    if isinstance(error, _LOCAL_REQUEST_ERRORS) or isinstance(getattr(error, "__cause__", None), _LOCAL_REQUEST_ERRORS):
+    if (
+        isinstance(error, ProviderCallbackError)
+        or isinstance(getattr(error, "__cause__", None), ProviderCallbackError)
+        or isinstance(error, _LOCAL_REQUEST_ERRORS)
+        or isinstance(getattr(error, "__cause__", None), _LOCAL_REQUEST_ERRORS)
+    ):
         return retryStop or "provider_terminal", False
     if not _isProviderError(error):
         return retryStop, False

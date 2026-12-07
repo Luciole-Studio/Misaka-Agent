@@ -186,6 +186,36 @@ class Wizard:
         ui.print_success(f"Default model saved for {target}: {provider} / {model_id}")
         self.state["provider"], self.state["model"] = provider, model_id
         self._verify(runtime, provider, model_id)
+        if not profile:
+            self._summary_model(runtime)
+
+    def _summary_model(self, runtime) -> None:
+        """Optional fast small model for silent background summaries (Sister profiles, titles)."""
+        from misaka.config.product import setting
+        from misaka.core.settings_manager import SettingsManager
+
+        current = str(setting("summary", "model", "", str) or "").strip()
+        hint = f" (currently {current})" if current else " (Enter to skip and reuse the default model)"
+        if not prompt_yes_no(f"Configure a separate lightweight model for background summaries?{hint}", False):
+            return
+        models = self._model_choices([m for m in runtime.getModels() if runtime.hasConfiguredAuth(m.provider)], None)
+        labels = ["Follow global default model (clear separate summary model)"] + [
+            f"{m.provider}/{m.id}" + (f"  — {m.name}" if m.name and m.name != m.id else "")
+            + (" [current]" if f"{m.provider}/{m.id}" == current else "")
+            for m in models
+        ]
+        idx = prompt_choice("Lightweight model for background summaries", labels, 0)
+        sm = SettingsManager.create(os.getcwd())
+        if idx == 0:
+            sm.updateSection("summary", lambda section: section.pop("model", None))
+            ui.print_success("Background summaries will reuse the global default model.")
+            self.state.pop("summary_model", None)
+            return
+        selected = models[idx - 1]
+        chosen = f"{selected.provider}/{selected.id}"
+        sm.updateSection("summary", lambda section: section.__setitem__("model", chosen))
+        ui.print_success(f"Background summary model saved: {chosen}")
+        self.state["summary_model"] = chosen
 
     @staticmethod
     def _provider_labels(runtime, providers: list[str], oauth_ids: set[str]) -> list[str]:
@@ -411,6 +441,7 @@ class Wizard:
         next_id = 10032
         while any(str(next_id) == name for name in existing):
             next_id += 1
+        self.state["sisters_failed"] = False
         with roster.confirmed_elevation(profiles_root) if notice else contextlib.nullcontext():
             while True:
                 sid = prompt("Sister ID", str(next_id))
@@ -418,10 +449,15 @@ class Wizard:
                 ok, message = roster.create_sister(sid, root=profiles_root, specialty=specialty or None, model=model)
                 (ui.print_success if ok else ui.print_error)(message)
                 if ok:
+                    self.state["sisters_failed"] = False
                     existing.append(sid)
                     next_id = int(sid) + 1 if sid.isdigit() else next_id + 1
-                if not prompt_yes_no("Add another?", len(existing) < 2):
-                    break
+                    if not prompt_yes_no("Add another?", len(existing) < 2):
+                        break
+                else:
+                    self.state["sisters_failed"] = True
+                    if not prompt_yes_no("Try again?", True):
+                        break
         self.state["sisters"] = existing
 
     def _sister_model(self) -> str | None:
@@ -827,6 +863,8 @@ def run(section: str | None = None) -> int:
             if section == "model":
                 ui.print_info("")
                 wizard._model_check()
+            elif wizard.state.get("sisters_failed"):
+                return 1
             else:
                 ui.print_success(f"{label} done.")
             return 0
@@ -836,7 +874,7 @@ def run(section: str | None = None) -> int:
             ui.print_info("", "A provider is already configured: each prompt shows the current value.")
         ui.run_steps(steps)
         wizard.summary()
-        return 0
+        return 1 if wizard.state.get("sisters_failed") else 0
     except ProfilePermissionError as error:
         ui.print_error(str(error))
         return 1

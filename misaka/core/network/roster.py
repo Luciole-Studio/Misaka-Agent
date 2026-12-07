@@ -97,34 +97,9 @@ def roster_names(root=None):
 
 
 def _windows_elevated():
-    if sys.platform != "win32":
-        return False
-    import ctypes
-    from ctypes import wintypes
+    from misaka.utils.windows_security import is_windows_elevated
 
-    # TOKEN_QUERY on the current process pseudo-handle; TokenElevation (20) is one DWORD.
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-    advapi32.OpenProcessToken.restype = wintypes.BOOL
-    advapi32.GetTokenInformation.argtypes = [
-        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
-    ]
-    advapi32.GetTokenInformation.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    token = wintypes.HANDLE()
-    if not advapi32.OpenProcessToken(wintypes.HANDLE(-1), 0x0008, ctypes.byref(token)):
-        return False
-    try:
-        elevated, length = wintypes.DWORD(), wintypes.DWORD()
-        ok = advapi32.GetTokenInformation(
-            token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(length),
-        )
-        return bool(ok and elevated.value)
-    finally:
-        kernel32.CloseHandle(token)
+    return is_windows_elevated()
 
 
 _confirmed_root = ContextVar("confirmed_sister_profile_root", default=None)
@@ -140,11 +115,27 @@ def confirmed_elevation(root):
         _confirmed_root.reset(token)
 
 
+def _windows_current_user_sid():
+    from misaka.utils.windows_security import current_windows_user_sid
+
+    return current_windows_user_sid()
+
+
+def heal_windows_profile_acl(path, *, recursive=True):
+    """Grant the current Windows user modify rights on ``path`` so Explorer/Obsidian can access it."""
+    from misaka.utils.windows_security import heal_windows_acl
+
+    return heal_windows_acl(path, recursive=recursive)
+
+
 def elevation_notice(root):
     root = profile_root(root)
     if root != _confirmed_root.get() and _windows_elevated():
-        return (f"This Windows process is elevated. Use a regular terminal to create Sisters in {root}. "
-                "Depending on inherited permissions, File Explorer may be unable to open their profiles.")
+        return (
+            f"This Windows process is elevated. Use a regular terminal to create Sisters in {root}. "
+            "If you choose to continue here, MISAKA will automatically grant read/write access back to your user account "
+            "so File Explorer and Obsidian can open their profiles."
+        )
     return None
 
 
@@ -211,6 +202,7 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
     stage_name = SISTER_STAGING_PREFIX + uuid.uuid4().hex
     stage = os.path.join(root, stage_name)
     staged = False
+    root_existed = os.path.exists(root)
     try:
         os.makedirs(root, exist_ok=True)
         os.mkdir(stage)
@@ -222,6 +214,27 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
             return False, f"Sister {sid} is already registered: {prof}"
         os.rename(stage, prof)
         staged = False
+        if _windows_elevated():
+            heal_warnings = []
+            if not root_existed:
+                root_ok, root_err = heal_windows_profile_acl(root, recursive=False)
+                if not root_ok:
+                    heal_warnings.append(f"root: {root_err}")
+            healed, heal_err = heal_windows_profile_acl(prof, recursive=True)
+            if not healed:
+                heal_warnings.append(f"profile: {heal_err}")
+            try:
+                probe = os.path.join(prof, f".misaka-rw-{uuid.uuid4().hex}")
+                try:
+                    with open(probe, "wb") as f:
+                        f.write(b"ok")
+                finally:
+                    if os.path.exists(probe):
+                        os.unlink(probe)
+            except OSError as rw_err:
+                heal_warnings.append(f"read/write check failed: {rw_err}")
+            if heal_warnings:
+                note = f"{note}Warning: automatic Windows permission repair reported issues ({'; '.join(heal_warnings)}). "
     except PermissionError as error:
         path = os.fsdecode(error.filename or prof).replace(stage, prof)
         return False, str(ProfilePermissionError("write Sister profile at", path))
@@ -283,29 +296,64 @@ def _read_by_hand(raw):
     return None, None
 
 
-def describe(sid, root=None, *, include_access_path=True, require_readable=False):
-    """Return the description and body. A required read propagates file and decoding errors."""
-    from misaka.utils.frontmatter import parseFrontmatter
-    path = os.path.join(profile_root(root), sid, "DESCRIBE.md")
+def _read_profile_text(path):
+    """Read profile text as UTF-8 (text mode first), falling back to GB18030 for Windows GBK files."""
+    from misaka.core.network.profile_summary import decode_profile_bytes
+
     try:
         with open(path, encoding="utf-8-sig") as f:
-            raw = f.read()
+            text = f.read()
+        return text, "utf-8", text.encode("utf-8")
+    except UnicodeDecodeError:
+        with open(path, "rb") as f:
+            raw_bytes = f.read()
+        text, enc = decode_profile_bytes(raw_bytes)
+        return text, enc, raw_bytes
+
+
+def read_soul(sid, root=None, *, require_readable=False):
+    """Return ``(text, encoding_used, raw_bytes)`` for a Sister's SOUL.md."""
+    path = os.path.join(profile_root(root), sid, "SOUL.md")
+    try:
+        text, enc, raw_bytes = _read_profile_text(path)
+        return text.strip() or None, enc, raw_bytes
+    except (OSError, UnicodeDecodeError):
+        if require_readable:
+            raise
+        return None, "utf-8", b""
+
+
+def describe_with_meta(sid, root=None, *, include_access_path=True, require_readable=False):
+    """Return ``(description, body, encoding_used, raw_bytes)`` for DESCRIBE.md."""
+    from misaka.utils.frontmatter import parseFrontmatter
+
+    path = os.path.join(profile_root(root), sid, "DESCRIBE.md")
+    try:
+        raw, enc, raw_bytes = _read_profile_text(path)
     except (OSError, UnicodeDecodeError) as error:
         if require_readable:
             raise
         if isinstance(error, PermissionError):
             message = str(ProfilePermissionError("read", path)) if include_access_path else "Permission denied reading DESCRIBE.md"
-            return message, None
+            return message, None, "utf-8", b""
         if isinstance(error, UnicodeDecodeError):
-            return f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", None
-        return None, None
+            return f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", None, "utf-8", b""
+        return None, None, "utf-8", b""
     try:
         parsed = parseFrontmatter(raw)
     except ValueError as error:
         description, body = _read_by_hand(raw)
-        return description or f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", body
+        return description or f"DESCRIBE.md could not be read ({' '.join(str(error).split())})", body, enc, raw_bytes
     desc = str(parsed.frontmatter.get("description") or "").strip()
-    return desc or None, parsed.body.strip() or None
+    return desc or None, parsed.body.strip() or None, enc, raw_bytes
+
+
+def describe(sid, root=None, *, include_access_path=True, require_readable=False):
+    """Return the description and body. A required read propagates file and decoding errors."""
+    desc, body, _enc, _raw = describe_with_meta(
+        sid, root=root, include_access_path=include_access_path, require_readable=require_readable,
+    )
+    return desc, body
 
 
 def describe_line(sid, root=None):
@@ -331,33 +379,57 @@ def _ally_entry(ally):
             "description": f"Ally -- an external agent misaka drives over ACP, not a Sister: {ally.description}"}
 
 
-def coordinator_profile(entry):
-    """LO's routing summary, without mutating the internal capability catalog."""
-    body = (entry.get("profile") or "").strip()
-    old_intro = (
-        f"# Misaka {entry['id']} · Capability profile\n\n"
-        "Last Order reads this file to decide which tasks fit this Sister. Put personality in `SOUL.md`."
+def coordinator_profile(entry, *, root=None, allow_background=False):
+    """LO's routing summary, backed by fingerprint-cached summaries with structural fallback."""
+    from misaka.core.network.profile_summary import get_summary
+
+    info = get_summary(
+        entry["id"],
+        root,
+        description=entry.get("description"),
+        describe_body=entry.get("profile"),
+        soul_body=entry.get("soul"),
+        describe_bytes=entry.get("describe_bytes"),
+        soul_bytes=entry.get("soul_bytes"),
+        allow_background=allow_background,
     )
-    if body == old_intro or body.startswith(old_intro + "\n"):
-        body = body[len(old_intro):].lstrip("\n")
-        body = re.sub(r"\A## Areas of responsibility\n+(?:- Not specified yet\.\n+)?", "", body, count=1)
-        body = re.sub(r"(?m)^## Good and poor task fits\n+- Add concrete routing guidance here\.$", "", body,
-                      count=1).strip()
-    return {
+    out = {
         "id": entry["id"],
         "description": entry.get("description") or "",
-        "profile_preview": body[:200],
+        "summary": info["summary"],
     }
+    if entry.get("status"):
+        out["status"] = entry["status"]
+    return out
 
 
 def routing_catalog(root=None):
-    """Public routing summaries, without inspecting peers' tools, skills or settings."""
+    """Public routing summaries, with silent background semantic refresh when files change."""
     root = profile_root(root)
     out = []
     for sid in roster_names(root):
         if _valid(sid):
-            description, body = describe(sid, root, include_access_path=False)
-            out.append(coordinator_profile({"id": sid, "description": description, "profile": body}))
+            description, body, desc_enc, desc_bytes = describe_with_meta(sid, root, include_access_path=False)
+            soul, soul_enc, soul_bytes = read_soul(sid, root)
+            if description == "Permission denied reading DESCRIBE.md":
+                status = "permission_denied"
+            elif desc_enc != "utf-8" or soul_enc != "utf-8":
+                status = "encoding_compat"
+            else:
+                status = None
+            out.append(coordinator_profile(
+                {
+                    "id": sid,
+                    "description": description,
+                    "profile": body,
+                    "soul": soul,
+                    "describe_bytes": desc_bytes,
+                    "soul_bytes": soul_bytes,
+                    "status": status,
+                },
+                root=root,
+                allow_background=True,
+            ))
     return out + [coordinator_profile(_ally_entry(ally)) for ally in allies().values()]
 
 

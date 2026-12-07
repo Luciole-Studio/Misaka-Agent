@@ -61,8 +61,11 @@ from misaka.ai.utils._streaming_args import StreamingArgs
 from misaka.ai.utils.diagnostics import (
     AssistantMessageDiagnostic,
     appendAssistantMessageDiagnostic,
+    callProviderCallback,
     createAssistantMessageDiagnostic,
     formatThrownValue,
+    recordProviderFailure,
+    trackProviderRequest,
 )
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.headers import headersToRecord, providerHeadersToRecord
@@ -77,7 +80,7 @@ from misaka.utils.js import (
     jsString,
     jsTrim,
 )
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 
 class PiMessagesOptions(TypedDict, total=False):
@@ -465,6 +468,9 @@ def stream(
 
     async def run() -> None:
         signal = _option(options, "signal")
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
         try:
             apiKey = _option(options, "apiKey")
             if not apiKey:
@@ -487,7 +493,7 @@ def stream(
                 "options": {key: value for key, value in requestOptions.items() if value is not None},
             }
             onPayload = _option(options, "onPayload")
-            nextPayload = await maybe_await(onPayload(payload, model)) if onPayload else None
+            nextPayload = await callProviderCallback("onPayload", onPayload, payload, model) if onPayload else None
             if nextPayload is not None:
                 payload = nextPayload
 
@@ -508,32 +514,40 @@ def stream(
                     },
                     content=jsonStringify(payload).encode("utf-8"),
                 )
+                stage = "connect"
                 try:
                     response = await _await_with_signal(client.send(request, stream=True), signal)
                 except httpx.ReadTimeout as error:
                     raise RuntimeError("fetch failed") from error
                 try:
+                    stage = "response_headers"
                     onResponse = _option(options, "onResponse")
                     if onResponse:
-                        await maybe_await(
-                            onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model)
+                        await callProviderCallback(
+                            "onResponse",
+                            onResponse,
+                            {"status": response.status_code, "headers": headersToRecord(response.headers)},
+                            model,
                         )
 
                     if not response.is_success:
                         body = (await response.aread()).decode("utf-8", errors="replace")
                         raise _createPiMessagesResponseError(model, str(request.url), response, body)
 
+                    stage = "stream_read"
                     onProviderStreamEvent = _option(options, "onProviderStreamEvent")
                     async for piEvent in _readPiMessagesEvents(response, signal):
                         if onProviderStreamEvent:
-                            await maybe_await(onProviderStreamEvent(piEvent, model))
+                            await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, piEvent, model)
                         event = convertEvent(piEvent)
                         if event is None:
                             continue
                         eventStream.push(event)
                         if event.type == "done" or event.type == "error":
+                            stage = "close"
                             return
 
+                    stage = "close"
                     raise RuntimeError(f"{model.provider} stream ended without a terminal event")
                 finally:
                     await response.aclose()
@@ -541,8 +555,11 @@ def stream(
                 if httpTransport is None:
                     await client.aclose()
         except Exception as error:  # noqa: BLE001 - every failure leaves as an error event
-            eventStream.push(_createErrorEvent(model, error, signal_aborted(signal)), cause=error)
+            err_event = _createErrorEvent(model, error, signal_aborted(signal))
+            recordProviderFailure(err_event.error, error, stage=stage)
+            eventStream.push(err_event, cause=error)
         finally:
+            tracker.__exit__(None, None, None)
             eventStream.end()
 
     spawn_stream_task(run(), stream=eventStream)

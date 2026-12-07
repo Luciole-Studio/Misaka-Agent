@@ -43,11 +43,17 @@ def _object(path, *, strict=False):
         return {}
     if isinstance(value.get("path"), str):
         value["path"] = str(home.from_stored(value["path"]))
+    prev = value.get("previous_owner")
+    if isinstance(prev, dict) and isinstance(prev.get("path"), str):
+        prev["path"] = str(home.from_stored(prev["path"]))
     return value
 
 
 def _write(record, value):
-    stored = {**value, "path": home.stored(value["path"])} if value.get("path") else value
+    stored = {**value, "path": home.stored(value["path"])} if value.get("path") else dict(value)
+    prev = stored.get("previous_owner")
+    if isinstance(prev, dict) and isinstance(prev.get("path"), str):
+        stored["previous_owner"] = {**prev, "path": home.stored(prev["path"])}
     atomic.write_text(str(record), json.dumps(stored, ensure_ascii=False), mode=0o600)
 
 
@@ -360,22 +366,49 @@ class CatalogPart:
         record = _index_dir() / (hashlib.sha256(key.encode()).hexdigest() + ".json")
         if record != self.record:
             self._retire()
+        existing = _object(record)
         kind = self.spec.kind if self.spec else "session"
-        space = None if kind == "dm" else (_object(record).get("space")
+        space = None if kind == "dm" else (existing.get("space")
                                            or os.environ.get("MISAKA_NET_SPACE") or None)
-        value = {"id": manager.getSessionId(), "path": os.path.realpath(path) if path else None,
+        real_path = os.path.realpath(path) if path else None
+        value = {"id": manager.getSessionId(), "path": real_path,
                  "pending": bool(path and not manager.flushed and not os.path.exists(path)),
                  "cwd": manager.getCwd(), "role": _role(self.spec.role) if self.spec else "unknown",
                  "kind": kind, "task_id": self.spec.task_id if self.spec else None,
                  "workspace": getattr(self.spec, "workspace", None), "inbox": _inbox(self.spec),
                  "space": space,
                  "pid": self.pid, "identity": self.identity, "instance": self.instance, "state": state}
+        previous = self._previous_owner(existing, value)
+        if previous is not None:
+            value["previous_owner"] = previous
         if not self.steer:
             value["steer"] = False
         if self.control is not None and self.control.path:
             value.update(control=self.control.path, paused=self.control.paused)
         _write(record, value)
         self.record = record
+
+    def _previous_owner(self, existing, current):
+        """Preserve the last distinct owner of the same persisted session for PID-reuse verification."""
+        if not current.get("path") or not existing or existing.get("id") != current.get("id"):
+            return None
+        existing_path = existing.get("path")
+        if not existing_path or home.folded(existing_path) != home.folded(current["path"]):
+            return None
+        if existing.get("instance") == self.instance:
+            prev = existing.get("previous_owner")
+            return prev if isinstance(prev, dict) else None
+        if not existing.get("instance") or not existing.get("pid"):
+            return None
+        return {
+            "id": existing.get("id"),
+            "path": home.stored(existing_path),
+            "pid": existing.get("pid"),
+            "identity": existing.get("identity"),
+            "instance": existing.get("instance"),
+            "control": existing.get("control"),
+            "state": existing.get("state"),
+        }
 
     async def session_start(self, _event, ctx):
         if self.control is not None:

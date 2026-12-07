@@ -463,3 +463,72 @@ def test_elevated_create_rejects_invalid_or_duplicate_id_before_prompting_in_exi
         app.main(["create", sid])
     assert exited.value.code == 1
     assert expected in capsys.readouterr().out
+
+
+def test_layout_ensure_skips_precreating_profiles_root_when_elevated(tmp_path, monkeypatch):
+    from misaka.config import layout
+    from misaka.utils import windows_security
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_security, "is_windows_elevated", lambda: True)
+    layout.ensure()
+    assert not (tmp_path / "profiles" / "sisters").exists()
+    # Read-only roster lookup still returns empty cleanly when profiles/sisters does not exist yet.
+    assert roster.roster_names(str(tmp_path / "profiles" / "sisters")) == []
+
+
+def test_elevated_create_rejects_invalid_id_before_initializing_fresh_home(tmp_path, monkeypatch, capsys):
+    from misaka.cli import app
+    from misaka.utils import windows_security
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_security, "is_windows_elevated", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda question: pytest.fail(f"unexpected prompt: {question}"))
+    bad = "CON" if sys.platform == "win32" else "last-order"
+    with pytest.raises(SystemExit) as exited:
+        app.main(["create", bad])
+    assert exited.value.code == 1
+    assert "Invalid Sister ID" in capsys.readouterr().out
+    assert not (tmp_path / "profiles" / "sisters").exists()
+
+
+def test_setup_sisters_returns_nonzero_when_creation_fails_and_preserves_existing(tmp_path, monkeypatch):
+    from misaka.cli import setup_wizard
+
+    root = tmp_path / "profiles" / "sisters"
+    assert roster.create_sister("Alice", root=root)[0]
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: False)
+
+    # User says yes to add another Sister, enters "Bob", fails with permission denied, declines retry.
+    yes_no = iter([True, False])
+    prompts = iter(["Bob", "Sociology"])
+    monkeypatch.setattr(setup_wizard, "prompt_yes_no", lambda *_a, **_k: next(yes_no))
+    monkeypatch.setattr(setup_wizard, "prompt", lambda *_a, **_k: next(prompts))
+    monkeypatch.setattr(setup_wizard.Wizard, "_sister_model", lambda self: None)
+    monkeypatch.setattr(roster, "create_sister", lambda *_a, **_k: (False, "Permission denied writing Sister profile"))
+    successes = []
+    monkeypatch.setattr(setup_wizard.ui, "print_success", lambda msg, *_a, **_k: successes.append(msg))
+
+    code = setup_wizard.run("sisters")
+    assert code == 1
+    assert not any("Roles done" in s for s in successes)
+    assert roster.roster_names(root) == ["Alice"]
+
+
+def test_elevated_confirmed_create_triggers_windows_acl_self_heal(tmp_path, monkeypatch):
+    healed = []
+    monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
+    monkeypatch.setattr(
+        roster,
+        "heal_windows_profile_acl",
+        lambda path, *, recursive=True: (healed.append((str(path), recursive)), (True, ""))[1],
+    )
+    root = tmp_path / "profiles" / "sisters"
+    with roster.confirmed_elevation(root):
+        ok, msg = roster.create_sister("Katie", root=root, specialty="Sports sociology")
+    assert ok, msg
+    assert (str(root), False) in healed
+    assert (str(root / "Katie"), True) in healed

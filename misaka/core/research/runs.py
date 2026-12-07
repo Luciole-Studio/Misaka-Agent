@@ -401,13 +401,48 @@ def _lease_holder_is_dead(lock):
     return pid is not None and not psutil.pid_exists(pid)
 
 
-def acquire_driver(con, run_id, lock, ttl_seconds=DRIVER_TTL_SECONDS):
+_UNSET = object()
+
+
+def worker_claim_rows(con, run_id):
+    """Snapshot every worker fenced by resume, including reservations without a PID."""
+    workers = con.execute(
+        "SELECT id, session_file, runner_key, runner_pid, runner_identity FROM research_execution WHERE run_id=? "
+        "AND (runner_key IS NOT NULL OR runner_pid IS NOT NULL OR runner_identity IS NOT NULL) ORDER BY id",
+        (run_id,),
+    )
+    return tuple((w["id"], w["session_file"], w["runner_key"], w["runner_pid"], w["runner_identity"]) for w in workers)
+
+
+def acquire_driver(
+    con,
+    run_id,
+    lock,
+    ttl_seconds=DRIVER_TTL_SECONDS,
+    *,
+    expected_lock=_UNSET,
+    expected_root_session=_UNSET,
+    expected_claims=_UNSET,
+    verified_stale_lock=None,
+):
     """Take the run's driver lease -- its graph's lease: one process advances a run at a time. False
-    when another live lease holds it. A driver that died hard (a crashed pane, SIGKILL) neither renews
-    nor releases; waiting its TTL out only held the run (2026-09-23: three refusals, cleared by hand),
-    so a holder whose process is gone is taken over at once."""
+    when another live lease holds it or when verified ownership evidence changed before commit."""
     with task_store.write_txn(con):
-        lease = graph.acquire(con, run_id, lock, ttl=int(ttl_seconds), stale=_lease_holder_is_dead)
+        if expected_lock is not _UNSET or expected_root_session is not _UNSET or expected_claims is not _UNSET:
+            current = get(con, run_id)
+            if current is None:
+                return False
+            if expected_lock is not _UNSET and current["driver_lock"] != expected_lock:
+                return False
+            if expected_root_session is not _UNSET and current["root_session"] != expected_root_session:
+                return False
+            if expected_claims is not _UNSET and worker_claim_rows(con, run_id) != expected_claims:
+                return False
+
+        def _is_stale(holder):
+            return (verified_stale_lock is not None and holder == verified_stale_lock) or _lease_holder_is_dead(holder)
+
+        lease = graph.acquire(con, run_id, lock, ttl=int(ttl_seconds), stale=_is_stale)
         if lease.acquired and lease.previous != lock:
             con.execute("UPDATE research_execution SET runner_key=NULL WHERE run_id=?", (run_id,))
     return lease.acquired

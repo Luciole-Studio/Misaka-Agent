@@ -118,7 +118,6 @@ _RETRYABLE_PROVIDER_ERROR_PATTERN = _buildProviderErrorPattern(
         "unexpected EOF",
         "stream_read_error",
         "peer closed connection",
-        "server disconnected without sending a response",
         "incomplete chunked read",
         "connection.?reset",
         "connection.?aborted",

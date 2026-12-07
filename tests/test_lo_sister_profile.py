@@ -46,11 +46,13 @@ class CoordinatorProfileTests(unittest.TestCase):
         authored = "# 我的能力\n- 档案研究\n" + "核对资料" * 60
         body = template.replace("- archival sources", authored)
         projected = roster.coordinator_profile({"id": "10032", "description": desc, "profile": body})
-        self.assertEqual(projected["profile_preview"], authored[:200])
+        self.assertIn("我的能力", projected["summary"])
+        self.assertIn("档案研究", projected["summary"])
+        self.assertNotIn("Last Order reads this file", projected["summary"])
         custom = "# Misaka 10032 · Capability profile\n\nMy own introduction."
-        self.assertEqual(roster.coordinator_profile(entry(custom))["profile_preview"], custom)
+        self.assertIn("My own introduction.", roster.coordinator_profile(entry(custom))["summary"])
         edited = template.replace("Add concrete routing guidance here.", "Add concrete routing guidance here. 我的例子")
-        self.assertIn("我的例子", roster.coordinator_profile(entry(edited))["profile_preview"])
+        self.assertIn("我的例子", roster.coordinator_profile(entry(edited))["summary"])
 
     def test_created_profile_uses_its_specialty_as_the_preview(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -59,27 +61,28 @@ class CoordinatorProfileTests(unittest.TestCase):
             self.assertTrue(ok, message)
             desc, body = roster.describe("Maeve", directory)
             self.assertEqual(desc, specialty)
-            self.assertEqual(roster.coordinator_profile({"id": "Maeve", "profile": body})["profile_preview"], specialty)
+            self.assertEqual(roster.coordinator_profile({"id": "Maeve", "profile": body})["summary"], specialty)
+            self.assertNotIn("profile_preview", roster.coordinator_profile({"id": "Maeve", "profile": body}))
 
     def test_projection_boundaries_without_mutation(self):
         for char in ("x", "研"):
-            for size in (0, 199, 200, 201):
+            for size in (0, 199, 200, 350):
                 with self.subTest(char=char, size=size):
                     source = entry(char * size)
                     original = copy.deepcopy(source)
                     result = roster.coordinator_profile(source)
-                    self.assertEqual(result, {
-                        "id": "10032", "description": source["description"],
-                        "profile_preview": (char * size)[:200],
-                    })
+                    self.assertEqual(result["id"], "10032")
+                    self.assertEqual(result["description"], source["description"])
+                    self.assertNotIn("profile_preview", result)
+                    self.assertLessEqual(len(result["summary"]), 321)
                     self.assertEqual(source, original)
                     self.assertNotIn("PRIVATE_", json.dumps(result))
-        self.assertEqual(roster.coordinator_profile(entry(None))["profile_preview"], "")
+        self.assertIn("简介", roster.coordinator_profile(entry(None))["summary"])
         source = entry()
         del source["profile"]
-        self.assertEqual(roster.coordinator_profile(source)["profile_preview"], "")
-        self.assertEqual(roster.coordinator_profile(entry(" \n# Heading\nBody.\n "))["profile_preview"],
-                         "# Heading\nBody.")
+        self.assertIn("简介", roster.coordinator_profile(source)["summary"])
+        self.assertEqual(roster.coordinator_profile(entry(" \n# Heading\nBody.\n "))["summary"],
+                         "Heading；Body.")
 
     def test_describe_strips_yaml_before_preview(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -93,13 +96,16 @@ class CoordinatorProfileTests(unittest.TestCase):
             description, parsed = roster.describe("10032", root=directory)
             result = roster.coordinator_profile({"id": "10032", "description": description, "profile": parsed})
             self.assertEqual(result["description"], "中文 summary second line")
-            self.assertEqual(result["profile_preview"], body[:200])
+            self.assertIn("完整介绍", result["summary"])
+            self.assertIn("first line", result["summary"])
             self.assertNotIn("PRIVATE_YAML", json.dumps(result))
             self.assertEqual(document.read_bytes(), original)
             document.write_text("---\ndescription: Brief\n---\n\n", encoding="utf-8")
             description, parsed = roster.describe("10032", root=directory)
-            self.assertEqual(roster.coordinator_profile({"id": "10032", "description": description, "profile": parsed}),
-                             {"id": "10032", "description": "Brief", "profile_preview": ""})
+            self.assertEqual(
+                roster.coordinator_profile({"id": "10032", "description": description, "profile": parsed}),
+                {"id": "10032", "description": "Brief", "summary": "Brief"},
+            )
 
     def test_board_tools_remain_lo_only(self):
         for role in wiring.ROLE_KEYS:
@@ -163,14 +169,14 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
         part = capabilities.SisterCapabilitiesPart("/fixture", [malicious])
         text = await published(part)
         self.assertEqual(text.count("<<<END-UNTRUSTED-DATA>>>"), 1)
-        self.assertIn("UNTRUSTED-DATA-ESCAPED", payload(text, "sister-capabilities")[0]["profile_preview"])
+        self.assertIn("UNTRUSTED-DATA-ESCAPED", payload(text, "sister-capabilities")[0]["summary"])
 
     async def test_registered_tool_returns_only_profile_without_db_or_model(self):
         collector = wiring.ToolCollector()
         network._install(collector, SimpleNamespace())
         tool = next(tool for tool in collector.tools if tool.name == "misaka_sister_view")
         self.assertEqual(tool.parameters["required"], ["sister"])
-        self.assertEqual(set(tool.parameters["properties"]), {"sister", "offset"})
+        self.assertEqual(set(tool.parameters["properties"]), {"sister", "file", "offset", "soul_offset"})
         self.assertEqual(tool.parameters["properties"]["sister"]["type"], "string")
         self.assertFalse(tool.parameters["additionalProperties"])
         prose = " ".join([tool.description, tool.promptSnippet, *tool.promptGuidelines]).lower()
@@ -192,36 +198,39 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             real_open = builtins.open
 
             def guarded_open(path, *args, **kwargs):
-                self.assertEqual(Path(path), document, "tool must read only DESCRIBE.md")
+                p = Path(path)
+                self.assertIn(p.name, {"DESCRIBE.md", "SOUL.md", "sister-summaries.json"},
+                              f"unexpected read: {p}")
                 return real_open(path, *args, **kwargs)
 
             with patch.dict(network.CFG, profiles_root=directory), \
                     patch.object(network, "sisters", wraps=network.sisters) as list_sisters, \
                     patch.object(network, "_con", side_effect=AssertionError("database accessed")), \
-                    patch("builtins.open", side_effect=guarded_open) as reads:
-                result = await tool.execute("fixture", {"sister": "10032"}, None, None,
+                    patch("builtins.open", side_effect=guarded_open):
+                result = await tool.execute("fixture", {"sister": "10032", "file": "describe"}, None, None,
                                             SimpleNamespace(cwd=directory))
-                reads.assert_called_once()
                 list_sisters.reset_mock()
                 missing = await tool.execute("fixture", {"sister": "99999"}, None, None,
                                              SimpleNamespace(cwd=directory))
                 list_sisters.assert_called_once_with(directory)
                 self.assertIn("not in the roster (10032)", missing["content"][0]["text"])
-                reads.assert_called_once()
                 self.assertEqual(document.read_bytes(), original)
                 document.write_text("", encoding="utf-8")
-                blank = await tool.execute("fixture", {"sister": "10032"}, None, None,
+                blank = await tool.execute("fixture", {"sister": "10032", "file": "describe"}, None, None,
                                            SimpleNamespace(cwd=directory))
-                self.assertEqual(reads.call_count, 2)
             text = result["content"][0]["text"]
             projected = payload(text, "sister-profile")
             safe_body = body.replace("UNTRUSTED-DATA", "UNTRUSTED-DATA-ESCAPED")
-            self.assertEqual(projected, {"id": "10032", "description": description,
-                             "profile_preview": body[:200].replace("UNTRUSTED-DATA", "UNTRUSTED-DATA-ESCAPED"),
-                             "body": safe_body, "next_offset": None})
+            self.assertEqual(projected["id"], "10032")
+            self.assertEqual(projected["description"], description)
+            self.assertEqual(projected["body"], safe_body)
+            self.assertIsNone(projected["next_offset"])
+            self.assertIn("UNTRUSTED-DATA-ESCAPED", projected["summary"])
+            self.assertNotIn("profile_preview", projected)
             self.assertEqual(text.count("<<<END-UNTRUSTED-DATA>>>"), 1)
             self.assertEqual(payload(blank["content"][0]["text"], "sister-profile"),
-                             {"id": "10032", "description": "", "profile_preview": "", "body": "", "next_offset": None})
+                             {"id": "10032", "description": "", "summary": "",
+                              "body": "", "next_offset": None})
             for hidden in ("PRIVATE_", directory, "profile_path", "Task cards:", "Model:"):
                 self.assertNotIn(hidden, json.dumps(result, ensure_ascii=False))
                 self.assertNotIn(hidden, json.dumps(missing, ensure_ascii=False))
@@ -251,7 +260,7 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             folder.mkdir()
             document = folder / "DESCRIBE.md"
             header = "---\ndescription: Old English summary\nsecret: PRIVATE_YAML\n---\n"
-            body = "# 我的小组\n" + "修改🪶" * 2800
+            body = "# 我的小组\n" + "修改🪶" * 7000
             document.write_text(header + body, encoding="utf-8-sig")
 
             async def page(**args):
@@ -261,10 +270,10 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
 
             first = await page()
             self.assertEqual(first["description"], "Old English summary")
-            self.assertEqual(first["profile_preview"], body[:200])
-            self.assertEqual(first["next_offset"], 4000)
+            self.assertTrue(first["summary"])
+            self.assertEqual(first["next_offset"], 10000)
             second = await page(offset=first["next_offset"])
-            self.assertEqual(second["next_offset"], 8000)
+            self.assertEqual(second["next_offset"], 20000)
             third = await page(offset=second["next_offset"])
             self.assertIsNone(third["next_offset"])
             self.assertEqual(first["body"] + second["body"] + third["body"], body)
@@ -299,7 +308,8 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(profile="empty"):
                 document.write_text("", encoding="utf-8")
                 self.assertEqual(payload(await read(), "sister-profile"),
-                                 {"id": "Maeve", "description": "", "profile_preview": "", "body": "", "next_offset": None})
+                                 {"id": "Maeve", "description": "", "summary": "",
+                                  "body": "", "next_offset": None})
 
     async def test_board_reads_one_profile_root_without_loading_global_configuration(self):
         collector = wiring.ToolCollector()
@@ -348,7 +358,7 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             "- Add concrete routing guidance here.\n"
         )
         projected = roster.coordinator_profile({"id": "Ms.Katie", "description": "desc", "profile": formatted_legacy})
-        self.assertEqual(projected["profile_preview"], "- Sports sociology mentor")
+        self.assertEqual(projected["summary"], "Sports sociology mentor")
 
 
 if __name__ == "__main__":

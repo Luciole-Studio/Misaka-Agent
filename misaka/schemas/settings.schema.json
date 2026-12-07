@@ -855,6 +855,16 @@
       },
       "description": "Sub-agents of a session."
     },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "Optional lightweight model (provider/model) for background summaries; defaults to the main model when unset."
+        }
+      },
+      "description": "Optional fast small model for background summaries (Sister profiles, titles)."
+    },
     "tui": {
       "type": "object",
       "properties": {

@@ -55,6 +55,7 @@ KNOBS = {
     ("subagents", "small_fast_model"): str,
     ("subagents", "task_max_output"): int,
     ("subagents", "verification_agent"): bool,
+    ("summary", "model"): str,
     ("tui", "esc_timeout_ms"): float,
     ("vision", "model"): str,
 }

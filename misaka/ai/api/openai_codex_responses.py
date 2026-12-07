@@ -68,11 +68,13 @@ from misaka.ai.types import (
     UsageCost,
 )
 from misaka.ai.utils.diagnostics import (
+    ProviderCallbackError,
     appendAssistantMessageDiagnostic,
+    callProviderCallback,
     createAssistantMessageDiagnostic,
     formatThrownValue,
-    recordEmptyProviderFailureDiagnostic,
-    recordProviderCallbackFailureDiagnostic,
+    recordProviderFailure,
+    trackProviderRequest,
 )
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -249,6 +251,9 @@ def stream(
             stopReason="pending",
             timestamp=time.time_ns() // 1_000_000,
         )
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
         try:
             transport = _option(options, "transport") or "auto"
             if transport == "sse":
@@ -266,9 +271,10 @@ def stream(
             codexSessionId = clampOpenAIPromptCacheKey(cacheSessionId)
             body = _buildRequestBody(model, normalizedContext, options, codexSessionId, grammarToolInputProperties)
             onPayload = _option(options, "onPayload")
-            nextBody = await maybe_await(onPayload(body, model)) if onPayload else None
+            nextBody = await _callProviderCallback("onPayload", onPayload, body, model) if onPayload else None
             if nextBody is not None:
                 body = nextBody
+            stage = "connect"
             websocketRequestId = codexSessionId or uuidv7()
             sseHeaders = _buildSSEHeaders(model.headers, _option(options, "headers"), accountId, apiKey, codexSessionId)
             websocketHeaders = _buildWebSocketHeaders(
@@ -293,7 +299,8 @@ def stream(
                 retriedMissingWebSocketContinuation = False
 
                 def onFrame(eventType: str | None) -> None:
-                    nonlocal websocketStarted, websocketResponseStarted, startEmitted
+                    nonlocal websocketStarted, websocketResponseStarted, startEmitted, stage
+                    stage = "stream_read"
                     websocketStarted = True
                     # A rate-limit notice blocks fallback. Cached continuation can still be rejected before output.
                     if eventType != "codex.rate_limits":
@@ -322,6 +329,7 @@ def stream(
                             options,
                         )
 
+                        stage = "close"
                         if signal_aborted(_option(options, "signal")):
                             raise RuntimeError("Request was aborted")
                         _assertSuccessfulOutput(output)
@@ -423,13 +431,15 @@ def stream(
                     replayableFailure = error
 
                 async def streamAttempt() -> None:
-                    nonlocal startEmitted, replayableFailure
+                    nonlocal startEmitted, replayableFailure, stage
                     replayableFailure = None
+                    stage = "connect"
                     try:
                         response = await sendRequest()
                     except Exception as error:
                         replayableFailure = error
                         raise
+                    stage = "response_headers"
                     response.stream = _CodexResponseBody(cast(httpx.AsyncByteStream, response.stream))
                     try:
                         onResponse = _option(options, "onResponse")
@@ -449,6 +459,7 @@ def stream(
                         if not startEmitted:
                             startEmitted = True
                             stream.push(StartEvent(partial=output))
+                        stage = "stream_read"
                         await _processStream(response, output, stream, model, grammarToolInputProperties, options, allowReplay)
                     finally:
                         # Releasing the response must not overwrite a terminal event or an earlier failure.
@@ -461,6 +472,7 @@ def stream(
                     "canReplay": lambda error: error is replayableFailure,
                 })
 
+                stage = "close"
                 if signal_aborted(signal):
                     raise RuntimeError("Request was aborted")
                 _assertSuccessfulOutput(output)
@@ -474,14 +486,13 @@ def stream(
                 output.errorMessage = retryDelayLimitMessage(error.delayMs, error.maxDelayMs, None).removesuffix(".")
             else:
                 output.errorMessage = formatProviderError(normalizeProviderError(error))
-                if isinstance(error, _ProviderCallbackError):
-                    recordProviderCallbackFailureDiagnostic(output, error.cause, error.callback)
-                else:
-                    recordEmptyProviderFailureDiagnostic(output, error)
+                recordProviderFailure(output, error, stage=stage)
                 if isinstance(error, _CodexProtocolError | _ProviderCallbackError):
                     output.retryStop = "provider_terminal"
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
+        finally:
+            tracker.__exit__(None, None, None)
 
     spawn_stream_task(run(), stream=stream)
     return stream
@@ -695,25 +706,16 @@ class _CodexProtocolError(RuntimeError):
         self.__cause__ = None if options is None else options.get("cause")
 
 
-class _ProviderCallbackError(RuntimeError):
-    """A caller's hook failed after the server replied."""
-
-    def __init__(self, callback: str, cause: Exception) -> None:
-        super().__init__(formatThrownValue(cause))
-        self.callback = callback
-        self.cause = cause
+_ProviderCallbackError = ProviderCallbackError
 
 
 async def _callProviderCallback(
-    name: Literal["onResponse", "onProviderStreamEvent"],
+    name: Literal["onPayload", "onResponse", "onProviderStreamEvent"],
     callback: Callable[[Any, Model], Any],
     payload: Any,
     model: Model,
-) -> None:
-    try:
-        await maybe_await(callback(payload, model))
-    except Exception as error:
-        raise _ProviderCallbackError(name, error) from error
+) -> Any:
+    return await callProviderCallback(name, callback, payload, model)
 
 
 def _isCodexNonTransportError(error: Any) -> bool:

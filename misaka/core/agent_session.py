@@ -432,6 +432,7 @@ class AgentSession:
         self._idleWaiters: list[asyncio.Future[None]] = []
         self._retryAbortController: AbortController | None = None
         self._retryAttempt = 0
+        self._retryDelaysMs: list[int] = []
         # Failed response that the next request repeats, set by auto-retry and overflow recovery. The
         # retry is routed with it as `failed`, since the context no longer contains it.
         self._failedResponse: AssistantMessage | None = None
@@ -2635,6 +2636,7 @@ class AgentSession:
                         }
                     )
                     self._retryAttempt = 0
+                    self._retryDelaysMs.clear()
 
         if event_type == "turn_end":
             self._lastAssistantToolResults = list(_event_field(event, "toolResults") or [])
@@ -4305,8 +4307,20 @@ class AgentSession:
             return False
 
         if message.stopReason == "error":
-            from misaka.ai.utils.diagnostics import displayedRequestError
+            from misaka.ai.utils.diagnostics import (
+                displayedRequestError,
+                enrichLatestFailureReceipt,
+            )
 
+            enrichLatestFailureReceipt(
+                provider=getattr(message, "provider", None),
+                request_id=getattr(message, "requestId", None),
+                response_id=getattr(message, "responseId", None),
+                session_id=getattr(self, "sessionId", None),
+                attempts=self._retryAttempt + 1,
+                retry_delays_ms=list(self._retryDelaysMs),
+                stop_reason=getattr(message, "retryStop", None) or "terminal",
+            )
             self._finishFailedRetry(displayedRequestError(message, "") or None)
 
         if await self._checkCompaction(message, True, tool_results):
@@ -4344,9 +4358,11 @@ class AgentSession:
 
     def _finishCancelledRetry(self) -> None:
         if self._retryAttempt == 0:
+            self._retryDelaysMs.clear()
             return
         attempt = self._retryAttempt
         self._retryAttempt = 0
+        self._retryDelaysMs.clear()
         self._emit(
             {
                 "type": "auto_retry_end",
@@ -4375,6 +4391,7 @@ class AgentSession:
         if self._retryAttempt > 0:
             self._emit({"type": "auto_retry_end", "success": False, "attempt": self._retryAttempt, "finalError": error})
             self._retryAttempt = 0
+        self._retryDelaysMs.clear()
 
     def _summarizationRetryCallbacks(self, source: dict[str, str]) -> RetryCallbacks:
         return RetryCallbacks(
@@ -4451,6 +4468,7 @@ class AgentSession:
             observe("provider_retry_stopped", request_id=message.requestId, reason="retry_delay_limit",
                     retry_source=source, delay_ms=message.retryAfterMs)
             return False
+        self._retryDelaysMs.append(int(delay_ms))
         self._emit(
             {
                 "type": "auto_retry_start",

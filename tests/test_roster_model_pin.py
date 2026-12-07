@@ -112,7 +112,13 @@ def test_create_sister_accepts_safe_names_including_dotted_and_prefixed(tmp_path
 def test_describe_handles_non_utf8_describe_md_without_crashing(tmp_path):
     sister_dir = tmp_path / "10032"
     sister_dir.mkdir()
+    # GBK / GB18030 files auto-decode cleanly so Windows Notepad edits work out of the box.
     (sister_dir / "DESCRIBE.md").write_bytes("---\ndescription: 中文简介\n---\n性格设定\n".encode("gbk"))
     desc, body = roster.describe("10032", root=str(tmp_path))
-    assert desc and "DESCRIBE.md could not be read" in desc
-    assert body is None
+    assert desc == "中文简介"
+    assert body == "性格设定"
+    # Unsupported encodings (e.g. UTF-16) still degrade safely without crashing.
+    (sister_dir / "DESCRIBE.md").write_bytes("---\ndescription: 中文简介\n---\n性格设定\n".encode("utf-16"))
+    desc_bad, body_bad = roster.describe("10032", root=str(tmp_path))
+    assert desc_bad and "DESCRIBE.md could not be read" in desc_bad
+    assert body_bad is None

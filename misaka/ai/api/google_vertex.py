@@ -85,7 +85,11 @@ from misaka.ai.types import (
     Usage,
     UsageCost,
 )
-from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
+from misaka.ai.utils.diagnostics import (
+    callProviderCallback,
+    recordProviderFailure,
+    trackProviderRequest,
+)
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.headers import providerHeadersToRecord
 from misaka.ai.utils.pi_user_agent import getPiUserAgent
@@ -98,7 +102,7 @@ from misaka.ai.utils.transcript import (
     getInitialSystemMessage,
 )
 from misaka.utils.js import UNDEFINED, jsonStringify, jsString, jsTrim, nullishCoalesce
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 
 class _GoogleVertexThinkingOptions(TypedDict, total=False):
@@ -168,6 +172,10 @@ def stream(
             stopReason="pending",
             timestamp=time.time_ns() // 1_000_000,
         )
+        client: Any = None
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
         try:
             apiKey = _resolveApiKey(options)
             # Create the client using either a Vertex API key, if provided, or ADC with project and location
@@ -184,13 +192,15 @@ def stream(
             )
             params = _buildParams(model, normalizedContext, options)
             onPayload = _option(options, "onPayload")
-            nextParams = await maybe_await(onPayload(params, model)) if onPayload else None
+            nextParams = await callProviderCallback("onPayload", onPayload, params, model) if onPayload else None
             if nextParams is not None:
                 params = nextParams
+            stage = "connect"
             googleStream = await _await_with_signal(
                 retryGoogleRequest(lambda: open_google_stream(client, params), options), _option(options, "signal")
             )
 
+            stage = "response_headers"
             stream.push(StartEvent(partial=output))
             currentBlock: TextContent | ThinkingContent | None = None
             blocks = output.content
@@ -198,11 +208,12 @@ def stream(
             def blockIndex() -> int:
                 return len(blocks) - 1
 
+            stage = "stream_read"
             onProviderStreamEvent = _option(options, "onProviderStreamEvent")
             async with contextlib.aclosing(iterate_google_stream(googleStream, _option(options, "signal"))) as chunks:
                 async for chunk in chunks:
                     if onProviderStreamEvent:
-                        await maybe_await(onProviderStreamEvent(chunk, model))
+                        await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, chunk, model)
                     # Vertex uses the same @google/genai GenerateContentResponse type as Gemini.
                     # responseId is documented there as an output-only identifier for each response.
                     output.responseId = output.responseId or coalesce_attr(chunk, "response_id", "responseId")
@@ -386,15 +397,17 @@ def stream(
                 )
                 raise RuntimeError(errorMessage)
 
+            stage = "close"
             stream.push(DoneEvent(reason=output.stopReason, message=output))
             stream.end()
         except Exception as error:  # noqa: BLE001 - every failure becomes the stream's error event
             output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
             output.errorMessage = format_google_error(error)
-            recordEmptyProviderFailureDiagnostic(output, error)
+            recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:
+            tracker.__exit__(None, None, None)
             await close_client(client)
 
     spawn_stream_task(run(), stream=stream)

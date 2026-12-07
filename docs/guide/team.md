@@ -38,13 +38,19 @@ from somewhere else.
 
 Run setup, `misaka create`, and the Last Order window in a regular terminal for the Windows
 account that uses the profiles. An elevated process shows the target directory and asks before
-creating a Sister, even when that directory already exists. The default is No. First-run setup
-asks before initializing a new Sister directory. A noninteractive `misaka create` from an
-elevated process exits before creating the Sister.
+creating a Sister; if you confirm continuing there, MISAKA automatically grants read/write
+access back to your Windows account so Explorer and Obsidian can open the profile.
 
-If Explorer can see a Sister's name but cannot open her directory, check that
-account's access. Explorer usually runs with a standard access token, even for an account
-in Administrators. The folder's owner alone does not establish who can read it.
+If an older Sister folder cannot be opened in File Explorer or Obsidian, you do not need to
+type manual system commands:
+
+- **In Last Order's chat**: simply tell Last Order that the Sister folder cannot be opened, and
+  confirm when she offers to run the built-in permission repair tool (click **Yes** if Windows
+  shows a UAC prompt).
+- **In a terminal**: run `misaka doctor --fix-permissions` (strictly scoped to your MISAKA home
+  directory; triggers a standard Windows UAC confirmation if needed).
+
+If you prefer manual inspection or repair via PowerShell and `icacls` (advanced fallback):
 
 1. In **regular PowerShell**, run the following for one affected Sister. Replace `Ms.Katie`
    with her real name and use the configured folder if your Misaka home is elsewhere.

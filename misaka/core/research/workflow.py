@@ -2586,15 +2586,27 @@ async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=
 
 
 async def _drive_run(con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session):
+    from misaka.core.research import recovery
     from misaka.core.runtime_trace import scope_event
 
     run_id = run["id"]
     if not os.path.isdir(run["workspace"]):
         raise RuntimeError(f"The research run's project folder no longer exists: {run['workspace']}")
+    takeover = await recovery.verify_takeover(con, run_id)
+    if not takeover.ok:
+        raise RuntimeError(takeover.message or f"Research run {run_id} cannot be safely taken over right now.")
     driver_lock = f"driver:{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(3)}"
-    if not runs.acquire_driver(con, run_id, driver_lock):
-        raise RuntimeError(f"Research run {run_id} is already being driven by another process "
-                           f"(lease {run['driver_lock']}); wait for it or stop that process.")
+    if not runs.acquire_driver(
+        con,
+        run_id,
+        driver_lock,
+        expected_lock=takeover.expected_lock,
+        expected_root_session=takeover.expected_root_session,
+        expected_claims=takeover.expected_claims,
+        verified_stale_lock=takeover.verified_stale_lock,
+    ):
+        raise RuntimeError(f"Research run {run_id} changed ownership before the driver lease was acquired; "
+                           "keeping existing state untouched.")
     cfg = dict(cfg)
     halts = {"stopped": "The user requested a stop.", "budget": "The run reached research.token_cap; raise it and resume the run to go on."}
     window = root_runner = root_context = None

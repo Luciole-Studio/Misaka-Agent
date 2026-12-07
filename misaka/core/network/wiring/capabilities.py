@@ -91,8 +91,13 @@ class SisterCapabilitiesPart:
         else:
             sections.pop("workflow", None)
         try:
-            compact = ([coordinator_profile(entry) for entry in self.catalog]
-                       if self.catalog is not None else routing_catalog())
+            from misaka.core.network import roster as roster_mod
+
+            compact = (
+                [coordinator_profile(entry, root=roster_mod.profile_root()) for entry in self.catalog]
+                if self.catalog is not None
+                else routing_catalog()
+            )
         except ProfilePermissionError:
             sections["sister_capabilities"] = "The Sister catalog is unavailable: permission denied listing profiles."
             return
@@ -100,7 +105,10 @@ class SisterCapabilitiesPart:
             compact = [entry for entry in compact if entry["id"] != self.sister_id]
         sections["sister_capabilities"] = (
             "## Sister capability profiles\n"
-            "Choose collaborators by fit. profile_preview shows up to 200 characters from the Sister's introduction. "
+            "Choose collaborators by fit. `summary` is an automatically maintained routing card for quick delegation only. "
+            "Whenever assignment is uncertain, or the user asks you to inspect, evaluate, or verify edits to a Sister's "
+            "`DESCRIBE.md` or `SOUL.md`, always call `misaka_sister_view` to read her current files from the registered "
+            "profile directory — never guess from the summary and never read same-named files from the workspace. "
             "Query live task state separately; this catalog is not a busy/idle report.\n"
             + prompt_guard.untrusted("sister-capabilities", json.dumps(compact, ensure_ascii=False)))
 

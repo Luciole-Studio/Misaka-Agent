@@ -952,6 +952,12 @@ def main(argv=None):
 
         _parser(extensions.commands()).parse_args(argv)
     parsed = _parser().parse_args(argv) if argv[:1] in (["create"], ["setup"]) else None
+    if parsed is not None and parsed.cmd == "create" and getattr(parsed, "sid", None):
+        from misaka.core.network import roster
+
+        if problem := roster._creation_problem(parsed.sid, roster.profile_root()):
+            print(problem)
+            sys.exit(1)
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if profile_creation := _profile_creation_notice(argv, parsed, interactive):
         from misaka.core.network import roster
@@ -973,9 +979,6 @@ def _profile_creation_notice(argv, parsed, interactive):
     from misaka.core.network import roster
 
     root = roster.profile_root()
-    if (parsed is not None and parsed.cmd == "create" and getattr(parsed, "sid", None)
-            and os.path.exists(root) and roster._creation_problem(parsed.sid, root)):
-        return None
     # `create` and noninteractive setup can refuse before any initialization. An interactive
     # wizard with existing profiles asks only if the user reaches the Sister creation step.
     if bare or (interactive and parsed.cmd == "setup"):

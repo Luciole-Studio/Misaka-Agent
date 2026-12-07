@@ -443,21 +443,73 @@ def _normalized_diagnostics(value: Any) -> tuple[tuple[Any, ...], ...]:
     return tuple(out)
 
 
+def _message_identifier(message: Any, field: str, diag_key: str) -> str | None:
+    direct = read_field(message, field)
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    diagnostics = read_field(message, "diagnostics")
+    if isinstance(diagnostics, (list, tuple)):
+        for item in diagnostics:
+            val = read_field(read_field(item, "details"), diag_key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
+def _normalized_content(value: Any) -> Any:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, (list, tuple)):
+        return value
+    normalized = []
+    for block in value:
+        if isinstance(block, str):
+            normalized.append(("str", block))
+        elif isinstance(block, Mapping):
+            normalized.append(tuple(sorted((k, _normalized_content(v)) for k, v in block.items() if v is not None)))
+        elif hasattr(block, "model_dump"):
+            dumped = block.model_dump(mode="json", exclude_none=True)
+            normalized.append(tuple(sorted((k, _normalized_content(v)) for k, v in dumped.items())))
+        else:
+            normalized.append(repr(block))
+    return tuple(normalized)
+
+
+def _same_failed_assistant_message(candidate: Any, target: Any) -> bool:
+    if _message_role(candidate) != "assistant" or read_field(candidate, "stopReason") != "error":
+        return False
+    # Priority 1: request ID; Priority 2: response ID.
+    # If one side lacks requestId, fall through to check responseId; if no shared ID exists
+    # while either side carried an ID, conservatively return False so distinct turns never merge.
+    saw_one_sided_id = False
+    for id_field, diag_key in (("requestId", "request_id"), ("responseId", "response_id")):
+        c_id = _message_identifier(candidate, id_field, diag_key)
+        t_id = _message_identifier(target, id_field, diag_key)
+        if c_id is not None and t_id is not None:
+            return c_id == t_id
+        if c_id is not None or t_id is not None:
+            saw_one_sided_id = True
+    if saw_one_sided_id:
+        return False
+    # Fallback for legacy records without IDs: require full visible content, timestamp, error, and diagnostics to match.
+    target_ts = read_field(target, "timestamp")
+    if target_ts is None or read_field(candidate, "timestamp") != target_ts:
+        return False
+    return (
+        read_field(candidate, "errorMessage") == read_field(target, "errorMessage")
+        and _normalized_diagnostics(read_field(candidate, "diagnostics"))
+        == _normalized_diagnostics(read_field(target, "diagnostics"))
+        and _normalized_content(read_field(candidate, "content"))
+        == _normalized_content(read_field(target, "content"))
+    )
+
+
 def _message_in_compaction_context(context: list[SessionEntry], target_message: Any) -> bool:
-    target_ts = read_field(target_message, "timestamp")
-    target_err = read_field(target_message, "errorMessage")
-    target_diag = _normalized_diagnostics(read_field(target_message, "diagnostics"))
     for entry in context:
         if entry.get("type") != "compaction":
             continue
         for message in entry.get("contextMessages") or ():
-            if (
-                _message_role(message) == "assistant"
-                and read_field(message, "stopReason") == "error"
-                and read_field(message, "timestamp") == target_ts
-                and read_field(message, "errorMessage") == target_err
-                and _normalized_diagnostics(read_field(message, "diagnostics")) == target_diag
-            ):
+            if _same_failed_assistant_message(message, target_message):
                 return True
     return False
 
@@ -488,12 +540,36 @@ def buildDisplayEntries(
             and all(entry is not last_turn for entry in context)
             and not _message_in_compaction_context(context, last_message)
         ):
-            compaction_index = next(
-                (i for i in range(len(context) - 1, -1, -1) if context[i].get("type") == "compaction"),
-                -1,
-            )
-            context.insert(compaction_index + 1, last_turn)
+            context.append(last_turn)
     return context
+
+
+def partitionCompactionDisplayEntries(
+    display_entries: list[SessionEntry],
+    branch: list[SessionEntry],
+) -> tuple[list[SessionEntry], list[SessionEntry]]:
+    """Split non-contextMessages compaction display entries into (before_summary, after_summary).
+
+    Kept messages from before compaction remain before the summary in original order; entries after
+    compaction and any pruned final error restored by ``buildDisplayEntries`` render after the summary.
+    """
+    if not display_entries or read_field(display_entries[0], "type") != "compaction":
+        return display_entries, []
+    compaction_id = read_field(display_entries[0], "id")
+    compaction_index = next(
+        (i for i, entry in enumerate(branch) if read_field(entry, "id") == compaction_id),
+        -1,
+    )
+    after_ids = {read_field(entry, "id") for entry in branch[compaction_index + 1 :]} if compaction_index >= 0 else set()
+    context_ids = {read_field(entry, "id") for entry in _context_entries_from_path(branch)}
+    before, after = [], []
+    for entry in display_entries[1:]:
+        entry_id = read_field(entry, "id")
+        if entry_id in after_ids or entry_id not in context_ids:
+            after.append(entry)
+        else:
+            before.append(entry)
+    return before, after
 
 
 def projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | None) -> list[AgentMessage]:
@@ -1901,6 +1977,7 @@ __all__ = [
     "buildContextEntries",
     "buildDisplayEntries",
     "buildSessionContext",
+    "partitionCompactionDisplayEntries",
     "sessionEntryToContextMessages",
     "sessions_root_of",
 ]

@@ -43,7 +43,11 @@ from misaka.ai.types import (
     Usage,
     UsageCost,
 )
-from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
+from misaka.ai.utils.diagnostics import (
+    callProviderCallback,
+    recordProviderFailure,
+    trackProviderRequest,
+)
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.headers import headersToRecord
@@ -56,7 +60,7 @@ from misaka.ai.utils.transcript import (
     resolveTranscriptTools,
 )
 from misaka.utils.js import UNDEFINED, nullishCoalesce
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 _OPENAI_TOOL_CALL_PROVIDERS = {"openai", "openai-codex", "opencode"}
 # OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
@@ -223,6 +227,9 @@ def stream(
             timestamp=time.time_ns() // 1_000_000,
         )
         client: Any = None
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
 
         try:
             # Create OpenAI client
@@ -249,7 +256,7 @@ def stream(
                 configurationUpdateEffort,
             )
             onPayload = _option(options, "onPayload")
-            nextParams = await maybe_await(onPayload(params, model)) if onPayload else None
+            nextParams = await callProviderCallback("onPayload", onPayload, params, model) if onPayload else None
             if nextParams is not None:
                 params = nextParams
             requestOptions = {
@@ -257,6 +264,7 @@ def stream(
                 **({"timeout": _option(options, "timeoutMs")} if _option(options, "timeoutMs") is not None else {}),
                 "maxRetries": 0,
             }
+            stage = "connect"
             openaiStream, response = await retryProviderRequest(
                 lambda: _openai_sdk._create_with_response(client, "responses", params, requestOptions, requestHeaders),
                 {
@@ -265,13 +273,18 @@ def stream(
                     "signal": _option(options, "signal"),
                 },
             )
+            stage = "response_headers"
             onResponse = _option(options, "onResponse")
             if onResponse:
-                await maybe_await(
-                    onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model)
+                await callProviderCallback(
+                    "onResponse",
+                    onResponse,
+                    {"status": response.status_code, "headers": headersToRecord(response.headers)},
+                    model,
                 )
             stream.push(StartEvent(partial=output))
 
+            stage = "stream_read"
             async with contextlib.aclosing(_openai_sdk._iterate_stream(openaiStream, _option(options, "signal"))) as events:
                 await processResponsesStream(
                     events,
@@ -288,6 +301,7 @@ def stream(
                     },
                 )
 
+            stage = "close"
             if signal_aborted(_option(options, "signal")):
                 raise RuntimeError("Request was aborted")
 
@@ -310,10 +324,11 @@ def stream(
                 if "subscription_sharing_usage_limit_exceeded" in errorMessage
                 else errorMessage
             )
-            recordEmptyProviderFailureDiagnostic(output, error)
+            recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:
+            tracker.__exit__(None, None, None)
             await _openai_sdk._close_client(client)
 
     spawn_stream_task(run(), stream=stream)

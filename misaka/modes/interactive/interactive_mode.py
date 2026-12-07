@@ -3355,6 +3355,10 @@ class InteractiveMode:
                     )
                     self.ui.requestRender()
                 elif entryType == "compaction":
+                    from misaka.core.session_manager import (
+                        partitionCompactionDisplayEntries,
+                    )
+
                     entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "id") != entryId:
                         return
@@ -3365,13 +3369,11 @@ class InteractiveMode:
                         -1,
                     )
                     entriesAfterCompaction = {read_field(branchEntry, "id") for branchEntry in branch[compactionIndex + 1 :]}
-                    retainedEntries = entries[1:]
                     if read_field(entry, "contextMessages") is not None:
                         self.renderSessionEntries(entries)
                     else:
-                        self.renderSessionEntries(
-                            [retained for retained in retainedEntries if read_field(retained, "id") not in entriesAfterCompaction]
-                        )
+                        beforeSummary, afterSummary = partitionCompactionDisplayEntries(entries, branch)
+                        self.renderSessionEntries(beforeSummary)
                         self.addMessageToChat(
                             createCompactionSummaryMessage(
                                 read_field(entry, "summary"), read_field(entry, "tokensBefore"), read_field(entry, "timestamp")
@@ -3381,9 +3383,7 @@ class InteractiveMode:
                             self.addCompactionCostNotice(
                                 {"type": "compaction_cost", "kind": "compaction", "usage": read_field(entry, "usage")}
                             )
-                        self.renderSessionEntries(
-                            [retained for retained in retainedEntries if read_field(retained, "id") in entriesAfterCompaction]
-                        )
+                        self.renderSessionEntries(afterSummary)
                     for afterId in entriesAfterCompaction:
                         self.entriesRenderedByBoundaryCompaction.add(afterId)
                     self.footer.invalidate()
@@ -3592,6 +3592,10 @@ class InteractiveMode:
                     else:
                         self.showStatus("Auto-compaction cancelled")
                 elif result:
+                    from misaka.core.session_manager import (
+                        partitionCompactionDisplayEntries,
+                    )
+
                     entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "type") != "compaction":
                         raise RuntimeError("Completed compaction is missing from the session context")
@@ -3599,9 +3603,13 @@ class InteractiveMode:
                     if read_field(entries[0], "contextMessages") is not None:
                         self.renderSessionEntries(entries)
                     else:
-                        # The latest compaction is prepended for model context; append it below at its chronological
-                        # position.
-                        self.renderSessionEntries(entries[1:])
+                        getBranch = getattr(self.sessionManager, "getBranch", None)
+                        beforeSummary, afterSummary = (
+                            partitionCompactionDisplayEntries(entries, getBranch())
+                            if callable(getBranch)
+                            else (entries[1:], [])
+                        )
+                        self.renderSessionEntries(beforeSummary)
                         self.addMessageToChat(
                             createCompactionSummaryMessage(
                                 read_field(result, "summary"),
@@ -3613,6 +3621,8 @@ class InteractiveMode:
                             self.addCompactionCostNotice(
                                 {"type": "compaction_cost", "kind": "compaction", "usage": read_field(result, "usage")}
                             )
+                        if afterSummary:
+                            self.renderSessionEntries(afterSummary)
                     self.footer.invalidate()
                 elif read_field(event, "errorMessage"):
                     if read_field(event, "reason") == "manual":

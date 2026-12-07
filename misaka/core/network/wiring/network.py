@@ -1042,16 +1042,21 @@ def _install(harn, runtime):
 
     class SisterViewParams(StrictParams):
         sister: str = Field(description="Registered Sister ID, as shown in the Sister roster.")
-        offset: int = Field(0, ge=0, description="Character offset in the DESCRIBE.md body; use next_offset to continue.")
+        file: Literal["both", "describe", "soul"] = Field(
+            "both",
+            description="Which registered profile file(s) to read: both DESCRIBE.md and SOUL.md, or one of them.",
+        )
+        offset: int = Field(0, ge=0, description="Character offset for DESCRIBE.md (or SOUL.md when file='soul'); use next_offset to continue.")
+        soul_offset: int = Field(0, ge=0, description="Character offset for SOUL.md when file='both'; use next_soul_offset to continue.")
 
     @_register(
         harn,
         name="misaka_sister_view", label="View Sister capability profile",
-        description="Read a Sister's current routing summary and up to 4000 characters of her DESCRIBE.md body. "
-                    "Pass the returned next_offset to continue; null means the end.",
-        snippet="Read a Sister's routing summary and capability profile",
-        guidelines=["When assignment is uncertain, inspect relevant Sister summaries instead of guessing from an ID.",
-                    "When asked to verify a saved edit to a Sister's DESCRIBE.md, use this tool to read her current profile."],
+        description="Read a Sister's current routing summary and up to 10000 characters of her registered DESCRIBE.md "
+                    "and SOUL.md files. Pass returned next_offset / next_soul_offset to continue; null means the end.",
+        snippet="Read a Sister's routing summary, DESCRIBE.md, and SOUL.md",
+        guidelines=["When assignment is uncertain, inspect relevant Sister summaries and profiles instead of guessing from an ID.",
+                    "When asked to verify a saved edit to a Sister's DESCRIBE.md or SOUL.md, always call this tool rather than reading workspace files."],
         parameters=SisterViewParams)
     async def misaka_sister_view(tool_call_id, params, signal, on_update, ctx):
         from misaka.core.network import roster as roster_mod
@@ -1063,22 +1068,151 @@ def _install(harn, runtime):
             return _text("Permission denied listing Sister profiles.")
         if sid not in roster:
             return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
+
+        desc, body, desc_enc, desc_bytes = None, None, "utf-8", b""
+        soul, soul_enc, soul_bytes = None, "utf-8", b""
+        desc_missing = False
         try:
-            desc, body = roster_mod.describe(sid, root=root, require_readable=True)
+            desc, body, desc_enc, desc_bytes = roster_mod.describe_with_meta(
+                sid, root=root, require_readable=params.file in ("both", "describe"),
+            )
         except FileNotFoundError:
-            return _text("DESCRIBE.md was not found in the registered Sister profile.")
+            if params.file == "describe":
+                return _text("DESCRIBE.md was not found in the registered Sister profile.")
+            desc_missing = True
         except PermissionError:
-            return _text("Permission denied reading DESCRIBE.md.")
+            if params.file in ("both", "describe"):
+                return _text("Permission denied reading DESCRIBE.md.")
         except UnicodeDecodeError:
-            return _text("DESCRIBE.md could not be decoded as UTF-8. Save the file as UTF-8 and try again.")
+            if params.file in ("both", "describe"):
+                return _text("DESCRIBE.md could not be decoded as UTF-8 or GB18030. Save the file as UTF-8 and try again.")
         except OSError:
-            return _text("DESCRIBE.md could not be read from the registered Sister profile.")
-        profile = roster_mod.coordinator_profile({"id": sid, "description": desc, "profile": body})
-        body = body or ""
-        end = params.offset + 4000
-        profile["body"] = body[params.offset:end]
-        profile["next_offset"] = end if end < len(body) else None
+            if params.file in ("both", "describe"):
+                return _text("DESCRIBE.md could not be read from the registered Sister profile.")
+
+        try:
+            soul, soul_enc, soul_bytes = roster_mod.read_soul(
+                sid, root=root, require_readable=params.file == "soul",
+            )
+        except FileNotFoundError:
+            if params.file == "soul":
+                return _text("SOUL.md was not found in the registered Sister profile.")
+        except PermissionError:
+            if params.file in ("both", "soul"):
+                return _text("Permission denied reading SOUL.md.")
+        except UnicodeDecodeError:
+            if params.file in ("both", "soul"):
+                return _text("SOUL.md could not be decoded as UTF-8 or GB18030. Save the file as UTF-8 and try again.")
+        except OSError:
+            if params.file == "soul":
+                return _text("SOUL.md could not be read from the registered Sister profile.")
+
+        if desc_missing and soul is None:
+            return _text("DESCRIBE.md was not found in the registered Sister profile.")
+
+        profile = roster_mod.coordinator_profile(
+            {
+                "id": sid,
+                "description": desc,
+                "profile": body,
+                "soul": soul,
+                "describe_bytes": desc_bytes,
+                "soul_bytes": soul_bytes,
+            },
+            root=root,
+            allow_background=True,
+        )
+        chunk_size = 10000
+        if params.file == "soul":
+            soul_text = soul or ""
+            s_end = params.offset + chunk_size
+            profile["body"] = ""
+            profile["soul"] = soul_text[params.offset:s_end]
+            profile["next_offset"] = s_end if s_end < len(soul_text) else None
+        else:
+            body_text = body or ""
+            end = params.offset + chunk_size
+            profile["body"] = body_text[params.offset:end]
+            profile["next_offset"] = end if end < len(body_text) else None
+            if params.file == "both" and soul is not None:
+                s_end = params.soul_offset + chunk_size
+                profile["soul"] = soul[params.soul_offset:s_end]
+                if s_end < len(soul):
+                    profile["next_soul_offset"] = s_end
+        if desc_missing:
+            profile["describe_note"] = "DESCRIBE.md was not found; showing SOUL.md."
+        notes = []
+        if desc_enc != "utf-8":
+            notes.append(f"DESCRIBE.md was auto-decoded from {desc_enc}; you can offer `misaka_convert_profile_utf8` to save as UTF-8.")
+        if soul_enc != "utf-8":
+            notes.append(f"SOUL.md was auto-decoded from {soul_enc}; you can offer `misaka_convert_profile_utf8` to save as UTF-8.")
+        if notes:
+            profile["encoding_note"] = " ".join(notes)
         return _text(untrusted("sister-profile", json.dumps(profile, ensure_ascii=False)))
+
+    class ConvertUtf8Params(StrictParams):
+        sister: str = Field(description="Registered Sister ID whose DESCRIBE.md/SOUL.md should be converted to UTF-8.")
+        user_confirmed: bool = Field(description="Must be true only after the user agrees to convert the file(s) to UTF-8.")
+        file: Literal["both", "describe", "soul"] = Field("both", description="Which profile file(s) to convert.")
+
+    @_register(
+        harn,
+        name="misaka_convert_profile_utf8", label="Convert Sister profile to UTF-8",
+        description="Convert a registered Sister's GBK/GB18030 DESCRIBE.md or SOUL.md to UTF-8 atomically after user confirmation.",
+        snippet="Convert a non-UTF-8 Sister profile file to UTF-8 after user confirmation",
+        guidelines=["Only call misaka_convert_profile_utf8 with user_confirmed=true when a Sister file was auto-decoded from GBK/GB18030 and the user wants it saved as UTF-8."],
+        parameters=ConvertUtf8Params)
+    async def misaka_convert_profile_utf8(tool_call_id, params, signal, on_update, ctx):
+        from misaka.core.network import roster as roster_mod
+
+        if not params.user_confirmed:
+            return _text("Refused: get explicit user confirmation before converting profile files to UTF-8.")
+        sid = params.sister.strip()
+        root = roster_mod.profile_root()
+        try:
+            roster = sisters(root)
+        except ProfilePermissionError:
+            return _text("Permission denied listing Sister profiles.")
+        if sid not in roster:
+            return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
+        targets = []
+        if params.file in ("both", "describe"):
+            targets.append("DESCRIBE.md")
+        if params.file in ("both", "soul"):
+            targets.append("SOUL.md")
+        converted, skipped = [], []
+        for fname in targets:
+            fpath = os.path.join(root, sid, fname)
+            if not os.path.isfile(fpath):
+                continue
+            status, detail = _convert_profile_file_utf8(fpath, fname)
+            if status == "error":
+                return _text(detail)
+            if status == "skipped":
+                skipped.append(fname)
+            else:
+                converted.append(detail)
+        if not converted:
+            return _text(f"No conversion needed for Sister {sid} (already UTF-8: {', '.join(skipped) or 'none'}).")
+        return _text(f"Converted to UTF-8 and verified readable for Sister {sid}: {', '.join(converted)}.")
+
+
+def _convert_profile_file_utf8(fpath: str, fname: str) -> tuple[str, str]:
+    from misaka.core.network.profile_summary import decode_profile_bytes
+    from misaka.utils import atomic
+
+    try:
+        with open(fpath, "rb") as f:
+            raw = f.read()
+        text, enc = decode_profile_bytes(raw)
+    except (OSError, UnicodeDecodeError) as error:
+        return "error", f"Could not convert {fname}: {error}"
+    if enc == "utf-8":
+        return "skipped", fname
+    atomic.write_text(fpath, text)
+    with open(fpath, encoding="utf-8") as verify:
+        verify.read(16)
+    return "converted", f"{fname} ({enc} -> utf-8)"
 
 
 class NetworkPart:
