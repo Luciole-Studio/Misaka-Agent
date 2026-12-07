@@ -847,6 +847,11 @@ def limits(run):
         return dict(DEFAULT_LIMITS)
 
 
+def keeps_manual_approval(run):
+    """Legacy runs without an explicit choice keep the saved approval step."""
+    return limits(run).get("plan_approval", True) is True
+
+
 def diagnostics_enabled(run):
     return run is not None and limits(run).get("diagnostics", False)
 
@@ -1071,10 +1076,21 @@ def _resume(con, run_id, *, driver_lock, clarification):
                    run_path(current, f"clarification-{n}.md"), clarification + "\n")
         con.execute("UPDATE research_runs SET question=question||? WHERE id=?",
                     (f"\n\nUser clarification: {clarification}", run_id))
+    manual_approval = keeps_manual_approval(current)
     for branch in nodes(con, run_id):
-        round, previous = current_plan(con, run_id, branch["id"])
+        nid = branch["id"]
+        saved = current_plan(con, run_id, nid)
+        round, previous = saved
         if previous and previous["payload"].get("status") == "clarify":
-            delete_action(con, run_id, branch["id"], plan_key(round))
+            delete_action(con, run_id, nid, plan_key(round))
+        elif (
+            branch["status"] == "planning" and manual_approval
+            and plan_pending_approval(con, run_id, nid, current=saved, planning=True)
+        ):
+            con.execute(
+                "UPDATE research_execution SET status='awaiting_approval',updated_at=? WHERE id=?",
+                (int(time.time()), nid),
+            )
     reopen_cards(con, run_id, resume_retry_stops=True)
     # A plan already waiting for a decision must still wait if the default changed during downtime.
     con.execute(
@@ -2032,6 +2048,19 @@ def plan_started(con, run_id, node_id, *, current=None):
     round, plan = current if current is not None else current_plan(con, run_id, node_id)
     start = action(con, run_id, node_id, start_key(round)) if round else None
     return bool(plan and start and start["payload"].get("plan_tool_call_id") == plan["tool_call_id"])
+
+
+def plan_pending_approval(con, run_id, node_id, *, current, planning=False):
+    """A ready plan without a decision. Legacy planning rows must not have submitted cards."""
+    round, plan = current
+    if not plan or plan["payload"].get("status") != "ready":
+        return False
+    if plan_started(con, run_id, node_id, current=current) or skipped(con, run_id, node_id):
+        return False
+    return not planning or con.execute(
+        "SELECT 1 FROM research_cards WHERE run_id=? AND branch_id=? AND kind='research' AND round=? LIMIT 1",
+        (run_id, node_id, round),
+    ).fetchone() is None
 
 
 def reframe(con, run_id, node, question):

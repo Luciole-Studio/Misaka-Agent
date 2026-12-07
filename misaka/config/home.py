@@ -68,6 +68,7 @@ LAYOUT: dict[str, Entry] = {
     "spaces": Entry("state/spaces.json", "state"),
     "trust": Entry("state/trust.json", "state"),
     "models_store": Entry("state/models-store.json", "state"),
+    "sister_summaries": Entry("state/sister-summaries.json", "state", 0o600),
     "sessions": Entry("state/sessions", "state"),
     "tasks_root": Entry("state/tasks", "state"),
     "input_history": Entry("state/input-history", "state"),
@@ -99,11 +100,18 @@ LAYOUT: dict[str, Entry] = {
     "web_logs": Entry("logs/web", "logs"),
     "moa_traces": Entry("logs/moa-traces", "logs"),
     "runtime_traces": Entry("state/runtime-traces", "state", 0o700),
+    "provider_failure_receipts": Entry("state/provider-failure-receipts.jsonl", "state", 0o600),
     "net_sock": Entry("run/net.sock", "run"),
     "net_snapshot": Entry("run/net.json", "run"),
     "locks": Entry("run/locks", "run"),
     "skills_lock": Entry("run/skills-write.lock", "run"),
 }
+
+
+def configured_root() -> Path:
+    """The configured spelling of the home, before resolving links."""
+    override = os.environ.get(ENV_HOME, "").strip()
+    return Path(override).expanduser() if override else Path.home() / DIR_NAME
 
 
 def home() -> Path:
@@ -112,8 +120,7 @@ def home() -> Path:
     Canonical (symlinks resolved), so every path derived from it compares equal to the
     ``realpath`` of the same file -- which is what the workspace and trust checks compare against.
     """
-    override = os.environ.get(ENV_HOME, "").strip()
-    return Path(os.path.realpath(Path(override).expanduser() if override else Path.home() / DIR_NAME))
+    return Path(os.path.realpath(configured_root()))
 
 
 def path(name: str, role_dir: str | os.PathLike[str] | None = None) -> Path:

@@ -1003,12 +1003,14 @@ def _profile_creation_notice(argv, parsed, interactive):
 
 
 def _run(argv, parsed, *, profile_confirmation=None):
-    bootstrap.install(check_settings=argv[:1] not in (["setup"], ["update"], ["uninstall"]))
+    doctor = argv[:1] == ["doctor"]
+    bootstrap.install(check_settings=not doctor and argv[:1] not in (["setup"], ["update"], ["uninstall"]))
     from misaka.config import env as env_file
     from misaka.config.engine import configure_logging
-    home.ensure()
-    configure_logging()
-    env_file.load()
+    if not doctor:
+        home.ensure()
+        configure_logging()
+        env_file.load()
     if argv and argv[0] not in COMMANDS and argv[0] not in ("auth", "config") and not argv[0].startswith("-"):
         from misaka import extensions
         extension_command = extensions.commands().get(argv[0])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 
+import httpx
 import pytest
 
 from misaka.ai.api import openai_codex_responses
@@ -384,3 +385,291 @@ def test_dedup_falls_through_one_sided_request_id_to_matching_response_id():
     cand_only_req = _error_msg("Stream dropped", ts=5000, request_id="req-1")
     targ_no_id = _error_msg("Stream dropped", ts=5000)
     assert _same_failed_assistant_message(cand_only_req, targ_no_id) is False
+
+
+async def test_concurrent_receipts_follow_logical_request_before_message_has_id():
+    import asyncio
+
+    from misaka.ai.runtime_observation import observation_context
+    from misaka.ai.utils.diagnostics import enrichLatestFailureReceipt
+
+    first = _error_msg("proxy reset")
+    other = _error_msg("quota exhausted")
+    summary = _error_msg("summary connection lost")
+    ready = asyncio.Event()
+
+    async def first_window():
+        with observation_context(request_id="logical-a", session_id="window-a", role="last_order"):
+            with trackProviderRequest(first["provider"]):
+                recordProviderFailure(first, ConnectionResetError("proxy reset"), stage="connect",
+                                      request_id="wire-a")
+            ready.set()
+            await asyncio.sleep(0)
+
+    async def other_window():
+        await ready.wait()
+        with observation_context(request_id="logical-b", session_id="window-b", role="sisters/Ms.Katie"):
+            recordProviderFailure(other, RuntimeError("quota exhausted"), stage="response_headers", status_code=429)
+        with observation_context(request_id=None, session_id="window-a", role="last_order"):
+            recordProviderFailure(summary, ConnectionError("summary connection lost"), stage="connect")
+
+    await asyncio.gather(first_window(), other_window())
+    first["requestId"] = "logical-a"
+    other["requestId"] = "logical-b"
+    linked = enrichLatestFailureReceipt(
+        provider=first["provider"], request_id=first["requestId"], role="last_order", session_id="window-a",
+        attempts=2, retry_delays_ms=[100],
+    )
+
+    assert linked is not None
+    assert linked["request_id"] == "wire-a"
+    assert linked["role"] == "last_order"
+    assert linked["logical_request_id"] == "logical-a"
+    assert explainFailure(first)["receipt"]["session_id"] == "window-a"
+    assert explainFailure(other)["receipt"]["session_id"] == "window-b"
+    assert explainFailure(_error_msg("unrecorded"))["receipt"] is None
+
+
+async def test_receipt_keeps_provider_and_session_retry_delays_without_double_counting(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from misaka.ai.runtime_observation import observation_context
+    from misaka.ai.utils import diagnostics, provider_retry
+
+    transport = httpx.Request("POST", "https://provider.invalid/test")
+    reply = httpx.Response(503, request=transport, headers={"retry-after-ms": "17"})
+    failure = httpx.HTTPStatusError("unavailable", request=transport, response=reply)
+    request = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(provider_retry, "_abortableSleep", AsyncMock())
+    message = _error_msg("unavailable")
+    with (
+        observation_context(request_id="logical-ledger", session_id="session-ledger"),
+        trackProviderRequest(message["provider"]),
+    ):
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await provider_retry.retryProviderRequest(request, {"maxRetries": 1})
+        assert caught.value is failure
+        recordProviderFailure(message, caught.value, stage="response_headers")
+    assert request.await_count == 2
+    message["requestId"] = "logical-ledger"
+    kwargs = {
+        "provider": message["provider"], "request_id": message["requestId"], "session_id": "session-ledger",
+        "attempts": 2, "retry_delays_ms": [101],
+    }
+    for _ in range(2):
+        linked = diagnostics.enrichLatestFailureReceipt(**kwargs)
+        assert linked is not None
+        assert linked["provider_attempts"] == 2
+        assert linked["provider_retry_delays_ms"] == [17]
+        assert linked["session_retry_delays_ms"] == [101]
+        assert linked["attempts"] == 3
+        assert linked["retry_delays_ms"] == [101, 17]
+    assert len(recentFailureReceipts(provider=message["provider"])) == 1
+
+
+def test_conflicting_legacy_ids_do_not_claim_a_new_failure():
+    original = _error_msg("old policy failure", request_id="old-attempt", response_id="reused-response")
+    recordProviderFailure(original, RuntimeError("old policy failure"), stage="response_headers", status_code=403)
+    other = _error_msg("new connection failure", request_id="new-attempt", response_id="reused-response")
+    assert explainFailure(other)["receipt"] is None
+    assert explainFailure(original)["receipt"]["status_code"] == 403
+
+
+def test_persisted_logical_match_beats_an_unowned_in_memory_response_id():
+    from misaka.ai.runtime_observation import observation_context
+    from misaka.ai.utils import diagnostics
+
+    original = _error_msg("quota exhausted", response_id="reused")
+    with observation_context(request_id="logical-owner", session_id="known-owner"):
+        diagnostics.recordProviderFailure(original, RuntimeError("quota exhausted"), status_code=429)
+    with diagnostics._RECEIPTS_LOCK:
+        diagnostics._RECENT_RECEIPTS.clear()
+
+    stale = _error_msg("other window disconnected", response_id="reused")
+    diagnostics.recordProviderFailure(stale, ConnectionError("other window disconnected"))
+    original["requestId"] = "logical-owner"
+    assert explainFailure(original, session_id="known-owner")["receipt"]["status_code"] == 429
+    assert explainFailure(_error_msg("unknown", response_id="reused"))["receipt"] is None
+    repaired = diagnostics.enrichLatestFailureReceipt(
+        provider=original["provider"], request_id="logical-owner", response_id="reused",
+        session_id="known-owner", role="last_order", attempts=2,
+    )
+    assert repaired["logical_request_id"] == "logical-owner"
+    assert repaired["role"] == "last_order"
+
+
+def test_distinct_anonymous_receipts_in_the_same_millisecond_survive_reload(tmp_path, monkeypatch):
+    from misaka.ai.utils import diagnostics
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(diagnostics.time, "time_ns", lambda: 12_000_000)
+    for detail in ("first failure", "second failure"):
+        recordProviderFailure(_error_msg(detail), RuntimeError(detail), stage="connect")
+
+    with diagnostics._RECEIPTS_LOCK:
+        diagnostics._RECENT_RECEIPTS.clear()
+    reloaded = recentFailureReceipts(provider="openai-codex")
+    assert [receipt["error_message"] for receipt in reloaded] == ["first failure", "second failure"]
+
+
+def test_receipt_rollover_keeps_multiple_process_writes():
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    from misaka.config import home
+
+    path = home.path("provider_failure_receipts")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = [
+        {"receipt_id": f"old-{index}", "timestamp": index, "provider": "openai-codex", "error_message": "old"}
+        for index in range(40)
+    ]
+    path.write_text("".join(json.dumps(item) + "\n" for item in old), encoding="utf-8")
+    write = """\
+import logging
+import sys
+from misaka.ai.utils import diagnostics
+diagnostics._PERSIST_MAX_LINES = 40
+diagnostics._PERSIST_COMPACT_THRESHOLD = 45
+logging.disable(logging.CRITICAL)
+for index in range(6):
+    message = {"provider": "openai-codex", "model": "codex"}
+    diagnostics.recordProviderFailureReceipt(message, RuntimeError(f"{sys.argv[1]}-{index}"))
+"""
+    def run_writer(name):
+        return subprocess.run([sys.executable, "-B", "-c", write, name], capture_output=True, timeout=30, check=False)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for result in pool.map(run_writer, ("first", "second")):
+            assert result.returncode == 0, (result.stdout + result.stderr).decode("utf-8", errors="replace")
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert 40 <= len(records) <= 45
+    errors = {row["error_message"] for row in records}
+    assert {f"{name}-{index}" for name in ("first", "second") for index in range(6)} <= errors
+
+
+def test_receipt_redacts_quoted_fields_query_keys_and_basic_credentials():
+    detail = ('{"api_key": "quoted-value", "max_tokens": 4096, "access_token": "access-value"} '
+              'https://provider.invalid?key=query-key&token=query-token '
+              "Authorization: Basic YSBkdW1teSBjcmVkZW50aWFs "
+              "Authorization: Basic authentication failed with too many tokens")
+    recordProviderFailure(_error_msg(detail), RuntimeError(detail))
+    sanitized = recentFailureReceipts(provider="openai-codex")[-1]["error_message"]
+    for secret in ("quoted-value", "access-value", "query-key", "query-token", "YSBkdW1teSBjcmVkZW50aWFs"):
+        assert secret not in sanitized
+    assert '"max_tokens": 4096' in sanitized
+    assert "Authorization: Basic authentication failed with too many tokens" in sanitized
+
+
+def test_explanation_does_not_assume_delivery_or_billing_from_stage():
+    from misaka.ai.runtime_observation import observation_context
+
+    cases = [
+        ("payload", ProviderCallbackError("onPayload", ValueError("callback")), "prepare_payload", True),
+        ("response", ProviderCallbackError("onResponse", ValueError("callback")), "response_headers", False),
+        ("stream", ConnectionResetError("disconnected"), "stream_read", False),
+    ]
+    for request, error, stage, before_send in cases:
+        message = _error_msg(str(error), request_id=request)
+        with observation_context(request_id=request), trackProviderRequest(message["provider"]):
+            recordProviderFailure(message, error, stage=stage)
+        hint = explainFailure(message)["hint"]
+        assert ("尚未发出" in hint) is before_send
+        assert "已收到的文字仍在" not in hint
+
+
+def test_strict_image_and_classifier_results_can_record_failures():
+    from misaka.ai.types import AssistantImages, ClassifierResult
+
+    for result in (
+        AssistantImages(api="openrouter-images", provider="openrouter", model="image", output=[],
+                        stopReason="error", timestamp=1),
+        ClassifierResult(api="llama-cpp-classify", provider="llama-cpp", model="classify", answers={},
+                         stopReason="error", timestamp=2),
+    ):
+        error = ProviderCallbackError("onResponse", RuntimeError("local callback failed"))
+        recordProviderFailure(result, error, stage="response_headers")
+        receipt = recentFailureReceipts(provider=result.provider)[-1]
+        assert "diagnostics" not in result.model_dump()
+        assert receipt["category"] == "local_callback"
+        assert receipt["stage"] == "response_headers"
+        assert receipt["callback"] == "onResponse"
+
+
+async def test_failure_explanation_only_after_final_unaborted_agent_settled():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from misaka.modes.interactive.components.assistant_message import (
+        AssistantMessageComponent,
+    )
+    from misaka.modes.interactive.interactive_mode import InteractiveMode
+    from misaka.utils.ansi import stripAnsi
+
+    fake = SimpleNamespace(
+        isInitialized=True, footer=SimpleNamespace(invalidate=Mock()),
+        programStatus=SimpleNamespace(handleEvent=Mock()), streamingComponent=None,
+        ui=SimpleNamespace(requestRender=Mock()), showFailureExplanation=Mock(),
+        checkShutdownRequested=AsyncMock(), _lastFailedAssistantMessage=None,
+    )
+    error = _error_msg("401 Unauthorized")
+    await InteractiveMode.handleEvent(fake, {"type": "message_end", "message": error})
+    fake.showFailureExplanation.assert_not_called()
+    await InteractiveMode.handleEvent(fake, {"type": "agent_settled", "aborted": True})
+    fake.showFailureExplanation.assert_not_called()
+
+    await InteractiveMode.handleEvent(fake, {"type": "message_end", "message": error})
+    await InteractiveMode.handleEvent(fake, {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}})
+    await InteractiveMode.handleEvent(fake, {"type": "agent_settled"})
+    fake.showFailureExplanation.assert_not_called()
+
+    await InteractiveMode.handleEvent(fake, {"type": "message_end", "message": error})
+    await InteractiveMode.handleEvent(fake, {"type": "agent_settled"})
+    await InteractiveMode.handleEvent(fake, {"type": "agent_settled"})
+    fake.showFailureExplanation.assert_called_once_with(error)
+    rendered = stripAnsi("\n".join(AssistantMessageComponent(error).render(120))).strip()
+    assert rendered == "Error: 401 Unauthorized"
+
+
+async def test_local_callback_failure_does_not_start_threshold_compaction(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from misaka.core.agent_session import AgentSession
+
+    message = AssistantMessage.model_validate(_error_msg("onResponse failed"))
+    recordProviderFailure(message, ProviderCallbackError("onResponse", ValueError("bad response hook")),
+                          stage="response_headers")
+    manager = SessionManager.inMemory(str(tmp_path))
+    manager.appendMessage(message)
+    run_compaction = AsyncMock(return_value=False)
+    session = SimpleNamespace(
+        model=_codex_model(), settingsManager=SimpleNamespace(getCompactionSettings=lambda model: {"enabled": True}),
+        sessionManager=manager, _modelForMessage=lambda msg: _codex_model(),
+        _findPersistedMessageEntryId=lambda msg: None, _runAutoCompaction=run_compaction,
+        agent=SimpleNamespace(state=SimpleNamespace(messages=[UserMessage(content="x" * 80000, timestamp=1), message])),
+    )
+    assert await AgentSession._checkCompaction(session, message) is False
+    run_compaction.assert_not_awaited()
+
+
+def test_missing_compaction_branch_entry_keeps_visible_order():
+    one, two = {"type": "message", "id": "one"}, {"type": "message", "id": "two"}
+    shown = [{"type": "compaction", "id": "missing"}, two, one]
+    assert partitionCompactionDisplayEntries(shown, [one]) == ([two, one], [])
+
+
+def test_legacy_replies_normalize_nested_mappings_but_keep_explicit_null_arguments():
+    from collections import UserDict
+
+    from misaka.core.session_manager import _same_failed_assistant_message
+
+    def failure(arguments):
+        return _error_msg("disconnected", content=[{"type": "toolCall", "name": "inspect", "arguments": arguments}])
+
+    saved = failure({"filters": {"author": None, "tags": ["A"]}})
+    same = failure({"filters": UserDict({"author": None, "tags": ("A",)})})
+    different = failure({"filters": {"tags": ["A"]}})
+    assert _same_failed_assistant_message(saved, same)
+    assert not _same_failed_assistant_message(saved, different)

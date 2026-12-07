@@ -47,6 +47,7 @@ from misaka.agent.types import ThinkingLevel
 from misaka.ai.auth.types import AuthCheck, AuthOperationOptions, LoginOptions
 from misaka.ai.models import ModelsRefreshOptions
 from misaka.ai.types import ImageContent, Model
+from misaka.ai.utils.diagnostics import explainFailure
 from misaka.ai.utils.retry import isRetryableAssistantError
 from misaka.config import (
     APP_NAME,
@@ -815,6 +816,7 @@ class InteractiveMode:
         self.streamingComponent: AssistantMessageComponent | None = None
         self.entriesRenderedByBoundaryCompaction: set[str] = set()
         self.streamingMessage: Any = None
+        self._lastFailedAssistantMessage: Any | None = None
 
         # Tool execution tracking: toolCallId -> component
         self.pendingTools: dict[str, ToolExecutionComponent] = {}
@@ -2115,6 +2117,7 @@ class InteractiveMode:
         if options is None:
             options = {}
         session = self.session
+        self._lastFailedAssistantMessage = None
 
         if self.unsubscribe is not None:
             self.unsubscribe()
@@ -3309,6 +3312,7 @@ class InteractiveMode:
 
         match read_field(event, "type"):
             case "agent_start":
+                self._lastFailedAssistantMessage = None
                 self.pendingTools.clear()
                 # Restore main escape handler if retry handler is still active
                 # (retry success event fires later, but we need main handler now)
@@ -3368,7 +3372,10 @@ class InteractiveMode:
                         (index for index, branchEntry in enumerate(branch) if read_field(branchEntry, "id") == entryId),
                         -1,
                     )
-                    entriesAfterCompaction = {read_field(branchEntry, "id") for branchEntry in branch[compactionIndex + 1 :]}
+                    entriesAfterCompaction = (
+                        {read_field(branchEntry, "id") for branchEntry in branch[compactionIndex + 1 :]}
+                        if compactionIndex >= 0 else set()
+                    )
                     if read_field(entry, "contextMessages") is not None:
                         self.renderSessionEntries(entries)
                     else:
@@ -3459,6 +3466,8 @@ class InteractiveMode:
                 role = read_field(message, "role")
                 if role == "user":
                     return
+                if role == "assistant":
+                    self._lastFailedAssistantMessage = message if read_field(message, "stopReason") == "error" else None
                 if self.streamingComponent and role == "assistant":
                     self.streamingMessage = message
                     errorMessage: str | None = None
@@ -3557,6 +3566,10 @@ class InteractiveMode:
                 self.ui.requestRender()
 
             case "agent_settled":
+                failed = read_field(self, "_lastFailedAssistantMessage")
+                self._lastFailedAssistantMessage = None
+                if failed is not None and not (read_field(event, "aborted") or read_field(event, "interrupted")):
+                    self.showFailureExplanation(failed)
                 await self.checkShutdownRequested()
 
             case "compaction_start":
@@ -4073,6 +4086,17 @@ class InteractiveMode:
                 0,
             )
         )
+
+    def showFailureExplanation(self, message: Any) -> None:
+        failure = explainFailure(message, session_id=self.sessionManager.getSessionId())
+        label = failure["label"]
+        attempts = read_field(failure["receipt"], "attempts", 1)
+        if isinstance(attempts, int) and attempts > 1:
+            label += f"（已重试 {attempts - 1} 次）"
+        text = f"{label}。{failure['hint']}"
+        self.chatContainer.addChild(Spacer(1))
+        self.chatContainer.addChild(ThemedText(lambda: theme.fg("warning", text), self.outputPad, 0))
+        self.ui.requestRender()
 
     def maybeShowCacheMissNotice(self, message: Any) -> None:
         """Show a transcript notice when a completed assistant message paid for a

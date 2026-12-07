@@ -115,17 +115,11 @@ def confirmed_elevation(root):
         _confirmed_root.reset(token)
 
 
-def _windows_current_user_sid():
-    from misaka.utils.windows_security import current_windows_user_sid
-
-    return current_windows_user_sid()
-
-
-def heal_windows_profile_acl(path, *, recursive=True):
+def heal_windows_profile_acl(path):
     """Grant the current Windows user modify rights on ``path`` so Explorer/Obsidian can access it."""
     from misaka.utils.windows_security import heal_windows_acl
 
-    return heal_windows_acl(path, recursive=recursive)
+    return heal_windows_acl(path)
 
 
 def elevation_notice(root):
@@ -202,7 +196,6 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
     stage_name = SISTER_STAGING_PREFIX + uuid.uuid4().hex
     stage = os.path.join(root, stage_name)
     staged = False
-    root_existed = os.path.exists(root)
     try:
         os.makedirs(root, exist_ok=True)
         os.mkdir(stage)
@@ -216,15 +209,14 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
         staged = False
         if _windows_elevated():
             heal_warnings = []
-            if not root_existed:
-                root_ok, root_err = heal_windows_profile_acl(root, recursive=False)
-                if not root_ok:
-                    heal_warnings.append(f"root: {root_err}")
-            healed, heal_err = heal_windows_profile_acl(prof, recursive=True)
+            root_ok, root_err = heal_windows_profile_acl(root)
+            if not root_ok:
+                heal_warnings.append(f"root: {root_err}")
+            healed, heal_err = heal_windows_profile_acl(prof)
             if not healed:
                 heal_warnings.append(f"profile: {heal_err}")
             try:
-                probe = os.path.join(prof, f".misaka-rw-{uuid.uuid4().hex}")
+                probe = os.path.join(prof, f".acl-probe-{uuid.uuid4().hex}")
                 try:
                     with open(probe, "wb") as f:
                         f.write(b"ok")
@@ -234,7 +226,8 @@ def create_sister(sid, root=None, specialty=None, model=None, thinking=None, run
             except OSError as rw_err:
                 heal_warnings.append(f"read/write check failed: {rw_err}")
             if heal_warnings:
-                note = f"{note}Warning: automatic Windows permission repair reported issues ({'; '.join(heal_warnings)}). "
+                note = (f"{note}Warning: automatic Windows permission repair reported issues ({'; '.join(heal_warnings)}). "
+                        "Run 'misaka doctor --fix-permissions' or ask Last Order to repair the folder. ")
     except PermissionError as error:
         path = os.fsdecode(error.filename or prof).replace(stage, prof)
         return False, str(ProfilePermissionError("write Sister profile at", path))
@@ -308,7 +301,7 @@ def _read_profile_text(path):
         with open(path, "rb") as f:
             raw_bytes = f.read()
         text, enc = decode_profile_bytes(raw_bytes)
-        return text, enc, raw_bytes
+        return text.replace("\r\n", "\n").replace("\r", "\n"), enc, raw_bytes
 
 
 def read_soul(sid, root=None, *, require_readable=False):
@@ -383,6 +376,9 @@ def coordinator_profile(entry, *, root=None, allow_background=False):
     """LO's routing summary, backed by fingerprint-cached summaries with structural fallback."""
     from misaka.core.network.profile_summary import get_summary
 
+    fingerprint = entry.get("profile_fingerprint")
+    if "profile_fingerprint" in entry:
+        root = (root or entry.get("profile_root")) if fingerprint else None
     info = get_summary(
         entry["id"],
         root,
@@ -391,6 +387,7 @@ def coordinator_profile(entry, *, root=None, allow_background=False):
         soul_body=entry.get("soul"),
         describe_bytes=entry.get("describe_bytes"),
         soul_bytes=entry.get("soul_bytes"),
+        fingerprint=fingerprint,
         allow_background=allow_background,
     )
     out = {
@@ -403,33 +400,64 @@ def coordinator_profile(entry, *, root=None, allow_background=False):
     return out
 
 
+def _profile_read_error(error):
+    if isinstance(error, FileNotFoundError):
+        return "missing"
+    if isinstance(error, PermissionError):
+        return "permission_denied"
+    if isinstance(error, UnicodeDecodeError):
+        return "decode_error"
+    return "read_error"
+
+
+def read_catalog_profile(sid, root):
+    """Read both profile files once for routing and tool display, with path-free errors."""
+    from misaka.core.network.profile_summary import profile_fingerprint
+
+    errors = {}
+    description, body, desc_enc, desc_bytes = None, None, "utf-8", b""
+    soul, soul_enc, soul_bytes = None, "utf-8", b""
+    try:
+        description, body, desc_enc, desc_bytes = describe_with_meta(
+            sid, root, include_access_path=False, require_readable=True,
+        )
+    except (OSError, UnicodeDecodeError) as error:
+        errors["DESCRIBE.md"] = _profile_read_error(error)
+    try:
+        soul, soul_enc, soul_bytes = read_soul(sid, root, require_readable=True)
+    except (OSError, UnicodeDecodeError) as error:
+        errors["SOUL.md"] = _profile_read_error(error)
+
+    status = next((kind for kind in ("permission_denied", "decode_error", "read_error") if kind in errors.values()), None)
+    fingerprint = None if status else profile_fingerprint(desc_bytes, soul_bytes)
+    encodings = {"DESCRIBE.md": desc_enc, "SOUL.md": soul_enc}
+    if status is None and any(encoding != "utf-8" for encoding in encodings.values()):
+        status = "encoding_compat"
+    entry = {
+        "id": sid,
+        "description": description or "",
+        "profile": body or "",
+        "soul": soul,
+        "profile_root": root,
+        "profile_fingerprint": fingerprint,
+    }
+    if status:
+        entry["status"] = status
+    return entry, errors, encodings
+
+
 def routing_catalog(root=None):
     """Public routing summaries, with silent background semantic refresh when files change."""
     root = profile_root(root)
     out = []
     for sid in roster_names(root):
-        if _valid(sid):
-            description, body, desc_enc, desc_bytes = describe_with_meta(sid, root, include_access_path=False)
-            soul, soul_enc, soul_bytes = read_soul(sid, root)
-            if description == "Permission denied reading DESCRIBE.md":
-                status = "permission_denied"
-            elif desc_enc != "utf-8" or soul_enc != "utf-8":
-                status = "encoding_compat"
-            else:
-                status = None
-            out.append(coordinator_profile(
-                {
-                    "id": sid,
-                    "description": description,
-                    "profile": body,
-                    "soul": soul,
-                    "describe_bytes": desc_bytes,
-                    "soul_bytes": soul_bytes,
-                    "status": status,
-                },
-                root=root,
-                allow_background=True,
-            ))
+        if not _valid(sid):
+            continue
+        entry, errors, _ = read_catalog_profile(sid, root)
+        projected = coordinator_profile(entry, allow_background=True)
+        if errors.get("DESCRIBE.md") == "permission_denied":
+            projected["description"] = "Permission denied reading DESCRIBE.md"
+        out.append(projected)
     return out + [coordinator_profile(_ally_entry(ally)) for ally in allies().values()]
 
 
@@ -448,10 +476,12 @@ def capability_catalog(root=None, *, workspace=None, platform="cli"):
         if not _valid(sid):
             continue
         profile = os.path.join(root, sid)
-        description, body = describe(sid, root, include_access_path=False)
+        entry, errors, _ = read_catalog_profile(sid, root)
+        if errors.get("DESCRIBE.md") == "permission_denied":
+            entry["description"] = "Permission denied reading DESCRIBE.md"
         entries = index.runtime_build(layers.skill_roots(profile, cwd=workspace), platform=platform,
                                       detect=visibility.environment_detector(kind="card"))
-        out.append({"id": sid, "description": description or "", "profile": body or "",
+        out.append({**entry,
                     "profile_path": os.path.join(profile, "DESCRIBE.md"),
                     "skills": [{"name": e.get("runtime_name", e["name"]), "description": e["description"],
                                 "path": e["path"], "layer": e["layer"]} for e in entries]})

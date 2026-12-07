@@ -7,10 +7,13 @@ Keeps user-facing proactive recovery prompts, confirmation-gated handoff into Re
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
+import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -137,14 +140,35 @@ def _format_recovery_section(items: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _build_resume_command(run_id: str, *, adopt_here: bool = False, clarification: str = "") -> str:
-    parts = ["/research", "resume", run_id]
-    if adopt_here:
-        parts.append("--here")
-    extra = clarification.strip()
-    if extra:
-        parts.append(extra)
-    return " ".join(parts)
+def _session_location(ctx):
+    path = _session_file_of(ctx)
+    return _session_id_of(ctx), home.folded(path) if path else None
+
+
+@dataclass(frozen=True)
+class _ResumeRequest:
+    run_id: str
+    origin: tuple
+    adopt_here: bool
+    clarification: str
+
+    def in_origin(self, ctx):
+        try:
+            return self.origin == _session_location(ctx)
+        except RuntimeError:
+            return False  # The originating extension context was retired.
+
+    def submit(self, ctx):
+        submit = getattr(ctx, "submitCoreCommand", None)
+        if not callable(submit):
+            raise TypeError("This session host does not support confirmed Research command handoff.")
+        result = submit("research", {
+            "run_id": self.run_id, "user_confirmed": True,
+            "adopt_here": self.adopt_here, "clarification": self.clarification,
+        })
+        if not inspect.isawaitable(result):
+            raise RuntimeError("The Research driver did not return a resume receipt.")
+        return asyncio.ensure_future(result)
 
 
 async def _refresh_state(state: dict[str, Any], ctx: Any) -> list[dict[str, Any]]:
@@ -170,13 +194,49 @@ def _resolve_target(state: dict[str, Any], params: ResumeAssistantParams) -> dic
     return None
 
 
-async def _handoff_resume(harn: Any, cmd: str) -> None:
-    send = getattr(harn, "sendUserMessage", None)
-    if not callable(send):
-        raise RuntimeError("This session host does not support extension command handoff (sendUserMessage).")
-    result = send(cmd, {"deliverAs": "followUp", "expandPromptTemplates": True})
-    if inspect.isawaitable(result):
-        await result
+async def _handoff_blocker(request: _ResumeRequest, ctx):
+    if not request.in_origin(ctx):
+        return "The original Last Order conversation has changed. Confirm again in the intended window.", {}
+    with closing(_connect_board()) as con:
+        run = runs.get(con, request.run_id)
+        if not run or run["status"] == "done":
+            return f"Research run {request.run_id} is no longer available to resume.", {}
+        if not os.path.isdir(run["workspace"]):
+            return f"The project folder for research run {request.run_id} is unavailable.", {}
+        saved = run["root_session"]
+        if saved and not request.adopt_here and home.folded(saved) != request.origin[1]:
+            return (
+                (f"Research run {request.run_id} belongs to another Last Order conversation. "
+                 "Ask the user whether they want to switch back to that tab or resume here (adopt_here=true)."),
+                {"needs_adopt_confirmation": True},
+            )
+        check = await recovery.verify_takeover(con, request.run_id)
+        if not check.ok:
+            return (
+                check.message or f"Refused: research run {request.run_id} is still live or unverified.",
+                {"state": check.state},
+            )
+    return None
+
+
+def _resume_response(text, run_id, *, resumed=False, **details):
+    return {
+        "content": [{"type": "text", "text": text}],
+        "details": {"run_id": run_id, "resumed": resumed, **details},
+    }
+
+
+def _acknowledged(result, rid):
+    return (
+        isinstance(result, dict) and result.get("resumed") is True and result.get("run_id") == rid
+        and type(result.get("awaiting_approval_count")) is int and result["awaiting_approval_count"] >= 0
+    )
+
+
+def _notify(ctx, text, level="info"):
+    notify = getattr(getattr(ctx, "ui", None), "notify", None)
+    if callable(notify):
+        notify(text, level)
 
 
 def register(harn: Any) -> None:
@@ -185,6 +245,13 @@ def register(harn: Any) -> None:
         "indexed_ids": [],
         "dismissed": set(),
     }
+    pending: dict[str, _ResumeRequest] = {}
+    inflight: set[str] = set()
+
+    def dismiss(rid):
+        state["dismissed"].add(rid)
+        state["indexed_ids"] = [item for item in state["indexed_ids"] if item != rid]
+        pending.pop(rid, None)
 
     async def session_start(event, ctx):
         try:
@@ -192,9 +259,12 @@ def register(harn: Any) -> None:
         except Exception:  # noqa: BLE001 - startup check must never block opening Last Order
             return
         banner = _format_startup_banner(_recoverable_prompt_candidates(visible))
-        notify = getattr(getattr(ctx, "ui", None), "notify", None)
-        if banner and callable(notify):
-            notify(banner, "info")
+        uncertain = [item for item in visible if item["state"] == "unverified" and item["awaiting_approval_nodes"]]
+        if uncertain:
+            text = "有待批准的研究方案仍在保存记录中，暂时无法确认原窗口是否还在运行。可以先查看原窗口状态。"
+            banner = f"{banner}\n{text}" if banner else text
+        if banner:
+            _notify(ctx, banner)
 
     async def before_agent_start(event, ctx):
         sections = event["systemPromptOptions"]["sections"]
@@ -215,63 +285,92 @@ def register(harn: Any) -> None:
             await _refresh_state(state, ctx)
         target = _resolve_target(state, params)
         if target is None:
-            return {"content": [{"type": "text", "text": "No matching interrupted research run was found to resume."}], "details": {}}
+            return _resume_response("No matching interrupted research run was found to resume.", params.run_id)
 
         rid = target["run_id"]
         if params.dismiss:
-            state["dismissed"].add(rid)
-            state["indexed_ids"] = [x for x in state["indexed_ids"] if x != rid]
+            dismiss(rid)
             return {"content": [{"type": "text", "text": f"Noted: will not prompt again for {rid} during this session."}], "details": {}}
 
         if not params.user_confirmed:
-            return {
-                "content": [{
-                    "type": "text",
-                    "text": "Refused: ask the user first and call this tool with user_confirmed=true only after they explicitly agree.",
-                }],
-                "details": {},
-            }
+            return _resume_response(
+                "Refused: ask the user first and call this tool with user_confirmed=true only after they explicitly agree.",
+                rid,
+            )
 
-        with closing(_connect_board()) as con:
-            check = await recovery.verify_takeover(con, rid)
-            if not check.ok:
-                return {
-                    "content": [{
-                        "type": "text",
-                        "text": check.message or f"Refused: research run {rid} is still live or unverified; existing state untouched.",
-                    }],
-                    "details": {"state": check.state},
-                }
-            run = runs.get(con, rid)
-            saved_root = run["root_session"] if run else None
-            here = _session_file_of(ctx)
-            if saved_root and here and not params.adopt_here and home.folded(saved_root) != home.folded(here):
-                return {
-                    "content": [{
-                        "type": "text",
-                        "text": (
-                            f"Research run {rid} belongs to another Last Order conversation. "
-                            "Ask the user whether they want to switch back to that tab or resume here (adopt_here=true)."
-                        ),
-                    }],
-                    "details": {"needs_adopt_confirmation": True, "run_id": rid},
-                }
+        request = _ResumeRequest(rid, _session_location(ctx), params.adopt_here, params.clarification.strip())
+        try:
+            blocker = await _handoff_blocker(request, ctx)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+            return _resume_response(f"Could not verify research run {rid}: {error}", rid)
+        if blocker:
+            text, details = blocker
+            return _resume_response(text, rid, **details)
+        if not callable(getattr(ctx, "submitCoreCommand", None)):
+            return _resume_response("This session host does not support confirmed Research command handoff.", rid)
+        if rid in pending or rid in inflight:
+            return _resume_response(f"Research run {rid} is already queued for recovery.", rid, handoff_scheduled=True)
+        is_idle = getattr(ctx, "isIdle", None)
+        if callable(is_idle) and not is_idle():
+            pending[rid] = request
+            return _resume_response(f"已排队恢复研究 {rid}，将在本轮结束后核查并接管。", rid, handoff_scheduled=True)
 
-        cmd = _build_resume_command(rid, adopt_here=params.adopt_here, clarification=params.clarification)
-        await _handoff_resume(harn, cmd)
-        state["dismissed"].add(rid)
-        state["indexed_ids"] = [x for x in state["indexed_ids"] if x != rid]
-        count = len(target.get("awaiting_approval_nodes") or [])
-        return {
-            "content": [{
-                "type": "text",
-                "text": (
-                    f"Handed off `{cmd}` to this window's Research driver. "
-                    f"{count} saved plan(s) remain waiting for explicit user approval (none were auto-approved)."
-                ),
-            }],
-            "details": {"run_id": rid, "resumed": True, "command": cmd, "awaiting_approval_count": count},
-        }
+        inflight.add(rid)
+        try:
+            result = await request.submit(ctx)
+        except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error) as error:
+            return _resume_response(str(error), rid)
+        finally:
+            inflight.discard(rid)
+        if not request.in_origin(ctx) or not _acknowledged(result, rid):
+            return _resume_response(f"The Research driver did not confirm recovery of {rid}.", rid)
+        dismiss(rid)
+        count = result["awaiting_approval_count"]
+        return _resume_response(
+            f"Resumed research run {rid}. {count} saved plan(s) remain waiting for explicit user approval "
+            "(none were auto-approved).", rid, resumed=True, awaiting_approval_count=count,
+        )
+
+    def settled_receipt(request, ctx, receipt):
+        rid = request.run_id
+        inflight.discard(rid)
+        try:
+            result = receipt.result() if not receipt.cancelled() else None
+            text = f"研究 {rid} 尚未恢复，可再次确认后重试。"
+        except Exception as error:  # noqa: BLE001 - surface a failed receipt without muting a retry
+            result = None
+            text = f"研究 {rid} 尚未恢复。{error}"
+        if not request.in_origin(ctx):
+            return
+        if _acknowledged(result, rid):
+            dismiss(rid)
+            _notify(ctx, f"已恢复研究 {rid}，还有 {result['awaiting_approval_count']} 个方案等待批准。")
+        else:
+            _notify(ctx, text, "warning")
+
+    async def agent_settled(event, ctx):
+        requests = list(pending.values())
+        pending.clear()
+        for request in requests:
+            rid = request.run_id
+            if event.get("aborted") or event.get("interrupted"):
+                _notify(ctx, f"本轮已取消，研究 {rid} 保持原状。确认后可重试。")
+                continue
+            inflight.add(rid)
+            try:
+                blocker = await _handoff_blocker(request, ctx)
+                if blocker:
+                    raise RuntimeError(blocker[0])
+                receipt = request.submit(ctx)
+            except asyncio.CancelledError:
+                inflight.discard(rid)
+                raise
+            except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error) as error:
+                inflight.discard(rid)
+                _notify(ctx, f"研究 {rid} 尚未恢复。{error}", "warning")
+                continue
+            # The request itself runs after all agent_settled handlers have returned.
+            receipt.add_done_callback(lambda done, saved=request: settled_receipt(saved, ctx, done))
 
     async def explain_failure_execute(tool_call_id, raw, signal, on_update, ctx):
         params = raw if isinstance(raw, ExplainFailureParams) else ExplainFailureParams(**(raw or {}))
@@ -314,7 +413,12 @@ def register(harn: Any) -> None:
 
     harn.on("session_start", session_start)
     harn.on("before_agent_start", before_agent_start)
+    harn.on("agent_settled", agent_settled)
 
 
-def activate(_spec: Any):
+def activate(spec: Any):
+    from misaka.core.research.wiring.node import node_identity
+
+    if getattr(spec, "workflow_context", False) or getattr(spec, "node", None) or node_identity():
+        return None
     return register

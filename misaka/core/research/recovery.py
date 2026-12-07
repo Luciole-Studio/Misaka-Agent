@@ -35,17 +35,12 @@ def _pending(con, condition, parameters):
     for raw in con.execute(_WAITING + condition, parameters):
         row = dict(raw)
         rid, nid = row["run_id"], row["node_id"]
-        # Legacy runs stopped in `planning` without explicit `plan_approval` still wait for approval on resume.
-        if row.get("node_status") == "planning" and "plan_approval" in runs.limits(row):
+        planning = row["node_status"] == "planning"
+        if planning and not runs.keeps_manual_approval(row):
             continue
         current = runs.current_plan(con, rid, nid)
-        _, plan = current
-        if (
-            plan
-            and plan["payload"].get("status") == "ready"
-            and not runs.plan_started(con, rid, nid, current=current)
-            and not runs.skipped(con, rid, nid)
-        ):
+        if runs.plan_pending_approval(con, rid, nid, current=current, planning=planning):
+            _, plan = current
             row["plan_call"] = plan["tool_call_id"]
             row["plan_session"] = plan["session_file"]
             waiting.append(row)
@@ -65,37 +60,40 @@ async def _identities_agree(row, record, liveness):
     return row["runner_pid"] == pid and processes.same_identity(row["runner_identity"], identity)
 
 
-def _verify_node_workflow(row, reply, *, is_root):
+def _verify_node_workflow(run_id, node_id, reply, *, empty="live", unknown="live"):
     if "workflow" not in reply:
-        return "unverified" if is_root else "live"
+        return unknown
     workflow = reply["workflow"]
     if workflow is None or workflow == {}:
-        return "missing" if is_root else "live"
+        return empty
     if (
         not isinstance(workflow, dict)
-        or workflow.get("run_id") != row["run_id"]
-        or workflow.get("node") != row["node_id"]
+        or workflow.get("run_id") != run_id
+        or workflow.get("node") != node_id
     ):
         return "unverified"
     return "live"
 
 
-async def _endpoint(row, record, driverless, liveness):
-    path = row["session_file"]
-    node_id = (await asyncio.to_thread(readSessionHeader, path)).get("id") if path else None
-    if not node_id or not _same_path(path, row["plan_session"]):
-        return "unverified"
-    if record and (
-        record.get("id") != node_id
+async def _probe_control(row, path, session_id, record, liveness):
+    """Authenticate a recorded owner and distinguish missing, live and uncertain endpoints."""
+    if record == {}:
+        return "missing", None
+    if (
+        not isinstance(record, dict) or not session_id or record.get("id") != session_id
         or not _same_path(record.get("path"), path)
-        or not record.get("instance")
+        or not isinstance(record.get("instance"), str) or not record["instance"]
         or record.get("state") not in {"idle", "working", "saved"}
     ):
-        return "unverified"
+        return "unverified", None
     control = record.get("control")
     if control is not None and (not isinstance(control, str) or not control):
-        return "unverified"
-    is_root = _same_path(path, row["root_session"])
+        return "unverified", None
+    if record["state"] == "saved":
+        return ("unverified" if control else "missing"), None
+    pid, identity = record.get("pid"), record.get("identity")
+    if type(pid) is not int or pid <= 0 or not isinstance(identity, str) or not identity:
+        return "unverified", None
     if control:
         try:
             async with asyncio.timeout(1.0):
@@ -105,31 +103,40 @@ async def _endpoint(row, record, driverless, liveness):
         except ValueError as error:
             # Older owners reject this new operation only after authenticating and checking they accept input.
             if str(error) == "Unknown session operation: probe" and await _identities_agree(row, record, liveness):
-                return "unverified" if is_root and driverless else "live"
-            return "unverified"
-        except (OSError, TimeoutError, KeyError):
-            return "unverified"
+                return "legacy", None
+            return "unverified", None
+        except (OSError, TimeoutError, KeyError, TypeError):
+            return "unverified", None
         else:
             matches = (
                 isinstance(reply, dict)
-                and reply.get("id") == node_id
+                and reply.get("id") == session_id
                 and reply.get("instance") == record["instance"]
                 and reply.get("accepting") is True
                 and await _identities_agree(row, record, liveness)
             )
-            if not matches:
-                return "unverified"
-            if is_root and driverless:
-                return _verify_node_workflow(row, reply, is_root=True)
-            if not is_root and "workflow" in reply:
-                return _verify_node_workflow(row, reply, is_root=False)
-            return "live"
-    if record and record["state"] != "saved":
-        pid, identity = record.get("pid"), record.get("identity")
-        exit_kind = (await liveness(pid, identity)).exit_kind
-        if exit_kind != "gone" and not (exit_kind == "reused" and control):
-            return "unverified"
-    return "missing"
+            return ("live", reply) if matches else ("unverified", None)
+    exit_kind = (await liveness(pid, identity)).exit_kind
+    if exit_kind == "gone" or (exit_kind == "reused" and control):
+        return "missing", None
+    return "unverified", None
+
+
+async def _endpoint(row, record, driverless, liveness):
+    path = row["session_file"]
+    session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id") if path else None
+    if not session_id or not _same_path(path, row["plan_session"]):
+        return "unverified"
+    state, reply = await _probe_control(row, path, session_id, record, liveness)
+    is_root = _same_path(path, row["root_session"])
+    if state == "legacy":
+        return "unverified" if is_root and driverless else "live"
+    if state == "live":
+        if is_root and driverless:
+            return _verify_node_workflow(row["run_id"], row["node_id"], reply, empty="missing", unknown="unverified")
+        if not is_root:
+            return _verify_node_workflow(row["run_id"], row["node_id"], reply)
+    return state
 
 
 def _worker_claims(con, run_id):
@@ -389,9 +396,10 @@ def _session_rows(con, path, locator, root_dir):
         condition, params = " AND n.run_id=?", root_dir.groups()
 
     candidates = con.execute(
-        "SELECT n.id, n.run_id, n.status, n.session_file, r.root_session, r.status AS run_status "
+        "SELECT n.id, n.run_id, n.status, n.session_file, r.root_session, r.status AS run_status, r.limits_json "
         "FROM research_execution AS n JOIN research_runs AS r ON r.id=n.run_id "
-        f"WHERE (({_ACTIVE_RUN}) OR (r.status IN ('stopping','stopped') AND n.status='awaiting_approval'))" + condition,
+        f"WHERE (({_ACTIVE_RUN}) OR (r.status IN ('stopping','stopped') "
+        "AND n.status IN ('awaiting_approval','planning')))" + condition,
         params,
     )
     target = home.folded(path)
@@ -407,7 +415,10 @@ def _session_rows(con, path, locator, root_dir):
         unbound_managed = (locator and not candidate["session_file"]) or (root_dir and not candidate["root_session"])
         if node_matches or matches(candidate["root_session"]) or unbound_managed:
             watch = True
-        if node_matches and candidate["status"] == "awaiting_approval" and candidate["run_status"] != "stopping":
+        if node_matches and candidate["run_status"] != "stopping" and (
+            candidate["status"] == "awaiting_approval"
+            or (candidate["status"] == "planning" and runs.keeps_manual_approval(candidate))
+        ):
             waiting.extend(_pending(con, "n.run_id=? AND n.id=?", (candidate["run_id"], candidate["id"])))
     return waiting, watch
 
@@ -456,39 +467,26 @@ class TakeoverCheck:
     verified_stale_lock: str | None = None
 
 
-async def _child_endpoint_state(run_id, node, root_session, liveness):
+async def _child_endpoint_state(run_id, node, root_session, liveness, checked_records):
     """Fail-closed tri-state check for lingering child node endpoints: 'absent' | 'live' | 'unverified'."""
     path = node.get("session_file")
     if not path or _same_path(path, root_session):
         return "absent"
     try:
         record = await asyncio.to_thread(session_catalog.owner_record, path, strict=True)
+        session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id") if record else None
+        state, reply = await _probe_control(node, path, session_id, record, liveness)
     except (OSError, ValueError, TypeError):
         return "unverified"
-    control = record.get("control")
-    if not control or record.get("state") == "saved":
+    if state == "missing":
         return "absent"
-    try:
-        async with asyncio.timeout(1.0):
-            reply = await session_control.request(record, "probe")
-    except (FileNotFoundError, ConnectionRefusedError):
-        return "absent"
-    except ValueError as error:
-        if str(error) == "Unknown session operation: probe":
-            return "live" if await _identities_agree(node, record, liveness) else "unverified"
+    if state != "live":
+        return "live" if state == "legacy" else state
+    empty = "absent" if node.get("status") in {"closed", "parked"} else "live"
+    state = _verify_node_workflow(run_id, node["id"], reply, empty=empty)
+    if state == "absent" and checked_records.setdefault(path, record) != record:
         return "unverified"
-    except (OSError, TimeoutError, KeyError):
-        return "unverified"
-    if not isinstance(reply, dict) or reply.get("instance") != record.get("instance"):
-        return "unverified"
-    if not await _identities_agree(node, record, liveness):
-        return "unverified"
-    workflow_info = reply.get("workflow")
-    if isinstance(workflow_info, dict) and workflow_info:
-        if workflow_info.get("run_id") == run_id and workflow_info.get("node") == node["id"]:
-            return "live"
-        return "absent"
-    return "live"
+    return state
 
 
 async def verify_takeover(con, run_id):
@@ -522,7 +520,7 @@ async def verify_takeover(con, run_id):
         return refuse(wrk_state, wrk_msg)
 
     for node in runs.nodes(con, run_id):
-        ep_state = await _child_endpoint_state(run_id, node, expected_root, liveness)
+        ep_state = await _child_endpoint_state(run_id, node, expected_root, liveness, reused)
         if ep_state == "live":
             return refuse("live", f"Research run {run_id} node {node['id']} still has an active window endpoint; refusing takeover.")
         if ep_state == "unverified":

@@ -456,23 +456,27 @@ def _message_identifier(message: Any, field: str, diag_key: str) -> str | None:
     return None
 
 
+def _normalized_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _normalized_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return tuple(_normalized_value(item) for item in value)
+    return value
+
+
 def _normalized_content(value: Any) -> Any:
-    if isinstance(value, str):
-        return value
     if not isinstance(value, (list, tuple)):
-        return value
-    normalized = []
+        return _normalized_value(value)
+    blocks = []
     for block in value:
-        if isinstance(block, str):
-            normalized.append(("str", block))
-        elif isinstance(block, Mapping):
-            normalized.append(tuple(sorted((k, _normalized_content(v)) for k, v in block.items() if v is not None)))
-        elif hasattr(block, "model_dump"):
-            dumped = block.model_dump(mode="json", exclude_none=True)
-            normalized.append(tuple(sorted((k, _normalized_content(v)) for k, v in dumped.items())))
-        else:
-            normalized.append(repr(block))
-    return tuple(normalized)
+        if hasattr(block, "model_dump"):
+            block = block.model_dump(mode="json", exclude_none=True)
+        if isinstance(block, Mapping):
+            # A missing optional block field is serialized as null by some older clients.
+            # Nested nulls in tool arguments are part of what the assistant actually sent.
+            block = {key: item for key, item in block.items() if item is not None}
+        blocks.append(_normalized_value(block))
+    return tuple(blocks)
 
 
 def _same_failed_assistant_message(candidate: Any, target: Any) -> bool:
@@ -536,6 +540,7 @@ def buildDisplayEntries(
         last_message = None if last_turn is None else last_turn.get("message")
         if (
             last_turn is not None
+            and _message_role(last_message) == "assistant"
             and read_field(last_message, "stopReason") == "error"
             and all(entry is not last_turn for entry in context)
             and not _message_in_compaction_context(context, last_message)
@@ -560,7 +565,9 @@ def partitionCompactionDisplayEntries(
         (i for i, entry in enumerate(branch) if read_field(entry, "id") == compaction_id),
         -1,
     )
-    after_ids = {read_field(entry, "id") for entry in branch[compaction_index + 1 :]} if compaction_index >= 0 else set()
+    if compaction_index < 0:
+        return list(display_entries[1:]), []
+    after_ids = {read_field(entry, "id") for entry in branch[compaction_index + 1 :]}
     context_ids = {read_field(entry, "id") for entry in _context_entries_from_path(branch)}
     before, after = [], []
     for entry in display_entries[1:]:

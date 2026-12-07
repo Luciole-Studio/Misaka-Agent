@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from misaka.config import home
 from misaka.core import session_catalog, session_control
-from misaka.core.platform import processes, repo, tasks
+from misaka.core.platform import cards, processes, repo, tasks
 from misaka.core.research import planner, recovery, runs, workflow
 
 
@@ -94,7 +95,21 @@ async def test_live_worker_node_blocks_takeover_even_when_driver_lease_is_gone(b
     assert runs.node(board, child["id"])["runner_key"] == "child-key"
 
 
-async def test_live_child_window_endpoint_belonging_to_same_run_blocks_takeover(board, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("status", "workflow_state", "control", "expected"),
+    [
+        ("running", "owned", "sock-child", "live"),
+        ("closed", {}, "sock-child", "recoverable"),
+        ("parked", None, "sock-child", "recoverable"),
+        ("failed", {}, "sock-child", "live"),
+        ("closed", "foreign", "sock-child", "unverified"),
+        ("closed", {}, [], "unverified"),
+        ("running", {}, None, "unverified"),
+    ],
+)
+async def test_child_endpoint_must_be_verified_before_takeover(
+    board, tmp_path, monkeypatch, status, workflow_state, control, expected
+):
     ws = tmp_path / "ws"
     ws.mkdir()
     child_session = tmp_path / "child.jsonl"
@@ -102,7 +117,7 @@ async def test_live_child_window_endpoint_belonging_to_same_run_blocks_takeover(
     run = runs.create(board, workspace=str(ws), question="Live child endpoint")
     root = runs.root(board, run["id"])
     child = runs.create_node(board, run["id"], question="Child", parents=[root["id"]])
-    runs.set_node(board, child["id"], session_file=str(child_session))
+    runs.set_node(board, child["id"], status=status, session_file=str(child_session))
 
     monkeypatch.setattr(
         session_catalog,
@@ -113,7 +128,7 @@ async def test_live_child_window_endpoint_belonging_to_same_run_blocks_takeover(
             "pid": 616161,
             "identity": "child-win-id",
             "instance": "inst-child",
-            "control": "sock-child",
+            "control": control,
             "state": "idle",
         },
     )
@@ -122,16 +137,21 @@ async def test_live_child_window_endpoint_belonging_to_same_run_blocks_takeover(
         "observe_liveness",
         lambda pid, identity: SimpleNamespace(alive=True, reason="alive", exit_kind=None, reuse_times=None),
     )
+    if workflow_state == "owned":
+        workflow_state = {"run_id": run["id"], "node": child["id"]}
+    if workflow_state == "foreign":
+        workflow_state = {"run_id": "r_other", "node": "b_other"}
     monkeypatch.setattr(
         session_control,
         "request",
-        AsyncMock(return_value={"id": "sess-child", "instance": "inst-child", "workflow": {"run_id": run["id"], "node": child["id"]}}),
+        AsyncMock(return_value={
+            "id": "sess-child", "instance": "inst-child", "accepting": True, "workflow": workflow_state,
+        }),
     )
 
     check = await recovery.verify_takeover(board, run["id"])
-    assert not check.ok
-    assert check.state == "live"
-    assert "active window endpoint" in (check.message or "")
+    assert check.state == expected
+    assert check.ok is (expected == "recoverable")
 
 
 def test_acquire_driver_cas_rejects_when_claims_or_lock_change_after_verify(board, tmp_path):
@@ -159,7 +179,9 @@ def test_acquire_driver_cas_rejects_when_claims_or_lock_change_after_verify(boar
 async def test_reopened_last_order_preserves_previous_owner_for_pid_reuse_recovery(board, tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()
-    sessions_root = tmp_path / "sessions"
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(ws)
+    sessions_root = home.home() / "state" / "sessions"
     root_session = sessions_root / "last_order" / "root.jsonl"
     _write_session_file(root_session, "sess-reopened")
     monkeypatch.setattr(session_catalog.sessions, "sessions_root", lambda: str(sessions_root))
@@ -192,6 +214,9 @@ async def test_reopened_last_order_preserves_previous_owner_for_pid_reuse_recove
     assert stored["pid"] == 88888
     assert stored["previous_owner"]["pid"] == 77777
     assert stored["previous_owner"]["identity"] == "old-identity"
+    assert home.folded(stored["previous_owner"]["path"]) == home.folded(root_session)
+    raw = json.loads(next((sessions_root / ".catalog").glob("*.json")).read_text(encoding="utf-8"))
+    assert raw["previous_owner"]["path"] == "state/sessions/last_order/root.jsonl"
 
     # Now verify takeover succeeds when PID 77777 is reused by a newer OS process and old control socket is absent.
     run = runs.create(board, workspace=str(ws), question="Reopened PID reuse")
@@ -311,6 +336,67 @@ async def test_inspect_recoverable_runs_includes_legacy_planning_node_without_pl
     assert len(found) == 1
     assert found[0]["run_id"] == run["id"]
     assert found[0]["awaiting_approval_nodes"] == [root["id"]]
+
+
+@pytest.mark.parametrize("approval", [None, True, False])
+async def test_resume_recovers_four_saved_plans_and_preserves_explicit_approval(
+    board, tmp_path, monkeypatch, approval
+):
+    monkeypatch.setitem(recovery.CFG, "db", str(tmp_path / "board.db"))
+    limits = {} if approval is None else {"plan_approval": approval}
+    run = runs.create(board, workspace=str(tmp_path), question="Saved plans", limits=limits)
+    root = runs.root(board, run["id"])
+    nodes = [root, *(runs.create_node(board, run["id"], question=f"Child {i}", parents=[root["id"]]) for i in range(3))]
+    expected = "planning" if approval is False else "awaiting_approval"
+    root_path = tmp_path / "root.jsonl"
+    for i, node in enumerate(nodes):
+        path = root_path if i == 0 else tmp_path / f"child-{i}.jsonl"
+        _write_session_file(path, f"saved-{i}")
+        plan = {"status": "ready", "plan_markdown": f"Plan {i}", "red_team": {}, "tasks": []}
+        runs.record_action(board, run, node, "plan", plan, session_file=str(path), tool_call_id=f"p{i}")
+        runs.set_node(board, node["id"], status="planning", session_file=str(path))
+    runs.set_state(board, run["id"], status="stopped", root_session=str(root_path))
+    before = [runs.current_plan(board, run["id"], node["id"]) for node in nodes]
+
+    notice = await recovery.for_session_file(root_path)
+    assert (notice is not None and "waiting for approval" in notice) is (approval is not False)
+    resumed = runs.resume(board, run["id"])
+
+    assert [runs.node(board, node["id"])["status"] for node in nodes] == [expected] * 4
+    assert [runs.current_plan(board, run["id"], node["id"]) for node in nodes] == before
+    assert resumed["limits_json"] == run["limits_json"]
+    if approval is not False:
+        wait = AsyncMock(return_value="stopped")
+        submit = AsyncMock(side_effect=AssertionError("resume must not approve a saved plan"))
+        monkeypatch.setattr(workflow, "_await_approval", wait)
+        monkeypatch.setattr(workflow, "_submit_tasks", submit)
+        monkeypatch.setattr(planner, "publish_project_brief", lambda *a, **k: None)
+        for node in nodes:
+            await workflow._expand_owned(
+                board, {"research_plan_approval": False}, None, None, resumed, runs.node(board, node["id"]),
+                context=None, tool_call_id="resume", poll_seconds=0, progress=None,
+            )
+        assert wait.await_count == 4
+        submit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("card_round", [1, 2])
+async def test_resume_checks_submissions_for_the_saved_plans_own_round(board, tmp_path, card_round):
+    run = runs.create(board, workspace=str(tmp_path), question="Saved second-round plan", limits={"plan_approval": True})
+    rid = run["id"]
+    node = runs.root(board, rid)
+    plan = {"status": "ready", "plan_markdown": "Plan", "red_team": {}, "tasks": []}
+    runs.record_action(board, run, node, runs.plan_key(2), plan, session_file="node.jsonl", tool_call_id="p2")
+    card = cards.create(board, run["workspace"], "Existing card", "Sources", "Sister")
+    local_id = "sources" if card_round == 1 else "r2/sources"
+    runs.link_task(board, rid, card, kind="research", node=node, local_id=local_id, round=card_round)
+    runs.set_node(board, node["id"], status="planning", session_file="node.jsonl")
+    runs.set_state(board, rid, status="stopped")
+
+    candidates = await recovery.inspect_recoverable_runs(board, workspace=str(tmp_path))
+    assert candidates[0]["awaiting_approval_nodes"] == ([node["id"]] if card_round == 1 else [])
+    runs.resume(board, rid)
+    assert runs.node(board, node["id"])["status"] == ("awaiting_approval" if card_round == 1 else "planning")
 
 
 async def test_child_window_endpoint_mismatch_fails_closed_as_unverified(board, tmp_path, monkeypatch):

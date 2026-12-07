@@ -653,6 +653,7 @@ def stream(
             disablePreferredStrictTools = False
             onPayload = _option(options, "onPayload")
             while True:
+                stage = "prepare_payload"
                 throwIfAborted(_option(options, "signal"))
                 built = _buildParams(model, normalizedContext, isOAuth, options, disablePreferredStrictTools)
                 if built.providerThinkingLevel:

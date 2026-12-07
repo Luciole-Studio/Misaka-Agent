@@ -495,6 +495,31 @@ async def _sse_session(tmp_path, *, provider_retries, transport="sse", tools=(),
     return session
 
 
+async def test_final_receipt_includes_provider_attempts_from_both_session_rounds(fetchMock, monkeypatch, tmp_path):
+    from misaka.ai.utils.diagnostics import explainFailure
+
+    fetchMock.impl = lambda _request: httpx.Response(
+        503, headers={"content-type": "application/json", "retry-after-ms": "0"},
+        content='{"error":{"code":"temporarily_unavailable","message":"service unavailable"}}',
+    )
+    monkeypatch.setattr("misaka.ai.utils.provider_retry.fullJitterMs", lambda _: 0)
+    session = await _sse_session(tmp_path, provider_retries=1)
+    session.settingsManager.bindModelProfile(str(tmp_path / "profiles" / "sisters" / "Katie"), None)
+    try:
+        await session.prompt("Please help")
+        last = session.state.messages[-1]
+        assert len(fetchMock.calls) == 4
+        receipt = explainFailure(last)["receipt"]
+        assert receipt["logical_request_id"] == last.requestId
+        assert receipt["session_id"] == session.sessionId
+        assert receipt["role"] == "sisters/Katie"
+        assert receipt["session_attempts"] == 2
+        assert receipt["provider_attempts"] == 2
+        assert receipt["attempts"] == 4
+    finally:
+        session.dispose()
+
+
 @pytest.mark.parametrize("callback", ["onResponse", "onProviderStreamEvent"])
 @pytest.mark.parametrize("close_fails", [False, True])
 async def test_sse_local_callback_failure_ends_turn_and_closes_response(
@@ -808,7 +833,7 @@ async def test_sse_session_retry_executes_completed_tool_once(fetchMock, tmp_pat
     try:
         session.subscribe(observe)
         await session.prompt("Write the receipt")
-        assert (tmp_path / "receipt.txt").read_text() == "written once"
+        assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "written once"
         assert executions == ["call_1|fc_1"]
         assert len(fetchMock.calls) == 3
         assert stop_reasons == ["error", "toolUse", "stop"]
@@ -1943,6 +1968,8 @@ async def test_uses_the_retry_header_for_sse_retries(fetchMock, recordedSleeps, 
 
 @pytest.mark.parametrize("status", [429, 503])
 async def test_fails_immediately_when_a_retry_delay_exceeds_the_limit(fetchMock, status):
+    from misaka.ai.utils.diagnostics import recentFailureReceipts
+
     fetchMock.impl = lambda _request: httpx.Response(
         status,
         headers={"content-type": "application/json", "retry-after": "2"},
@@ -1956,6 +1983,9 @@ async def test_fails_immediately_when_a_retry_delay_exceeds_the_limit(fetchMock,
     assert result.stopReason == "error"
     assert result.errorMessage == "Server requested 2s retry delay (max: 1s)"
     assert len(fetchMock.calls) == 1
+    receipt = recentFailureReceipts(limit=1, provider="openai-codex")[-1]
+    assert receipt["stop_reason"] == "retry_delay_limit"
+    assert receipt["status_code"] == status
 
 
 async def test_accepts_a_fractional_retry_after_equal_to_the_cap(fetchMock, recordedSleeps):

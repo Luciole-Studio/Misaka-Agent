@@ -91,10 +91,8 @@ class SisterCapabilitiesPart:
         else:
             sections.pop("workflow", None)
         try:
-            from misaka.core.network import roster as roster_mod
-
             compact = (
-                [coordinator_profile(entry, root=roster_mod.profile_root()) for entry in self.catalog]
+                [coordinator_profile(entry, allow_background=True) for entry in self.catalog]
                 if self.catalog is not None
                 else routing_catalog()
             )

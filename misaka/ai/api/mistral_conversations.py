@@ -17,7 +17,7 @@ import asyncio
 import math
 import re
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
@@ -64,6 +64,7 @@ from misaka.ai.utils.abort_signals import combineAbortSignals
 from misaka.ai.utils.diagnostics import (
     callProviderCallback,
     recordProviderFailure,
+    recordProviderRetryEvent,
     trackProviderRequest,
 )
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -157,9 +158,13 @@ def stream(
             nextPayload = await callProviderCallback("onPayload", onPayload, payload, model) if onPayload else None
             if nextPayload is not None:
                 payload = nextPayload
+
+            def onHeaders() -> None:
+                nonlocal stage
+                stage = "response_headers"
+
             stage = "connect"
-            mistralStream = await _requestMistralStream(model, payload, apiKey, options)
-            stage = "response_headers"
+            mistralStream = await _requestMistralStream(model, payload, apiKey, options, onHeaders=onHeaders)
             stream.push(StartEvent(partial=output))
             stage = "stream_read"
             try:
@@ -308,6 +313,8 @@ async def _requestMistralStream(
     payload: Mapping[str, Any],
     apiKey: str,
     options: MistralOptions | Mapping[str, Any] | None = None,
+    *,
+    onHeaders: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     baseUrl = urlsplit(model.baseUrl)
     url = urlunsplit((baseUrl.scheme, baseUrl.netloc, f"{re.sub(r'/+$', '', baseUrl.path)}/v1/chat/completions", "", ""))
@@ -326,6 +333,7 @@ async def _requestMistralStream(
             content=jsonStringify(_toMistralWirePayload(payload)).encode("utf-8"),
         )
         try:
+            recordProviderRetryEvent(attempt=True)
             response = await _awaitOrThrowReason(client.send(request, stream=True), combinedSignal.signal)
         except Exception:
             if headerTimeoutSignal.aborted and not signal_aborted(_option(options, "signal")):
@@ -334,6 +342,8 @@ async def _requestMistralStream(
         finally:
             combinedSignal.cleanup()
 
+        if onHeaders is not None:
+            onHeaders()
         onResponse = _option(options, "onResponse")
         if onResponse:
             await callProviderCallback(

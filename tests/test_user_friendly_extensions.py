@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from misaka import extensions
 from misaka.ai.types import AssistantMessage, Usage, UsageCost
@@ -93,15 +99,23 @@ async def test_windows_repair_tool_requires_confirmation_and_supports_uac_fallba
     assert skill_md.is_file()
 
     # Verify icacls argument builder includes /L symlink guard and rejects invalid SIDs.
-    args = windows_security.build_icacls_grant_args(sisters_dir / "Katie", "S-1-5-21-1000-1001", recursive=True)
-    assert "/L" in args and "/T" in args
+    args = windows_security.build_icacls_grant_args(sisters_dir / "Katie", "S-1-5-21-1000-1001")
+    assert "/L" in args and "/T" not in args
     assert windows_security.is_valid_windows_sid("S-1-5-21-1000-1001") is True
     assert windows_security.is_valid_windows_sid("not-a-sid") is False
 
     # Simulate direct ACL heal denied -> triggers UAC helper -> succeeds.
     uac_calls = []
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if path == sisters_dir / "Katie" and not uac_calls:
+            raise PermissionError("Access denied")
+        return real_scandir(path)
+
     monkeypatch.setattr(windows_repair.sys, "platform", "win32")
-    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda path, recursive=True: (False, "Access denied"))
+    monkeypatch.setattr(windows_repair.os, "scandir", scandir)
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda path: (False, "Access denied"))
     monkeypatch.setattr(windows_repair, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
     monkeypatch.setattr(
         windows_repair,
@@ -115,8 +129,6 @@ async def test_windows_repair_tool_requires_confirmation_and_supports_uac_fallba
 
 
 def test_windows_repair_verify_accessible_detects_unreadable_child_directory(tmp_path, monkeypatch):
-    import os
-
     root = tmp_path / "profiles" / "sisters"
     child = root / "Ms.Katie"
     child.mkdir(parents=True)
@@ -134,6 +146,215 @@ def test_windows_repair_verify_accessible_detects_unreadable_child_directory(tmp
     ok, reason = windows_repair.verify_accessible(root)
     assert ok is False
     assert "Ms.Katie" in reason
+
+
+@pytest.mark.parametrize("kind", ["home", "profiles"])
+def test_permission_verification_reaches_sister_files_from_higher_targets(tmp_path, monkeypatch, kind):
+    import builtins
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    profiles = tmp_path / "profiles"
+    sister = profiles / "sisters" / "Ms.Katie"
+    sister.mkdir(parents=True)
+    describe = sister / "DESCRIBE.md"
+    describe.write_text("Keep this text", encoding="utf-8")
+    real_open = builtins.open
+
+    def deny_writes(file, mode="r", *args, **kwargs):
+        if file == describe and mode == "r+b":
+            raise PermissionError("read only fixture")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", deny_writes)
+    ok, reason = windows_repair.verify_accessible(tmp_path if kind == "home" else profiles)
+    assert not ok
+    assert str(describe) in reason and "read only fixture" in reason
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Uses real Windows DOS read-only attributes")
+def test_permission_repair_does_not_elevate_for_readonly_attribute(tmp_path, monkeypatch):
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    profile = tmp_path / "DESCRIBE.md"
+    profile.write_text("Read only fixture", encoding="utf-8")
+    profile.chmod(stat.S_IREAD)
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_args: pytest.fail("Unexpected UAC"))
+    try:
+        result = windows_repair.repair_profile_permissions(profile)
+        assert not result["ok"] and "只读" in result["message"]
+        assert str(profile) in result["message"]
+    finally:
+        profile.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_permission_repair_does_not_repeat_grant_when_access_still_denied(tmp_path, monkeypatch):
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair.sys, "platform", "win32")
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda _path: (True, ""))
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_args: pytest.fail("Grant already succeeded"))
+
+    def denied(_directory):
+        raise PermissionError("Explicit deny")
+
+    monkeypatch.setattr(windows_repair.os, "scandir", denied)
+    result = windows_repair.repair_profile_permissions(tmp_path)
+    assert not result["ok"] and "复检仍未通过" in result["message"] and "Explicit deny" in result["message"]
+
+
+def test_permission_repair_uac_targets_one_blocked_file_and_rechecks_scope(tmp_path, monkeypatch):
+    import builtins
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    files = [tmp_path / "DESCRIBE.md", tmp_path / "SOUL.md"]
+    for path in files:
+        path.write_text("Keep the profile", encoding="utf-8")
+    blocked = set(files)
+    real_open = builtins.open
+
+    def deny_writes(file, mode="r", *args, **kwargs):
+        if file in blocked and mode == "r+b":
+            raise PermissionError("Explicit ACL")
+        return real_open(file, mode, *args, **kwargs)
+
+    elevated = []
+
+    def grant_one(path, _sid):
+        elevated.append(path)
+        blocked.remove(path)
+        return True, ""
+
+    monkeypatch.setattr(builtins, "open", deny_writes)
+    monkeypatch.setattr(windows_repair.sys, "platform", "win32")
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda _: (False, "ACL write denied"))
+    monkeypatch.setattr(windows_repair, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", grant_one)
+    result = windows_repair.repair_profile_permissions(tmp_path)
+    assert elevated == files[:1]
+    assert not result["ok"] and str(files[1]) in result["message"]
+
+
+def test_acl_heal_does_not_treat_unlistable_target_as_missing(tmp_path, monkeypatch):
+    calls = []
+    real_exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda path: False if path == tmp_path else real_exists(path))
+    monkeypatch.setattr(windows_security.sys, "platform", "win32")
+    monkeypatch.setattr(windows_security, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
+    monkeypatch.setattr(windows_security, "resolve_icacls", lambda: str(tmp_path / "icacls.exe"), raising=False)
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 5, b"", "拒绝访问".encode())
+
+    monkeypatch.setattr(windows_security.subprocess, "run", run)
+    assert windows_security.heal_windows_acl(tmp_path) == (False, "拒绝访问")
+    assert "/L" in calls[0][0] and "/T" not in calls[0][0] and not calls[0][1].get("text")
+
+
+def _make_junction(target, alias):
+    if os.name != "nt":
+        alias.symlink_to(target, target_is_directory=True)
+        return
+    import _winapi
+
+    try:
+        _winapi.CreateJunction(str(target), str(alias))
+    except OSError as error:
+        if error.winerror in (1, 5, 50, 1314):
+            pytest.skip(f"Cannot create a junction on this filesystem: {error}")
+        raise
+
+
+def test_permission_repair_refuses_a_link_ancestor_even_within_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "DESCRIBE.md").write_text("Real profile", encoding="utf-8")
+    alias = tmp_path / "alias"
+    _make_junction(real, alias)
+    result = windows_repair.repair_profile_permissions(alias / "DESCRIBE.md", allow_uac=False)
+    assert result["method"] == "rejected" and "Refused" in result["message"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires a native NTFS ACL and junction")
+@pytest.mark.parametrize("blocked", ["profile_directory", "profile_file"])
+def test_native_doctor_restores_access_without_granting_through_junction(tmp_path, monkeypatch, blocked):
+    home = tmp_path / "home"
+    profile = home / "profiles" / "sisters" / "Ms.Katie"
+    profile.mkdir(parents=True)
+    describe = profile / "DESCRIBE.md"
+    describe.write_text("Obsidian profile", encoding="utf-8")
+    outside = tmp_path / "unrelated"
+    outside.mkdir()
+    sentinel = outside / "sentinel.txt"
+    sentinel.write_text("Fixed outside fixture", encoding="utf-8")
+    _make_junction(outside, profile / "other-folder")
+    monkeypatch.setenv("MISAKA_HOME", str(home))
+    sid = windows_security.current_windows_user_sid()
+    assert sid
+    icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+
+    def acl(path, *args):
+        return subprocess.check_output([str(icacls), str(path), *args], stderr=subprocess.STDOUT, timeout=20)
+
+    try:
+        acl(sentinel, "/inheritance:r", "/grant:r", f"*{sid}:R")
+        original_acl = acl(sentinel)
+        if blocked == "profile_directory":
+            acl(profile, "/inheritance:r", "/remove", f"*{sid}")
+            with pytest.raises(PermissionError):
+                list(profile.iterdir())
+        else:
+            acl(describe, "/inheritance:r", "/grant:r", f"*{sid}:R")
+            with pytest.raises(PermissionError), describe.open("r+b"):
+                pytest.fail("Expected read-only access to profile file")
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "misaka", "doctor", "--fix-permissions", "--target", str(profile), "--no-uac"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=45, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        with describe.open("r+b") as handle:
+            assert handle.read() == b"Obsidian profile"
+        assert acl(sentinel) == original_acl
+    finally:
+        acl(profile, "/inheritance:e", "/grant:r", f"*{sid}:(OI)(CI)F")
+        acl(describe, "/inheritance:e")
+        acl(sentinel, "/inheritance:e")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Uses the native UAC argument structure")
+@pytest.mark.parametrize("status, expected", [(1223, "已取消"), (258, "尚未确认")])
+def test_uac_distinguishes_cancellation_and_timeout_without_recursive_grant(tmp_path, monkeypatch, status, expected):
+    import ctypes
+
+    launched, closed = [], []
+
+    def execute(info):
+        launched.append((info._obj.lpFile, info._obj.lpParameters))
+        info._obj.hProcess = 47
+        return status != 1223
+
+    shell = SimpleNamespace(ShellExecuteExW=execute)
+    kernel = SimpleNamespace(
+        WaitForSingleObject=lambda *_args: 258, GetExitCodeProcess=lambda *_args: 0,
+        CloseHandle=lambda handle: closed.append(handle),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **_kwargs: shell if name == "shell32" else kernel)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: status)
+    ok, reason = windows_repair._launch_uac_icacls(tmp_path, "S-1-5-21-1000-1001")
+    assert not ok and expected in reason
+    exe, params = launched[0]
+    assert Path(exe).is_absolute() and "/L" in params and "/T" not in params
+    assert closed == ([47] if status == 258 else [])
+
+
+async def test_permission_tool_rejects_sister_with_alternate_stream_separator(tmp_path, monkeypatch):
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair, "repair_profile_permissions", lambda *_args, **_kw: pytest.fail("Unauthorized path"))
+    harn = _FakeHarness()
+    windows_repair.register(harn)
+    result = await harn.tools["misaka_fix_profile_permissions"].execute(
+        "acl", {"user_confirmed": True, "sister": "Katie:stream"}, None, None, SimpleNamespace(),
+    )
+    assert "Invalid Sister ID" in result["content"][0]["text"]
 
 
 async def test_research_recovery_extension_proactively_prompts_gates_on_confirmation_and_respects_live_guard(
@@ -200,19 +421,23 @@ async def test_research_recovery_extension_proactively_prompts_gates_on_confirma
     res_live = await tool.execute("t2", {"choice": 1, "user_confirmed": True}, None, None, ctx)
     assert "Old driver still alive" in res_live["content"][0]["text"]
 
-    # 3. Succeeds and hands off to native `/research resume <rid>` via harn.sendUserMessage (ResearchPart owner).
+    # 3. An idle host reports success only after the native command acknowledges the resume.
     monkeypatch.setattr(
         recovery,
         "verify_takeover",
         AsyncMock(return_value=recovery.TakeoverCheck(True, "recoverable", None, None, None, ())),
     )
+    ctx.submitCoreCommand = AsyncMock(return_value={
+        "resumed": True, "run_id": rid, "awaiting_approval_count": 1,
+    })
     res_ok = await tool.execute("t3", {"choice": 1, "user_confirmed": True}, None, None, ctx)
     assert res_ok["details"]["resumed"] is True
     assert res_ok["details"]["run_id"] == rid
     assert "none were auto-approved" in res_ok["content"][0]["text"]
-    assert harn.sent_user_messages == [
-        (f"/research resume {rid}", {"deliverAs": "followUp", "expandPromptTemplates": True})
-    ]
+    ctx.submitCoreCommand.assert_awaited_once_with("research", {
+        "run_id": rid, "user_confirmed": True, "adopt_here": False, "clarification": "",
+    })
+    assert harn.sent_user_messages == []
 
     # 4. Dismissed after resume -> before_agent_start no longer prompts again this session.
     sections2: dict = {}

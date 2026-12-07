@@ -359,6 +359,12 @@ class _ContextBase:
         self._runner.assertActive()
         return self._extra("isIdle", self._runner.isIdleFn())  # type: ignore[no-any-return]
 
+    @property
+    def submitCoreCommand(self) -> Any:
+        """An optional structured entry point for core commands that accept requests."""
+        self._runner.assertActive()
+        return self._runner.submitCoreCommandFn
+
     def isProjectTrusted(self) -> bool:
         self._runner.assertActive()
         return self._runner.isProjectTrustedFn()  # type: ignore[no-any-return]
@@ -597,6 +603,7 @@ class ExtensionRunner:
     getModel: Any = field(default=lambda: None)
     getScopedModels: Any = field(default=list)
     isIdleFn: Any = field(default=lambda: True)
+    submitCoreCommandFn: Any = None
     isProjectTrustedFn: Any = field(default=lambda: True)
     getSignalFn: Any = field(default=lambda: None)
     waitForIdleFn: Any = field(default=lambda: _completed_future())
@@ -655,6 +662,7 @@ class ExtensionRunner:
         self.getModel = _required_action(context_actions, "getModel")
         self.getScopedModels = _resolve_action(context_actions, "getScopedModels", self.getScopedModels)
         self.isIdleFn = _required_action(context_actions, "isIdle")
+        self.submitCoreCommandFn = _resolve_action(context_actions, "submitCoreCommand")
         self.isProjectTrustedFn = _required_action(context_actions, "isProjectTrusted")
         self.getSignalFn = _required_action(context_actions, "getSignal")
         self.abortFn = _required_action(context_actions, "abort")

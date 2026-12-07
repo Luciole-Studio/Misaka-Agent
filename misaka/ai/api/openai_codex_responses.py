@@ -74,6 +74,7 @@ from misaka.ai.utils.diagnostics import (
     createAssistantMessageDiagnostic,
     formatThrownValue,
     recordProviderFailure,
+    recordProviderRetryEvent,
     trackProviderRequest,
 )
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
@@ -312,6 +313,7 @@ def stream(
                 while True:
                     websocketStarted = False
                     websocketResponseStarted = False
+                    stage = "connect"
                     try:
                         await _processWebSocketStream(
                             _resolveCodexWebSocketUrl(model.baseUrl),
@@ -484,6 +486,7 @@ def stream(
                 output.errorMessage = "Request was aborted"
             elif isinstance(error, RetryDelayLimitError):
                 output.errorMessage = retryDelayLimitMessage(error.delayMs, error.maxDelayMs, None).removesuffix(".")
+                recordProviderFailure(output, error, stage=stage, stop_reason="retry_delay_limit")
             else:
                 output.errorMessage = formatProviderError(normalizeProviderError(error))
                 recordProviderFailure(output, error, stage=stage)
@@ -1386,6 +1389,7 @@ async def _processWebSocketStream(
     grammarToolInputProperties: Mapping[str, str],
     options: OpenAICodexResponsesOptions | Mapping[str, Any] | None = None,
 ) -> None:
+    recordProviderRetryEvent(attempt=True)
     socket, entry, reused, release = await _acquireWebSocket(
         url,
         headers,

@@ -518,17 +518,69 @@ def test_setup_sisters_returns_nonzero_when_creation_fails_and_preserves_existin
     assert roster.roster_names(root) == ["Alice"]
 
 
-def test_elevated_confirmed_create_triggers_windows_acl_self_heal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_root", [False, True])
+def test_elevated_confirmed_create_triggers_windows_acl_self_heal(tmp_path, monkeypatch, existing_root):
     healed = []
     monkeypatch.setattr(roster, "_windows_elevated", lambda: True)
     monkeypatch.setattr(
         roster,
         "heal_windows_profile_acl",
-        lambda path, *, recursive=True: (healed.append((str(path), recursive)), (True, ""))[1],
+        lambda path, **_kwargs: (healed.append(str(path)), (True, ""))[1],
     )
     root = tmp_path / "profiles" / "sisters"
+    if existing_root:
+        root.mkdir(parents=True)
     with roster.confirmed_elevation(root):
         ok, msg = roster.create_sister("Katie", root=root, specialty="Sports sociology")
     assert ok, msg
-    assert (str(root), False) in healed
-    assert (str(root / "Katie"), True) in healed
+    assert healed == [str(root), str(root / "Katie")]
+
+
+@pytest.mark.parametrize("failure", ["settings", "home", "env"])
+def test_doctor_reaches_registered_repair_when_home_startup_fails(tmp_path, monkeypatch, failure):
+    from misaka.cli import app
+    from misaka.config import home, product
+    from misaka.extensions import windows_repair
+
+    def unusable():
+        raise PermissionError("isolated home is not readable")
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    if failure == "settings":
+        monkeypatch.setattr(product, "validate_settings", unusable)
+    elif failure == "home":
+        monkeypatch.setattr(home, "ensure", unusable)
+    else:
+        home.path("env").write_text("missing-assignment\n", encoding="utf-8")
+    called = []
+
+    def repair(target, *, allow_uac):
+        called.append((target, allow_uac))
+        return {"ok": True, "message": "repair reached"}
+
+    monkeypatch.setattr(windows_repair, "repair_profile_permissions", repair)
+    assert app.main(["doctor", "--fix-permissions", "--target", str(tmp_path), "--no-uac"]) == 0
+    assert called == [(str(tmp_path), False)]
+
+
+def test_setup_sisters_skips_taken_numbers_on_every_prompt(tmp_path, monkeypatch):
+    from misaka.cli import setup_wizard
+
+    root = tmp_path / "profiles" / "sisters"
+    (root / "10033").mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    decisions = iter([True, True, False])
+    monkeypatch.setattr(setup_wizard, "prompt_yes_no", lambda *_args: next(decisions))
+    monkeypatch.setattr(setup_wizard.Wizard, "_sister_model", lambda self: None)
+    defaults = []
+
+    def accept(question, default):
+        if question == "Sister ID":
+            defaults.append(default)
+        return default
+
+    monkeypatch.setattr(setup_wizard, "prompt", accept)
+    wizard = setup_wizard.Wizard()
+    wizard.sisters()
+    assert defaults == ["10032", "10034"]
+    assert wizard.state["sisters_failed"] is False

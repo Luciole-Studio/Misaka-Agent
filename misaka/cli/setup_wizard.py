@@ -192,28 +192,50 @@ class Wizard:
     def _summary_model(self, runtime) -> None:
         """Optional fast small model for silent background summaries (Sister profiles, titles)."""
         from misaka.config.product import setting
+        from misaka.core.model_resolver import findExactModelReferenceMatch
         from misaka.core.settings_manager import SettingsManager
 
         current = str(setting("summary", "model", "", str) or "").strip()
+        models = self._model_choices([m for m in runtime.getModels() if runtime.hasConfiguredAuth(m.provider)], current or None)
+        if not models and not current:
+            ui.print_info("No configured model is available for a separate background summary setting.")
+            return
         hint = f" (currently {current})" if current else " (Enter to skip and reuse the default model)"
         if not prompt_yes_no(f"Configure a separate lightweight model for background summaries?{hint}", False):
             return
-        models = self._model_choices([m for m in runtime.getModels() if runtime.hasConfiguredAuth(m.provider)], None)
+        selected = findExactModelReferenceMatch(current, models) if current else None
         labels = ["Follow global default model (clear separate summary model)"] + [
             f"{m.provider}/{m.id}" + (f"  — {m.name}" if m.name and m.name != m.id else "")
-            + (" [current]" if f"{m.provider}/{m.id}" == current else "")
+            + (" [current]" if m is selected else "")
             for m in models
         ]
-        idx = prompt_choice("Lightweight model for background summaries", labels, 0)
-        sm = SettingsManager.create(os.getcwd())
-        if idx == 0:
-            sm.updateSection("summary", lambda section: section.pop("model", None))
+        default = 0
+        if selected is not None:
+            default = models.index(selected) + 1
+        elif current:
+            default = len(labels)
+            labels.append(f"Keep current ({current})")
+        idx = prompt_choice("Lightweight model for background summaries", labels, default)
+        if idx == default:
+            return
+
+        chosen = f"{models[idx - 1].provider}/{models[idx - 1].id}" if idx else None
+
+        def update(section):
+            if chosen:
+                section["model"] = chosen
+            else:
+                section.pop("model", None)
+
+        try:
+            SettingsManager.create(os.getcwd()).updateSection("summary", update)
+        except (OSError, ValueError) as error:
+            ui.print_error(f"Background summary model was not saved: {error}")
+            return
+        if chosen is None:
             ui.print_success("Background summaries will reuse the global default model.")
             self.state.pop("summary_model", None)
             return
-        selected = models[idx - 1]
-        chosen = f"{selected.provider}/{selected.id}"
-        sm.updateSection("summary", lambda section: section.__setitem__("model", chosen))
         ui.print_success(f"Background summary model saved: {chosen}")
         self.state["summary_model"] = chosen
 
@@ -366,13 +388,16 @@ class Wizard:
         ``claude-sonnet-4-5`` and ``claude-sonnet-4-5-20250929``; a first run should not have to
         work out that those are one model. A dated id survives only when its undated form is
         absent from the catalog, or when it is the one already configured."""
+        from misaka.core.model_resolver import findExactModelReferenceMatch
+
         known = {(model.provider, model.id) for model in models}
 
         def dated_alias(model) -> bool:
             head, _, tail = model.id.rpartition("-")
             return len(tail) == 8 and tail.isdigit() and (model.provider, head) in known
 
-        kept = [model for model in models if model.id == current or not dated_alias(model)]
+        selected = findExactModelReferenceMatch(current, models) if current else None
+        kept = [model for model in models if model is selected or not dated_alias(model)]
         return kept or list(models)
 
     def _verify(self, runtime, provider: str, model_id: str) -> None:
@@ -408,6 +433,7 @@ class Wizard:
             self.state["verified"] = False
 
     def sisters(self) -> None:
+        self.state["sisters_failed"] = False
         from misaka.config import CFG, profiles
         from misaka.core.network import roster
         ui.print_header("Roles")
@@ -439,11 +465,10 @@ class Wizard:
                 return
         model = self._sister_model()
         next_id = 10032
-        while any(str(next_id) == name for name in existing):
-            next_id += 1
-        self.state["sisters_failed"] = False
         with roster.confirmed_elevation(profiles_root) if notice else contextlib.nullcontext():
             while True:
+                while str(next_id) in existing:
+                    next_id += 1
                 sid = prompt("Sister ID", str(next_id))
                 specialty = prompt("Her specialty, for Last Order's routing (optional)", "")
                 ok, message = roster.create_sister(sid, root=profiles_root, specialty=specialty or None, model=model)

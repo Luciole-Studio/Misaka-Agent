@@ -65,6 +65,7 @@ from misaka.ai.utils.diagnostics import (
     createAssistantMessageDiagnostic,
     formatThrownValue,
     recordProviderFailure,
+    recordProviderRetryEvent,
     trackProviderRequest,
 )
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -516,6 +517,7 @@ def stream(
                 )
                 stage = "connect"
                 try:
+                    recordProviderRetryEvent(attempt=True)
                     response = await _await_with_signal(client.send(request, stream=True), signal)
                 except httpx.ReadTimeout as error:
                     raise RuntimeError("fetch failed") from error

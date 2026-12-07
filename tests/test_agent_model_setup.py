@@ -43,7 +43,7 @@ def test_setup_saves_only_selected_scope(catalog, monkeypatch, scope):
     from misaka.core.settings_manager import SettingsManager
 
     cfg, _ = catalog
-    role_writes, global_writes, verified = [], [], []
+    role_writes, global_writes, verified, summary = [], [], [], []
     prompts = []
 
     def pick(title, choices, default=0, description=None):
@@ -57,12 +57,14 @@ def test_setup_saves_only_selected_scope(catalog, monkeypatch, scope):
     monkeypatch.setattr(setup, "prompt_choice", pick)
     monkeypatch.setattr(setup.Wizard, "_pick_model", lambda *args: "vendor/model")
     monkeypatch.setattr(setup.Wizard, "_verify", lambda self, *args: verified.append(args))
+    monkeypatch.setattr(setup.Wizard, "_summary_model", lambda self, runtime: summary.append(runtime))
     monkeypatch.setattr(profiles, "persist_role_default_model",
                         lambda profile, model, **kwargs: role_writes.append((profile, model, kwargs)))
     monkeypatch.setattr(SettingsManager, "create", lambda *args: NS(
         setDefaultModelAndProvider=lambda *values: global_writes.append(values)))
     setup.Wizard().model()
     assert len(verified) == 1
+    assert len(summary) == int(scope == 0)
     assert prompts[0][1] == ["Global default (roles without their own default)", "Last Order", "Sister 10032"]
     if scope:
         suffix = "/last_order" if scope == 1 else "/sisters/10032"
@@ -72,6 +74,63 @@ def test_setup_saves_only_selected_scope(catalog, monkeypatch, scope):
     else:
         assert role_writes == []
         assert global_writes == [("custom", "vendor/model")]
+
+
+@pytest.mark.parametrize("current, action, expected", [
+    ("anthropic/sonnet-20251119", "keep", "anthropic/sonnet-20251119"),
+    ("other/removed", "keep", "other/removed"),
+    ("custom/vendor/model", "clear", None),
+    ("custom/vendor/model", "switch", "anthropic/sonnet"),
+    ("", "no-models", ""),
+])
+def test_setup_summary_model_keeps_saved_reference_unless_explicitly_changed(monkeypatch, current, action, expected):
+    from misaka.config import product
+    from misaka.core.settings_manager import SettingsManager
+
+    section = {"model": current}
+    models = [NS(provider="anthropic", id="sonnet", name="Sonnet"),
+              NS(provider="anthropic", id="sonnet-20251119", name="Dated"),
+              NS(provider="custom", id="vendor/model", name="Custom")]
+    runtime = NS(getModels=lambda: [] if action == "no-models" else models, hasConfiguredAuth=lambda _: True)
+    monkeypatch.setattr(product, "setting", lambda *_args: current)
+    monkeypatch.setattr(setup, "prompt_yes_no", lambda *_args: True)
+    monkeypatch.setattr(SettingsManager, "create", lambda *_args: NS(updateSection=lambda _key, edit: edit(section)))
+
+    def pick(title, labels, default):
+        if action == "keep":
+            assert current in labels[default]
+            return default
+        if action == "clear":
+            return 0
+        if action == "switch":
+            return next(index for index, label in enumerate(labels) if label.startswith("anthropic/sonnet "))
+        pytest.fail("No models or saved setting should skip the selector")
+
+    monkeypatch.setattr(setup, "prompt_choice", pick)
+    setup.Wizard()._summary_model(runtime)
+    assert section.get("model") == expected
+
+
+@pytest.mark.parametrize("error", [OSError("unwritable"), ValueError("invalid setting")])
+def test_setup_summary_model_reports_failed_write(monkeypatch, capsys, error):
+    from misaka.config import product
+    from misaka.core.settings_manager import SettingsManager
+
+    def update(*_args):
+        raise error
+
+    runtime = NS(getModels=list, hasConfiguredAuth=lambda _: True)
+    monkeypatch.setattr(product, "setting", lambda *_args: "existing/model")
+    monkeypatch.setattr(setup, "prompt_yes_no", lambda *_args: True)
+    monkeypatch.setattr(setup, "prompt_choice", lambda *_args: 0)
+    monkeypatch.setattr(SettingsManager, "create", lambda *_args: NS(updateSection=update))
+    wizard = setup.Wizard()
+    wizard.state["summary_model"] = "existing/model"
+    wizard._summary_model(runtime)
+    captured = capsys.readouterr()
+    assert str(error) in captured.out + captured.err
+    assert "will reuse" not in captured.out
+    assert wizard.state["summary_model"] == "existing/model"
 
 
 def test_setup_role_preselects_its_own_provider_and_model(catalog, monkeypatch):

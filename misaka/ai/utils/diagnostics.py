@@ -11,18 +11,25 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
 import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict
 
+from misaka.ai.runtime_observation import observation_metadata
 from misaka.ai.utils._sdk_error import provider_error_status
+from misaka.utils import atomic
 from misaka.utils.values import read_field
 
 _LOG = logging.getLogger("misaka.ai.diagnostics")
@@ -30,13 +37,25 @@ _CONCURRENCY_LOCK = threading.Lock()
 _ACTIVE_PROVIDER_REQUESTS: dict[str, int] = {}
 _RECEIPTS_LOCK = threading.Lock()
 _RECENT_RECEIPTS: deque[dict[str, Any]] = deque(maxlen=200)
+_RECENT_RECEIPTS_PATH: Path | None = None
 _PERSIST_MAX_LINES = 500
 _PERSIST_COMPACT_THRESHOLD = 600
 
 _BEARER_SECRET_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+/=]{6,}", re.IGNORECASE)
 _SK_SECRET_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b")
+_SECRET_FIELDS = (
+    r"(?:api[_-]?key|x-api-key|authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|"
+    r"client[_-]?secret|auth[_-]?token|bearer[_-]?token|token)"
+)
+_QUOTED_SECRET_RE = re.compile(
+    rf"""(?P<prefix>(?<![\w?&-])(?P<key_quote>['"]?){_SECRET_FIELDS}(?P=key_quote)\s*[:=]\s*)(?P<quote>['"])"""
+    r"""(?:\\.|(?!(?P=quote))[^\\\r\n])*(?P=quote)""",
+    re.IGNORECASE,
+)
+_QUERY_SECRET_RE = re.compile(rf"""([?&](?:key|secret|{_SECRET_FIELDS})=)[^&\s"'<>\#]*""", re.IGNORECASE)
 _HEADER_SECRET_RE = re.compile(
-    r"((?:api[_-]?key|x-api-key|authorization)\s*[:=]\s*)(?!\[REDACTED\])[^\s,;'\"}\]]+",
+    rf"""(?<![\w?&-])({_SECRET_FIELDS}\s*[:=]\s*)(?!Basic\s+authentication\b)"""
+    r"""((?:Basic|Bearer)\s+)?(?:\[REDACTED\]|[^\s,;'"}\]]+)""",
     re.IGNORECASE,
 )
 
@@ -72,6 +91,29 @@ class AssistantMessageDiagnostic(_DiagnosticsModel):
     details: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class FailureReceiptMeta:
+    stage: str | None = None
+    status_code: int | None = None
+    request_id: str | None = None
+    response_id: str | None = None
+    attempts: int | None = None
+    retry_delays_ms: list[float] | None = None
+    stop_reason: str | None = None
+    callback: str | None = None
+    role: str | None = None
+    session_id: str | None = None
+
+
+@dataclass(slots=True)
+class _ProviderRetryLedger:
+    attempts: int = 0
+    delays_ms: list[float] = field(default_factory=list)
+
+
+_PROVIDER_RETRY_LEDGER: ContextVar[_ProviderRetryLedger | None] = ContextVar("provider_retry_ledger", default=None)
+
+
 class ProviderCallbackError(RuntimeError):
     """A caller-supplied provider hook (onPayload/onResponse/onProviderStreamEvent) threw locally."""
 
@@ -103,15 +145,25 @@ def trackProviderRequest(provider: str | None):
     key = str(provider or "unknown")
     with _CONCURRENCY_LOCK:
         _ACTIVE_PROVIDER_REQUESTS[key] = _ACTIVE_PROVIDER_REQUESTS.get(key, 0) + 1
+    token = _PROVIDER_RETRY_LEDGER.set(_ProviderRetryLedger())
     try:
         yield
     finally:
+        _PROVIDER_RETRY_LEDGER.reset(token)
         with _CONCURRENCY_LOCK:
             remaining = _ACTIVE_PROVIDER_REQUESTS.get(key, 1) - 1
             if remaining <= 0:
                 _ACTIVE_PROVIDER_REQUESTS.pop(key, None)
             else:
                 _ACTIVE_PROVIDER_REQUESTS[key] = remaining
+
+
+def recordProviderRetryEvent(*, attempt: bool = False, delay_ms: float | None = None) -> None:
+    ledger = _PROVIDER_RETRY_LEDGER.get()
+    if ledger is not None:
+        ledger.attempts += int(attempt)
+        if delay_ms is not None:
+            ledger.delays_ms.append(delay_ms)
 
 
 def activeProviderConcurrency(provider: str | None) -> int:
@@ -169,59 +221,76 @@ def sanitizeDiagnosticText(text: str | None) -> str:
         return ""
     cleaned = _BEARER_SECRET_RE.sub(r"\1[REDACTED]", text)
     cleaned = _SK_SECRET_RE.sub("[REDACTED]", cleaned)
-    return _HEADER_SECRET_RE.sub(r"\1[REDACTED]", cleaned)
+    cleaned = _QUOTED_SECRET_RE.sub(r"\g<prefix>\g<quote>[REDACTED]\g<quote>", cleaned)
+    cleaned = _QUERY_SECRET_RE.sub(r"\1[REDACTED]", cleaned)
+    return _HEADER_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
 
 
 def _receipts_file_path() -> Path | None:
     try:
         from misaka.config import home
 
-        return home.home() / "state" / "provider-failure-receipts.jsonl"
-    except Exception:  # noqa: BLE001
+        return home.path("provider_failure_receipts")
+    except (OSError, ValueError):
         return None
 
 
-def _persist_receipt(receipt: dict[str, Any]) -> None:
-    path = _receipts_file_path()
+def _memory_receipts(path: Path | None) -> deque[dict[str, Any]]:
+    """The same process may switch homes. Receipts must follow their original home."""
+    global _RECENT_RECEIPTS_PATH
+    if path != _RECENT_RECEIPTS_PATH:
+        _RECENT_RECEIPTS.clear()
+        _RECENT_RECEIPTS_PATH = path
+    return _RECENT_RECEIPTS
+
+
+def _decode_receipt_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
+    items = []
+    for line in lines:
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            items.append(parsed)
+    return items
+
+
+def _persist_receipt(path: Path | None, receipt: dict[str, Any]) -> None:
     if path is None:
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(receipt, ensure_ascii=False) + "\n")
-        lines = path.read_text(encoding="utf-8").splitlines()
-        if len(lines) > _PERSIST_COMPACT_THRESHOLD:
-            kept = lines[-_PERSIST_MAX_LINES:]
-            path.write_text("\n".join(kept) + "\n", encoding="utf-8")
-    except OSError:
+        with FileLock(f"{path}.lock", timeout=2):
+            with open(path, "a", encoding="utf-8", newline="\n",
+                      opener=lambda name, flags: os.open(name, flags, 0o600)) as fh:
+                fh.write(json.dumps(receipt, ensure_ascii=False) + "\n")
+            lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+            if len(lines) - 1 > _PERSIST_COMPACT_THRESHOLD:
+                retained = _unique_receipts(_decode_receipt_lines(lines))[-_PERSIST_MAX_LINES:]
+                payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in retained)
+                atomic.write_text(path, payload, mode=0o600)
+    except (OSError, Timeout):
         return
 
 
-def _load_persisted_receipts() -> list[dict[str, Any]]:
-    path = _receipts_file_path()
-    if path is None or not path.exists():
+def _load_persisted_receipts(path: Path | None) -> list[dict[str, Any]]:
+    if path is None:
         return []
-    items: list[dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                items.append(parsed)
-    except OSError:
+        if not path.exists():
+            return []
+        with FileLock(f"{path}.lock", timeout=2), path.open(encoding="utf-8", errors="replace") as stream:
+            return _decode_receipt_lines(stream)
+    except (OSError, Timeout):
         return []
-    return items
 
 
 def _extract_status_code(cause: BaseException, status_code: int | None) -> int | None:
     if isinstance(status_code, int) and not isinstance(status_code, bool):
         return status_code
-    return provider_error_status(cause)
+    direct = provider_error_status(cause)
+    return direct if direct is not None else provider_error_status(cause.__cause__)
 
 
 def _set_retry_stop_terminal(message: Any) -> None:
@@ -285,12 +354,20 @@ def recordEmptyProviderFailureDiagnostic(message: Any, error: Any) -> None:
     _appendProviderRequestFailureDiagnostic(message, error)
 
 
-def recordProviderCallbackFailureDiagnostic(message: Any, error: Exception, callback: str) -> None:
+def recordProviderCallbackFailureDiagnostic(
+    message: Any, error: Exception, callback: str, meta: FailureReceiptMeta | None = None,
+) -> None:
     _appendProviderRequestFailureDiagnostic(message, error, {"origin": "local_callback", "callback": callback})
+    stage = {
+        "onPayload": "prepare_payload",
+        "onResponse": "response_headers",
+        "onProviderStreamEvent": "stream_read",
+    }.get(callback)
     recordProviderFailureReceipt(
         message,
         error,
-        stage="local_callback",
+        meta,
+        stage=stage or (meta.stage if meta is not None else None),
         callback=callback,
         stop_reason="local_callback_no_retry",
     )
@@ -299,85 +376,78 @@ def recordProviderCallbackFailureDiagnostic(message: Any, error: Exception, call
 def recordProviderFailureReceipt(
     message: Any,
     error: Any,
-    *,
-    stage: str | None = None,
-    status_code: int | None = None,
-    request_id: str | None = None,
-    response_id: str | None = None,
-    attempts: int | None = None,
-    retry_delays_ms: list[int] | None = None,
-    stop_reason: str | None = None,
-    callback: str | None = None,
-    role: str | None = None,
-    session_id: str | None = None,
+    meta: FailureReceiptMeta | None = None,
+    **fields: Any,
 ) -> dict[str, Any] | None:
-    """Record a sanitized 6-field diagnostic receipt in memory, durable JSONL, and logger without altering retries."""
+    """Record a sanitized diagnostic receipt without modifying the outcome of the request."""
     if read_field(message, "stopReason") == "aborted" or not isinstance(error, BaseException):
         return None
+    meta = FailureReceiptMeta(**fields) if meta is None else replace(meta, **fields)
+    receipt = _build_failure_receipt(message, error, meta)
+    _store_failure_receipt(receipt)
+    _log_failure_receipt(receipt)
+    return receipt
+
+
+def _build_failure_receipt(message: Any, error: BaseException, meta: FailureReceiptMeta) -> dict[str, Any]:
     cause = error.cause if isinstance(error, ProviderCallbackError) else error
-    cb_name = callback or (error.callback if isinstance(error, ProviderCallbackError) else None)
+    callback = meta.callback or (error.callback if isinstance(error, ProviderCallbackError) else None)
     provider = _nonBlankText(read_field(message, "provider"))
-    model = _nonBlankText(read_field(message, "model"))
-    content = read_field(message, "content")
-    code = _extract_status_code(cause, status_code)
-    req_id = request_id or _nonBlankText(read_field(message, "requestId")) or _nonBlankText(getattr(cause, "request_id", None))
-    resp_id = response_id or _nonBlankText(read_field(message, "responseId"))
-    category = (
-        "local_callback"
-        if cb_name
-        else classifyProviderFailure(
-            cause,
-            message,
-            stage=stage,
-            status_code=code,
-            content_delivered=bool(isinstance(content, (list, tuple)) and len(content) > 0),
-        )
-    )
+    code = _extract_status_code(cause, meta.status_code)
+    observation = observation_metadata()
+    ledger = _PROVIDER_RETRY_LEDGER.get()
     concurrency = activeProviderConcurrency(provider)
     optional = {
-        "callback": cb_name,
+        "callback": callback,
         "provider": provider,
-        "model": model,
-        "stage": stage,
+        "model": _nonBlankText(read_field(message, "model")),
+        "stage": meta.stage,
         "status_code": code,
-        "request_id": req_id,
-        "response_id": resp_id,
-        "attempts": attempts,
-        "retry_delays_ms": list(retry_delays_ms) if retry_delays_ms else None,
-        "stop_reason": stop_reason,
-        "role": role,
-        "session_id": session_id,
-        "active_concurrency": concurrency if concurrency > 0 else None,
-    }
-    details: dict[str, Any] = {
-        "origin": "local_callback" if cb_name else "provider",
-        "category": category,
-        **{k: v for k, v in optional.items() if v is not None},
+        "request_id": meta.request_id or _nonBlankText(getattr(cause, "request_id", None))
+        or _nonBlankText(read_field(message, "requestId")),
+        "response_id": meta.response_id or _nonBlankText(read_field(message, "responseId")),
+        "logical_request_id": _nonBlankText(observation.get("request_id")),
+        "auxiliary": True if observation.get("auxiliary") else None,
+        "attempts": meta.attempts if meta.attempts is not None else (ledger.attempts if ledger else None),
+        "retry_delays_ms": list(meta.retry_delays_ms) if meta.retry_delays_ms is not None
+        else (list(ledger.delays_ms) if ledger else None),
+        "provider_attempts": ledger.attempts if ledger is not None else None,
+        "provider_retry_delays_ms": list(ledger.delays_ms) if ledger else None,
+        "stop_reason": meta.stop_reason,
+        "role": meta.role or _nonBlankText(observation.get("role")),
+        "session_id": meta.session_id or _nonBlankText(observation.get("session_id")),
+        "active_concurrency": concurrency or None,
     }
     raw_msg = _nonBlankText(read_field(message, "errorMessage")) or _nonBlankText(str(cause)) or ""
-    receipt = {
+    return {
+        "receipt_id": uuid4().hex,
         "timestamp": time.time_ns() // 1_000_000,
         "error_name": type(cause).__name__,
         "error_message": sanitizeDiagnosticText(raw_msg),
-        **details,
+        "origin": "local_callback" if callback else "provider",
+        "category": "local_callback" if callback else classifyProviderFailure(
+            cause, message, stage=meta.stage, status_code=code,
+        ),
+        **{key: value for key, value in optional.items() if value is not None},
     }
+
+
+def _store_failure_receipt(receipt: dict[str, Any]) -> None:
+    path = _receipts_file_path()
     with _RECEIPTS_LOCK:
-        _RECENT_RECEIPTS.append(receipt)
-        _persist_receipt(receipt)
+        _memory_receipts(path).append(receipt)
+        _persist_receipt(path, receipt)
+
+
+def _log_failure_receipt(receipt: dict[str, Any]) -> None:
     _LOG.warning(
-        "provider_failure category=%s origin=%s provider=%s model=%s stage=%s status=%s request_id=%s response_id=%s concurrency=%s error=%s",
-        category,
-        details["origin"],
-        provider or "-",
-        model or "-",
-        stage or "-",
-        code if code is not None else "-",
-        req_id or "-",
-        resp_id or "-",
-        concurrency,
-        type(cause).__name__,
+        "provider_failure category=%s origin=%s provider=%s model=%s stage=%s status=%s "
+        "logical_request_id=%s request_id=%s response_id=%s concurrency=%s error=%s",
+        *(receipt.get(key, "-") for key in (
+            "category", "origin", "provider", "model", "stage", "status_code", "logical_request_id",
+            "request_id", "response_id", "active_concurrency", "error_name",
+        )),
     )
-    return receipt
 
 
 def enrichLatestFailureReceipt(
@@ -385,98 +455,212 @@ def enrichLatestFailureReceipt(
     provider: str | None = None,
     request_id: str | None = None,
     response_id: str | None = None,
+    model: str | None = None,
     role: str | None = None,
     session_id: str | None = None,
     attempts: int | None = None,
-    retry_delays_ms: list[int] | None = None,
+    retry_delays_ms: list[float] | None = None,
+    previous_provider_receipts: Sequence[dict[str, Any] | None] = (),
     stop_reason: str | None = None,
 ) -> dict[str, Any] | None:
     """Attach session/retry-ledger metadata to the most recent matching failure receipt."""
-    updates = {
-        k: v
-        for k, v in {
-            "role": role,
-            "session_id": session_id,
-            "attempts": attempts,
-            "retry_delays_ms": list(retry_delays_ms) if retry_delays_ms else None,
-            "stop_reason": stop_reason,
-        }.items()
-        if v is not None
-    }
-    if not updates:
-        return None
+    path = _receipts_file_path()
     with _RECEIPTS_LOCK:
-        for receipt in reversed(_RECENT_RECEIPTS):
-            if request_id and receipt.get("request_id") != request_id:
-                continue
-            if response_id and receipt.get("response_id") != response_id:
-                continue
-            if provider and receipt.get("provider") != provider:
-                continue
+        receipt = _failure_receipt_in_home(
+            path, request_id=request_id, response_id=response_id,
+            provider=provider, model=model, session_id=session_id,
+        )
+        if receipt is None:
+            return None
+        updates = {key: value for key, value in {"role": role, "session_id": session_id}.items() if value is not None}
+        if stop_reason and not receipt.get("stop_reason"):
+            updates["stop_reason"] = stop_reason
+        if attempts is not None:
+            updates.update(_combined_retry_ledger(receipt, previous_provider_receipts, attempts, retry_delays_ms or []))
+        elif retry_delays_ms is not None:
+            updates["retry_delays_ms"] = list(retry_delays_ms)
+        if any(receipt.get(key) != value for key, value in updates.items()):
             receipt.update(updates)
-            _persist_receipt(dict(receipt))
-            return dict(receipt)
-    return None
+            candidates = _memory_receipts(path)
+            if not any(item is receipt for item in candidates):
+                candidates.append(receipt)
+            _persist_receipt(path, receipt)
+        return _receipt_for_display(receipt)
+
+
+def _combined_retry_ledger(
+    current: dict[str, Any],
+    previous: Sequence[dict[str, Any] | None],
+    session_attempts: int,
+    session_delays: list[float],
+) -> dict[str, Any]:
+    """Merge provider retries for each failure in the session, preserving their order."""
+    extra_attempts = 0
+    delays = []
+    for index, prior in enumerate(previous):
+        if prior:
+            extra_attempts += max(0, prior.get("provider_attempts", 0) - 1)
+            delays.extend(prior.get("provider_retry_delays_ms", ()))
+        if index < len(session_delays):
+            delays.append(session_delays[index])
+    delays.extend(session_delays[len(previous):])
+    delays.extend(current.get("provider_retry_delays_ms", ()))
+    extra_attempts += max(0, current.get("provider_attempts", 0) - 1)
+    return {
+        "session_attempts": session_attempts,
+        "session_retry_delays_ms": list(session_delays),
+        "attempts": session_attempts + extra_attempts,
+        "retry_delays_ms": delays,
+    }
 
 
 def _receipt_identity(item: dict[str, Any]) -> tuple[Any, ...]:
+    if receipt_id := _nonBlankText(item.get("receipt_id")):
+        return (receipt_id,)
     return (
-        item.get("timestamp"),
-        item.get("provider"),
-        item.get("request_id"),
-        item.get("response_id"),
-        item.get("error_name"),
+        _receipt_time(item),
+        *(_nonBlankText(item.get(key)) for key in (
+            "provider", "model", "request_id", "response_id", "error_name", "error_message",
+        )),
     )
 
 
+def _receipt_time(item: dict[str, Any]) -> int:
+    try:
+        return int(read_field(item, "timestamp", 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _unique_receipts(receipts: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged = {_receipt_identity(receipt): receipt for receipt in receipts}
+    return sorted(merged.values(), key=_receipt_time)
+
+
+def _receipt_for_display(receipt: dict[str, Any]) -> dict[str, Any]:
+    # Files written by older versions may contain values the current filters now recognize.
+    return {**receipt, "error_message": sanitizeDiagnosticText(_nonBlankText(receipt.get("error_message")))}
+
+
 def recentFailureReceipts(limit: int = 20, *, provider: str | None = None) -> list[dict[str, Any]]:
+    path = _receipts_file_path()
     with _RECEIPTS_LOCK:
-        mem_items = list(_RECENT_RECEIPTS)
-        disk_items = _load_persisted_receipts()
-    merged: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for item in disk_items:
-        merged[_receipt_identity(item)] = item
-    for item in mem_items:
-        merged[_receipt_identity(item)] = item
-    items = sorted(merged.values(), key=lambda entry: int(entry.get("timestamp") or 0))
-    if provider:
-        items = [item for item in items if item.get("provider") == provider]
-    return items[-max(1, limit) :]
+        items = _unique_receipts([*_load_persisted_receipts(path), *_memory_receipts(path)])
+    filtered = [item for item in items if provider is None or item.get("provider") == provider]
+    return [_receipt_for_display(item) for item in filtered[-max(1, limit):]]
 
 
-def _matching_recent_receipt(message: Any) -> dict[str, Any] | None:
-    req_id = _nonBlankText(read_field(message, "requestId"))
-    resp_id = _nonBlankText(read_field(message, "responseId"))
-    provider = _nonBlankText(read_field(message, "provider"))
-    model = _nonBlankText(read_field(message, "model"))
-    with _RECEIPTS_LOCK:
-        candidates = list(reversed(_RECENT_RECEIPTS))
-    for item in candidates:
-        if req_id and item.get("request_id") == req_id:
-            return dict(item)
-        if resp_id and item.get("response_id") == resp_id:
-            return dict(item)
-    for item in candidates:
-        if provider and item.get("provider") == provider and (not model or item.get("model") == model):
-            return dict(item)
+def _select_failure_receipt(
+    candidates: Iterable[dict[str, Any]],
+    *,
+    request_id: str | None,
+    response_id: str | None,
+    provider: str | None,
+    model: str | None,
+    session_id: str | None,
+) -> dict[str, Any] | None:
+    eligible = [
+        item for item in candidates
+        if (provider is None or item.get("provider") == provider)
+        and (model is None or item.get("model") in (None, model))
+        and (session_id is None or item.get("session_id") in (None, session_id))
+    ]
+    for key, value, other_key, other_id in (
+        ("logical_request_id", request_id, None, None),
+        ("request_id", request_id, "response_id", response_id),
+        ("response_id", response_id, "request_id", request_id),
+    ):
+        if value is None:
+            continue
+        matched = [
+            item for item in eligible
+            if item.get(key) == value and (other_id is None or item.get(other_key) in (None, other_id))
+        ]
+        if matched:
+            if session_id is not None:
+                owned = [item for item in matched if item.get("session_id") == session_id]
+                matched = owned or matched
+            return matched[0] if len(matched) == 1 else None
+        if key == "logical_request_id":
+            # A different logical request cannot belong to this message, even if the
+            # provider reused an external response ID or the model names coincide.
+            eligible = [item for item in eligible if not item.get("logical_request_id")]
     return None
 
 
-def explainFailure(message: Any) -> dict[str, Any]:
+def _failure_receipt_in_home(path: Path | None, **match: str | None) -> dict[str, Any] | None:
+    if not (match["request_id"] or match["response_id"]):
+        return None
+    candidates = _memory_receipts(path)
+    receipt = _select_failure_receipt(candidates, **match)
+    if (
+        receipt is not None
+        and match["request_id"] is not None
+        and receipt.get("logical_request_id") == match["request_id"]
+        and (match["session_id"] is None or receipt.get("session_id") == match["session_id"])
+    ):
+        return receipt
+    # A provider response ID can recur. Compare durable and in-memory evidence before
+    # accepting it as a fallback for a missing logical request ID.
+    combined = _unique_receipts([*_load_persisted_receipts(path), *candidates])
+    return _select_failure_receipt(combined, **match)
+
+
+def failureReceiptForMessage(message: Any, *, session_id: str | None = None) -> dict[str, Any] | None:
+    path = _receipts_file_path()
+    with _RECEIPTS_LOCK:
+        receipt = _failure_receipt_in_home(
+            path, request_id=_nonBlankText(read_field(message, "requestId")),
+            response_id=_nonBlankText(read_field(message, "responseId")),
+            provider=_nonBlankText(read_field(message, "provider")), model=_nonBlankText(read_field(message, "model")),
+            session_id=session_id,
+        )
+    return _receipt_for_display(receipt) if receipt is not None else None
+
+
+def _has_visible_partial(message: Any) -> bool:
+    content = read_field(message, "content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if not isinstance(content, (list, tuple)):
+        return False
+    return any(
+        read_field(block, "type") == "text" and _nonBlankText(read_field(block, "text"))
+        for block in content
+    )
+
+
+def explainFailure(message: Any, *, session_id: str | None = None) -> dict[str, Any]:
     """Return a user-friendly attribution summary for a failed assistant message."""
-    category = classifyProviderFailure(message=message)
+    receipt = failureReceiptForMessage(message, session_id=session_id)
+    category = read_field(receipt, "category") or classifyProviderFailure(message=message)
     labels = {
         "auth_or_quota": "账号额度受限或登录鉴权失效",
         "network_disconnect": "网络连接中断或响应前超时",
-        "stream_interrupted": "回复传输中途断流（已保留已收到的前半段）",
+        "stream_interrupted": "回复传输中途断流",
         "context_overflow": "对话上下文超出模型长度上限",
-        "local_callback": "本地回调或参数准备出错（未向服务器发送请求）",
+        "local_callback": "本地回调或参数准备出错",
     }
+    hints = {
+        "auth_or_quota": "可以检查账号额度和登录状态，再发「继续」。",
+        "network_disconnect": "可以检查网络连接，再发「继续」。",
+        "stream_interrupted": "已收到的文字仍在，可发「继续」。" if _has_visible_partial(message) else "可发「继续」重新请求回复。",
+        "context_overflow": "可以用 /compact 压缩当前对话后继续。",
+        "local_callback": "可以检查最近修改的设置或扩展，再试一次。",
+    }
+    if (
+        category == "local_callback"
+        and read_field(receipt, "stage") == "prepare_payload"
+        and read_field(receipt, "provider_attempts") == 0
+        and read_field(receipt, "session_attempts", 1) == 1
+    ):
+        hints["local_callback"] = "本次尚未发出模型请求，可以检查最近修改的设置或扩展。"
     return {
         "category": category,
         "label": labels.get(category, "请求失败"),
+        "hint": hints.get(category, ""),
         "detail": sanitizeDiagnosticText(displayedRequestError(message, default="Unknown error")),
-        "receipt": latestFailureReceipt(message) or _matching_recent_receipt(message),
+        "receipt": receipt or latestFailureReceipt(message),
     }
 
 
@@ -492,21 +676,16 @@ def recordProviderFailure(
     stop_reason: str | None = None,
 ) -> None:
     """Unified entry point for all providers' terminal error handler."""
+    meta = FailureReceiptMeta(
+        stage=stage, status_code=status_code, request_id=request_id, response_id=response_id,
+        attempts=attempts, stop_reason=stop_reason,
+    )
     if isinstance(error, ProviderCallbackError):
         _set_retry_stop_terminal(message)
-        recordProviderCallbackFailureDiagnostic(message, error.cause, error.callback)
+        recordProviderCallbackFailureDiagnostic(message, error.cause, error.callback, meta)
     else:
         recordEmptyProviderFailureDiagnostic(message, error)
-        recordProviderFailureReceipt(
-            message,
-            error,
-            stage=stage,
-            status_code=status_code,
-            request_id=request_id,
-            response_id=response_id,
-            attempts=attempts,
-            stop_reason=stop_reason,
-        )
+        recordProviderFailureReceipt(message, error, meta)
 
 
 def isLocalProviderCallbackFailure(message: Any) -> bool:
@@ -571,12 +750,16 @@ def appendAssistantMessageDiagnostic(message: Any, diagnostic: AssistantMessageD
 
     diagnostics = list(getattr(message, "diagnostics", None) or [])
     diagnostics.append(diagnostic)
-    message.diagnostics = diagnostics
+    try:
+        message.diagnostics = diagnostics
+    except (AttributeError, ValueError):
+        _LOG.debug("%s does not carry assistant message diagnostics", type(message).__name__)
 
 
 __all__ = [
     "AssistantMessageDiagnostic",
     "DiagnosticErrorInfo",
+    "FailureReceiptMeta",
     "ProviderCallbackError",
     "activeProviderConcurrency",
     "appendAssistantMessageDiagnostic",
@@ -587,6 +770,7 @@ __all__ = [
     "enrichLatestFailureReceipt",
     "explainFailure",
     "extractDiagnosticError",
+    "failureReceiptForMessage",
     "formatThrownValue",
     "isLocalProviderCallbackFailure",
     "latestFailureReceipt",
@@ -595,6 +779,7 @@ __all__ = [
     "recordProviderCallbackFailureDiagnostic",
     "recordProviderFailure",
     "recordProviderFailureReceipt",
+    "recordProviderRetryEvent",
     "sanitizeDiagnosticText",
     "trackProviderRequest",
 ]

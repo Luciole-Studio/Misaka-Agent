@@ -76,6 +76,7 @@ from misaka.ai.utils.diagnostics import (
     appendAssistantMessageDiagnostic,
     callProviderCallback,
     recordProviderFailure,
+    recordProviderRetryEvent,
     trackProviderRequest,
 )
 from misaka.ai.utils.error_body import normalizeProviderError
@@ -345,6 +346,7 @@ def stream(
                 commandInput = nextCommandInput
 
             stage = "connect"
+            recordProviderRetryEvent(attempt=True)
             response = await client.send(commandInput, signal)
             stage = "response_headers"
             responseRequestId = _normalizeDiagnosticValue(response.metadata["requestId"])

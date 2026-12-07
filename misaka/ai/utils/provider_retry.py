@@ -21,7 +21,7 @@ import httpx
 
 from misaka.ai.runtime_observation import observe
 from misaka.ai.utils._sdk_error import provider_error_headers, provider_error_status
-from misaka.ai.utils.diagnostics import ProviderCallbackError
+from misaka.ai.utils.diagnostics import ProviderCallbackError, recordProviderRetryEvent
 from misaka.ai.utils.retry import (
     _NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN,
     _RETRYABLE_PROVIDER_ERROR_PATTERN,
@@ -250,6 +250,7 @@ async def retryProviderRequest[T](
             raise _createAbortError()
         try:
             # Each retry is a fresh SDK request, so X-Stainless-Retry-Count remains zero.
+            recordProviderRetryEvent(attempt=True)
             return await request()
         except Exception as error:
             if signal_aborted(signal):
@@ -275,6 +276,7 @@ async def retryProviderRequest[T](
                 ceiling = 500 * 2 ** min(retryIndex, 4)
                 delay = fullJitterMs(min(ceiling, maxDelayMs) if maxDelayMs > 0 else ceiling)
             observe("provider_retry", retry_source=source, delay_ms=delay, retry_number=retryIndex + 1, status_code=status)
+            recordProviderRetryEvent(delay_ms=delay)
             await _abortableSleep(delay, signal)
 
 

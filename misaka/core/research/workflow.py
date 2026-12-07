@@ -24,6 +24,8 @@ import socket
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -2557,8 +2559,16 @@ async def _await_consent(con, cfg, run, window, *, poll_seconds, progress, check
             control.review_tools = ()
 
 
+@dataclass(frozen=True)
+class ResumeHandoff:
+    """The saved window the requester approved and its post-commit acknowledgement."""
+
+    root_session: str | None
+    acknowledge: Callable[[], None]
+
+
 async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=None,
-              resume=False, clarification="", origin_session=None, session=None):
+              resume=False, clarification="", origin_session=None, session=None, handoff=None):
     """Advance one persisted research run until it finishes, stops, or needs user input.
     Reuse the supplied root session or own one headless root through final adjudication.
     Only fork node LOs are processes managed by ``spawner``."""
@@ -2574,7 +2584,7 @@ async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=
         try:
             result = await _drive_run(con, cfg, spawner, run, poll_seconds=poll_seconds, progress=progress,
                                       resume=resume, clarification=clarification, origin_session=origin_session,
-                                      session=session)
+                                      session=session, handoff=handoff)
             reason = result.get("reason")
             status = reason if reason in {"done", "waiting_input", "stopped", "failed"} else "unknown"
             return result
@@ -2585,7 +2595,9 @@ async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=
             scope_event("research_finished", status=status)
 
 
-async def _drive_run(con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session):
+async def _drive_run(
+    con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session, handoff
+):
     from misaka.core.research import recovery
     from misaka.core.runtime_trace import scope_event
 
@@ -2595,6 +2607,8 @@ async def _drive_run(con, cfg, spawner, run, *, poll_seconds, progress, resume, 
     takeover = await recovery.verify_takeover(con, run_id)
     if not takeover.ok:
         raise RuntimeError(takeover.message or f"Research run {run_id} cannot be safely taken over right now.")
+    if handoff is not None and takeover.expected_root_session != handoff.root_session:
+        raise RuntimeError(f"Research run {run_id} belongs to a different saved window now. Confirm again before resuming.")
     driver_lock = f"driver:{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(3)}"
     if not runs.acquire_driver(
         con,
@@ -2653,6 +2667,8 @@ async def _drive_run(con, cfg, spawner, run, *, poll_seconds, progress, resume, 
         await asyncio.to_thread(runs.recover_publications, con, run)
         if resume:
             run = runs.resume(con, run_id, driver_lock=driver_lock, clarification=clarification)
+            if handoff is not None:
+                handoff.acknowledge()
         elif run["status"] == "done":
             raise ValueError(f"Research run {run_id} is done; start a new run.")
         run = runs.get(con, run_id)

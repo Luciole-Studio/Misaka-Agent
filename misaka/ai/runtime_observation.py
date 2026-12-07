@@ -39,6 +39,10 @@ def request_identity() -> str | None:
     return (_context.get() or {}).get("request_id")
 
 
+def observation_metadata() -> dict[str, Any]:
+    return dict(_context.get() or {})
+
+
 def observe(kind: str, **metadata: Any) -> None:
     callback = _sink.get()
     if callback is not None:

@@ -402,7 +402,7 @@ class CatalogPart:
             return None
         return {
             "id": existing.get("id"),
-            "path": home.stored(existing_path),
+            "path": existing_path,
             "pid": existing.get("pid"),
             "identity": existing.get("identity"),
             "instance": existing.get("instance"),

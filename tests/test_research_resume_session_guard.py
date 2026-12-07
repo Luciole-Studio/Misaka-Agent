@@ -7,12 +7,19 @@ unchanged."""
 import asyncio
 from contextlib import closing
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from misaka.ai.providers.faux import fauxAssistantMessage, fauxToolCall
+from misaka.config import home
 from misaka.core.platform import repo, tasks
-from misaka.core.research import runs, workflow
+from misaka.core.research import recovery, runs, workflow
 from misaka.core.research.wiring import research
+from misaka.core.session_manager import SessionManager
+from misaka.extensions import research_recovery
+from misaka.utils.values import read_field
+from tests.suite_harness import createHarness, createTestUiContext, getToolResult
 
 
 @pytest.fixture
@@ -84,3 +91,160 @@ async def test_the_saved_window_and_an_explicit_here_both_resume(chat, tmp_path)
     await chat.command(f"resume {chat.run['id']} --here", chat.ctx)
     await asyncio.wait_for(chat.started.wait(), 3)
     assert len(chat.driven) == 2 and chat.driven[-1]["clarification"] == ""
+
+
+async def test_windows_case_difference_does_not_require_adopting_the_saved_window(chat, tmp_path, monkeypatch):
+    monkeypatch.setattr(home, "FOLDS_CASE", True)
+    chat.ctx.sessionManager.sessionFile = str(tmp_path / "ROOT-WINDOW.JSONL")
+    await chat.command(f"resume {chat.run['id']}", chat.ctx)
+    assert chat.notices[-1][0].startswith("Resumed research run")
+
+
+async def test_native_resume_refuses_while_turn_is_busy(chat, tmp_path):
+    chat.ctx.sessionManager.sessionFile = str(tmp_path / "root-window.jsonl")
+    chat.ctx.isIdle = lambda: False
+    await chat.command(f"resume {chat.run['id']}", chat.ctx)
+    assert chat.notices[-1][1] == "error"
+    assert chat.driven == []
+
+
+@pytest.mark.parametrize("assistant_active", [True, False])
+async def test_recovery_startup_keeps_orphan_check_and_uses_one_banner(chat, monkeypatch, assistant_active):
+    rid = chat.run["id"]
+    settle = Mock(return_value=[rid])
+    hint = AsyncMock(return_value="Existing approval hint")
+    monkeypatch.setattr(chat.part, "_settle_orphans", settle)
+    monkeypatch.setattr(recovery, "for_run", hint)
+    chat.part.session.extensionRunner = SimpleNamespace(getToolDefinition=lambda name: object() if assistant_active else None)
+
+    await chat.part.session_start({}, chat.ctx)
+
+    settle.assert_called_once_with(chat.ctx)
+    assert chat.notices == ([] if assistant_active else [("Existing approval hint", "info")])
+
+
+def test_recovery_assistant_does_not_register_in_workflow_or_node_windows(monkeypatch):
+    from misaka.core.research.wiring import node
+
+    monkeypatch.setattr(node, "node_identity", lambda: None)
+    assert research_recovery.activate(SimpleNamespace(workflow_context=True)) is None
+    assert research_recovery.activate(SimpleNamespace(node="b_saved")) is None
+    monkeypatch.setattr(node, "node_identity", lambda: ("r_saved", "b_saved"))
+    assert research_recovery.activate(SimpleNamespace()) is None
+
+
+@pytest.mark.parametrize("idle", [True, False])
+async def test_recovery_tool_does_not_claim_unacknowledged_resume(chat, tmp_path, monkeypatch, idle):
+    monkeypatch.setitem(research_recovery.CFG, "db", str(tmp_path / "board.db"))
+    rid = chat.run["id"]
+    monkeypatch.setattr(recovery, "inspect_recoverable_runs", AsyncMock(return_value=[{
+        "run_id": rid, "question": "Saved research", "awaiting_approval_nodes": ["b_saved"], "state": "recoverable",
+    }]))
+    chat.ctx.sessionManager.sessionFile = str(tmp_path / "root-window.jsonl")
+    chat.ctx.isIdle = lambda: idle
+    hooks, tools = {}, {}
+    send = Mock(return_value=None)
+    harn = SimpleNamespace(
+        registerTool=lambda tool: tools.__setitem__(tool.name, tool),
+        on=hooks.__setitem__,
+        sendUserMessage=send,
+    )
+    research_recovery.register(harn)
+    chat.ctx.submitCoreCommand = Mock(return_value=None)
+
+    tool = tools["misaka_research_resume_assistant"]
+    result = await tool.execute("t1", {"user_confirmed": True}, None, None, chat.ctx)
+    assert result["details"]["resumed"] is False
+    send.assert_not_called()
+    if not idle:
+        assert result["details"]["handoff_scheduled"] is True
+        await hooks["agent_settled"]({"aborted": True}, chat.ctx)
+        send.assert_not_called()
+        chat.ctx.submitCoreCommand.assert_not_called()
+
+    sections = {}
+    await hooks["before_agent_start"]({"systemPromptOptions": {"sections": sections}}, chat.ctx)
+    assert rid in sections["research_recovery"]
+
+
+@pytest.mark.parametrize("outcome", ["committed", "lost_lease", "aborted", "late_abort"])
+async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp_path, monkeypatch, outcome):
+    monkeypatch.setattr(research, "_con", lambda: board)
+    monkeypatch.setattr(research, "_cfg", lambda: {"research_plan_approval": False})
+    monkeypatch.setitem(research_recovery.CFG, "db", str(tmp_path / "board.db"))
+    monkeypatch.setattr(tasks, "task_state_dir", lambda tid: str(tmp_path / "state" / tid))
+    monkeypatch.delenv("MISAKA_NET_PANE", raising=False)
+    manager = SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
+    manager.appendMessage({"role": "user", "content": "Original research", "timestamp": 1})
+    saved_path = manager.getSessionFile()
+    run = runs.create(
+        board, workspace=str(tmp_path), question="Original research", origin_session=manager.getSessionId(),
+    )
+    rid = run["id"]
+    node = runs.root(board, rid)
+    runs.record_action(
+        board, run, node, "plan", {"status": "ready", "tasks": [], "plan_markdown": "Saved plan"},
+        session_file=saved_path, tool_call_id="same-plan",
+    )
+    runs.set_node(board, node["id"], status="planning", session_file=saved_path)
+    runs.set_state(board, rid, status="stopped", root_session=saved_path)
+    # Keep the real claim and resume, then end at the budget gate before any model work.
+    monkeypatch.setattr(workflow.budget, "exhausted", lambda *a, **k: True)
+    monkeypatch.setattr(workflow, "_partial_result", lambda *a, **k: {"reason": "stopped"})
+    started = []
+    real_resume = runs.resume
+    real_acquire = runs.acquire_driver
+
+    def acquire(*args, **kwargs):
+        assert phase[-1] == "settled", "lease acquired before the confirmation turn settled"
+        return False if outcome == "lost_lease" else real_acquire(*args, **kwargs)
+
+    def resume(con, run_id, *, driver_lock, clarification):
+        assert runs.get(con, run_id)["driver_lock"] == driver_lock
+        resumed = real_resume(con, run_id, driver_lock=driver_lock, clarification=clarification)
+        started.append((run_id, clarification))
+        return resumed
+
+    monkeypatch.setattr(runs, "acquire_driver", acquire)
+    monkeypatch.setattr(runs, "resume", resume)
+
+    def abort_after_tool(harn):
+        def stop(event, ctx):
+            if outcome == "aborted" and event.get("toolName") == "misaka_research_resume_assistant":
+                ctx.abort()
+
+        harn.on("tool_result", stop)
+        if outcome == "late_abort":
+            harn.on("agent_settled", lambda _event, ctx: ctx.abort())
+
+    part = research.ResearchPart()
+    phase, notices = [], []
+    async with createHarness(
+        parts=[part], sessionManager=manager, extensionFactories=[research_recovery.register, abort_after_tool],
+    ) as harness:
+        harness.session.extensionRunner.uiContext = createTestUiContext(notify=lambda text, level: notices.append(text))
+
+        def observe(event):
+            if read_field(event, "type") == "agent_settled":
+                phase.append("settled")
+
+        harness.session.subscribe(observe)
+        harness.setResponses([
+            fauxAssistantMessage(
+                fauxToolCall("misaka_research_resume_assistant", {"user_confirmed": True, "clarification": "--here is literal"}),
+                {"stopReason": "toolUse"},
+            ),
+            fauxAssistantMessage("I will wait for the recovery notice."),
+        ])
+        await harness.session.prompt("Yes, resume the saved run.")
+        await part._cleanup({}, harness.session.extensionRunner.createContext())
+
+        result = getToolResult(harness, "misaka_research_resume_assistant")
+        assert read_field(result, "details") == {"run_id": rid, "resumed": False, "handoff_scheduled": True}
+        expected = [(rid, "--here is literal")] if outcome == "committed" else []
+        assert started == expected
+        assert any("已恢复研究" in text for text in notices) is (outcome == "committed")
+        assert home.folded(runs.get(board, rid)["root_session"]) == home.folded(saved_path)
+        assert runs.current_plan(board, rid, node["id"])[1]["tool_call_id"] == "same-plan"
+        assert not runs.plan_started(board, rid, node["id"])
+        assert phase

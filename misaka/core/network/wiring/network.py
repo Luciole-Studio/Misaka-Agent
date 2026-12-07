@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import secrets
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -25,9 +26,15 @@ from misaka.core.platform import tasks as db
 from misaka.core.platform.prompt_guard import untrusted
 from misaka.core.platform.vocabulary import DRIVER_OWNED_TOOLS
 from misaka.core.wiring import ToolCollector
+from misaka.utils.windows_security import probe_path_state
 
 _CON = None
 _BOARD_LIMIT = 40
+_PROFILE_FILES_BY_SELECTION = {
+    "both": ("DESCRIBE.md", "SOUL.md"),
+    "describe": ("DESCRIBE.md",),
+    "soul": ("SOUL.md",),
+}
 TaskId = Annotated[str, Field(pattern=r"^t_[0-9a-f]{6}$")]
 
 
@@ -1069,59 +1076,18 @@ def _install(harn, runtime):
         if sid not in roster:
             return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
 
-        desc, body, desc_enc, desc_bytes = None, None, "utf-8", b""
-        soul, soul_enc, soul_bytes = None, "utf-8", b""
-        desc_missing = False
-        try:
-            desc, body, desc_enc, desc_bytes = roster_mod.describe_with_meta(
-                sid, root=root, require_readable=params.file in ("both", "describe"),
-            )
-        except FileNotFoundError:
-            if params.file == "describe":
-                return _text("DESCRIBE.md was not found in the registered Sister profile.")
-            desc_missing = True
-        except PermissionError:
-            if params.file in ("both", "describe"):
-                return _text("Permission denied reading DESCRIBE.md.")
-        except UnicodeDecodeError:
-            if params.file in ("both", "describe"):
-                return _text("DESCRIBE.md could not be decoded as UTF-8 or GB18030. Save the file as UTF-8 and try again.")
-        except OSError:
-            if params.file in ("both", "describe"):
-                return _text("DESCRIBE.md could not be read from the registered Sister profile.")
+        entry, errors, encodings = roster_mod.read_catalog_profile(sid, root)
+        for filename in _PROFILE_FILES_BY_SELECTION[params.file]:
+            error = errors.get(filename)
+            if error and (error != "missing" or params.file != "both"):
+                return _text(_profile_read_message(filename, error))
 
-        try:
-            soul, soul_enc, soul_bytes = roster_mod.read_soul(
-                sid, root=root, require_readable=params.file == "soul",
-            )
-        except FileNotFoundError:
-            if params.file == "soul":
-                return _text("SOUL.md was not found in the registered Sister profile.")
-        except PermissionError:
-            if params.file in ("both", "soul"):
-                return _text("Permission denied reading SOUL.md.")
-        except UnicodeDecodeError:
-            if params.file in ("both", "soul"):
-                return _text("SOUL.md could not be decoded as UTF-8 or GB18030. Save the file as UTF-8 and try again.")
-        except OSError:
-            if params.file == "soul":
-                return _text("SOUL.md could not be read from the registered Sister profile.")
+        soul = entry["soul"]
+        desc_missing = errors.get("DESCRIBE.md") == "missing"
+        if params.file == "both" and desc_missing and soul is None:
+            return _text(_profile_read_message("DESCRIBE.md", "missing"))
 
-        if desc_missing and soul is None:
-            return _text("DESCRIBE.md was not found in the registered Sister profile.")
-
-        profile = roster_mod.coordinator_profile(
-            {
-                "id": sid,
-                "description": desc,
-                "profile": body,
-                "soul": soul,
-                "describe_bytes": desc_bytes,
-                "soul_bytes": soul_bytes,
-            },
-            root=root,
-            allow_background=True,
-        )
+        profile = roster_mod.coordinator_profile(entry, allow_background=True)
         chunk_size = 10000
         if params.file == "soul":
             soul_text = soul or ""
@@ -1130,22 +1096,21 @@ def _install(harn, runtime):
             profile["soul"] = soul_text[params.offset:s_end]
             profile["next_offset"] = s_end if s_end < len(soul_text) else None
         else:
-            body_text = body or ""
+            body_text = entry["profile"]
             end = params.offset + chunk_size
             profile["body"] = body_text[params.offset:end]
             profile["next_offset"] = end if end < len(body_text) else None
             if params.file == "both" and soul is not None:
                 s_end = params.soul_offset + chunk_size
                 profile["soul"] = soul[params.soul_offset:s_end]
-                if s_end < len(soul):
-                    profile["next_soul_offset"] = s_end
+                profile["next_soul_offset"] = s_end if s_end < len(soul) else None
         if desc_missing:
             profile["describe_note"] = "DESCRIBE.md was not found; showing SOUL.md."
-        notes = []
-        if desc_enc != "utf-8":
-            notes.append(f"DESCRIBE.md was auto-decoded from {desc_enc}; you can offer `misaka_convert_profile_utf8` to save as UTF-8.")
-        if soul_enc != "utf-8":
-            notes.append(f"SOUL.md was auto-decoded from {soul_enc}; you can offer `misaka_convert_profile_utf8` to save as UTF-8.")
+        notes = [
+            f"{filename} was auto-decoded from {encoding}; you can offer `misaka_convert_profile_utf8` to save as UTF-8."
+            for filename, encoding in encodings.items()
+            if encoding != "utf-8"
+        ]
         if notes:
             profile["encoding_note"] = " ".join(notes)
         return _text(untrusted("sister-profile", json.dumps(profile, ensure_ascii=False)))
@@ -1175,44 +1140,93 @@ def _install(harn, runtime):
             return _text("Permission denied listing Sister profiles.")
         if sid not in roster:
             return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
-        targets = []
-        if params.file in ("both", "describe"):
-            targets.append("DESCRIBE.md")
-        if params.file in ("both", "soul"):
-            targets.append("SOUL.md")
-        converted, skipped = [], []
-        for fname in targets:
-            fpath = os.path.join(root, sid, fname)
-            if not os.path.isfile(fpath):
-                continue
-            status, detail = _convert_profile_file_utf8(fpath, fname)
-            if status == "error":
-                return _text(detail)
-            if status == "skipped":
-                skipped.append(fname)
-            else:
-                converted.append(detail)
-        if not converted:
-            return _text(f"No conversion needed for Sister {sid} (already UTF-8: {', '.join(skipped) or 'none'}).")
-        return _text(f"Converted to UTF-8 and verified readable for Sister {sid}: {', '.join(converted)}.")
+        return _text(_convert_profile_files(root, sid, _PROFILE_FILES_BY_SELECTION[params.file]))
 
 
-def _convert_profile_file_utf8(fpath: str, fname: str) -> tuple[str, str]:
+def _profile_read_message(filename: str, error: str) -> str:
+    if error == "missing":
+        return f"{filename} was not found in the registered Sister profile."
+    if error == "permission_denied":
+        return f"Permission denied reading {filename}."
+    if error == "decode_error":
+        return f"{filename} could not be decoded as UTF-8 or GB18030. Save the file as UTF-8 and try again."
+    return f"{filename} could not be read from the registered Sister profile."
+
+
+def _require_conversion_file(fpath: str) -> None:
+    target = Path(fpath)
+    for path in (*reversed(target.parents), target):
+        expected = "file" if path == target else "dir"
+        state, info, error = probe_path_state(path)
+        if state == expected:
+            continue
+        if state == "link":
+            raise ValueError("the profile path contains a symbolic link or junction")
+        if error is not None and info is None:
+            raise error
+        raise ValueError("expected a regular file in a registered Sister directory")
+
+
+def _read_conversion_source(fpath: str) -> bytes:
+    _require_conversion_file(fpath)
+    with open(fpath, "rb") as f:
+        return f.read()
+
+
+def _convert_profile_files(root: str, sid: str, targets: tuple[str, ...]) -> str:
     from misaka.core.network.profile_summary import decode_profile_bytes
+
+    prepared = []
+    for filename in targets:
+        path = os.path.join(root, sid, filename)
+        try:
+            original = _read_conversion_source(path)
+            text, encoding = decode_profile_bytes(original)
+        except FileNotFoundError:
+            return _profile_read_message(filename, "missing")
+        except PermissionError:
+            return _profile_read_message(filename, "permission_denied")
+        except UnicodeDecodeError:
+            return _profile_read_message(filename, "decode_error")
+        except OSError:
+            return _profile_read_message(filename, "read_error")
+        except ValueError as error:
+            return f"Refused to convert {filename}: {error}."
+        if encoding != "utf-8":
+            prepared.append((path, filename, original, text, encoding))
+    if not prepared:
+        return f"No conversion needed for Sister {sid} (already UTF-8: {', '.join(targets)})."
+
+    converted = []
+    for path, filename, original, text, encoding in prepared:
+        error = _convert_profile_file_utf8(path, filename, original, text)
+        if error:
+            previous = f" Converted to UTF-8 and verified: {', '.join(converted)}." if converted else ""
+            return error + previous
+        converted.append(f"{filename} ({encoding} -> utf-8)")
+    return f"Converted to UTF-8 and verified readable for Sister {sid}: {', '.join(converted)}."
+
+
+def _convert_profile_file_utf8(fpath: str, filename: str, original: bytes, text: str) -> str | None:
     from misaka.utils import atomic
 
+    # Do not overwrite an edit observed between preflight and this replacement.
     try:
-        with open(fpath, "rb") as f:
-            raw = f.read()
-        text, enc = decode_profile_bytes(raw)
-    except (OSError, UnicodeDecodeError) as error:
-        return "error", f"Could not convert {fname}: {error}"
-    if enc == "utf-8":
-        return "skipped", fname
-    atomic.write_text(fpath, text)
-    with open(fpath, encoding="utf-8") as verify:
-        verify.read(16)
-    return "converted", f"{fname} ({enc} -> utf-8)"
+        if _read_conversion_source(fpath) != original:
+            return f"Refused to convert {filename}: it changed after validation. Read it again before converting."
+        atomic.write_text(fpath, text)
+    except PermissionError:
+        return f"Permission denied converting {filename}."
+    except (OSError, ValueError):
+        return f"Could not convert {filename}."
+    try:
+        _require_conversion_file(fpath)
+        with open(fpath, encoding="utf-8", newline="") as verify:
+            if verify.read() == text:
+                return None
+    except (OSError, ValueError):
+        pass
+    return f"{filename} was written as UTF-8, but verification failed. Check the file before retrying."
 
 
 class NetworkPart:

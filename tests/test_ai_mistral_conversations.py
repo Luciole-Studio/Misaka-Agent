@@ -492,6 +492,8 @@ async def test_does_not_abort_an_active_stream_that_lasts_longer_than_the_reques
 
 
 async def test_preserves_http_status_and_response_bodies_in_errors(fetchMock):
+    from misaka.ai.utils.diagnostics import recentFailureReceipts
+
     fetchMock.impl = lambda _request: httpx.Response(
         403, content=b'{"message":"blocked by gateway"}', extensions={"reason_phrase": b"Forbidden"}
     )
@@ -500,6 +502,9 @@ async def test_preserves_http_status_and_response_bodies_in_errors(fetchMock):
 
     assert message.stopReason == "error"
     assert message.errorMessage == 'Mistral API error (403): {"message":"blocked by gateway"}'
+    receipt = recentFailureReceipts(limit=1, provider="mistral")[-1]
+    assert receipt["stage"] == "response_headers"
+    assert receipt["status_code"] == 403
 
 
 # --- mistral-raw-stop-reason.test.ts ------------------------------------------------------------

@@ -9,9 +9,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import stat
 import subprocess
 import sys
 import uuid
+from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +26,13 @@ from misaka.config.product import SISTER_STAGING_PREFIX
 from misaka.core.extensions.types import ToolDefinition
 from misaka.core.network import roster
 from misaka.utils.windows_security import (
+    acl_target_state,
     build_icacls_grant_args,
     current_windows_user_sid,
     heal_windows_acl,
     is_valid_windows_sid,
+    probe_path_state,
+    resolve_icacls,
 )
 
 EXTENSION_NAME = "windows_repair"
@@ -36,77 +42,145 @@ SESSION_KINDS = {"foreground", "dm"}
 COMMAND = "doctor"
 SKILLS = str(Path(__file__).resolve().parent / "skills")
 _UAC_TIMEOUT_MS = 30_000
+_MAX_VERIFY_DEPTH = 2
+_MAX_VERIFY_DIRS = 256
+_HOME_RUNTIME_DIRS = {"state", "cache", "logs", "run", "credentials"}
 
 
 def validate_repair_target(path: str | os.PathLike[str] | None = None) -> tuple[bool, Path | None, str]:
-    """Strictly restrict repair targets to non-symlink paths inside the active MISAKA_HOME directory."""
-    home_root = Path(home.home()).expanduser().resolve()
+    """Check containment and the original path components before granting access."""
+    home_root = Path(os.path.abspath(home.configured_root()))
     raw = Path(path).expanduser() if path is not None else Path(roster.profile_root())
-    if raw.is_symlink():
-        return False, None, f"Refused: target {raw} is a symbolic link."
-    try:
-        resolved = raw.resolve()
-    except OSError as error:
-        return False, None, f"Could not resolve path: {error}"
-    try:
-        resolved.relative_to(home_root)
-    except ValueError:
+    parts = raw.parts[1:] if raw.anchor else raw.parts
+    if sys.platform == "win32" and any(
+        ":" in part or (part != ".." and part.rstrip(". ") != part) for part in parts
+    ):
+        return False, None, f"Refused: Windows 路径包含不安全的目录名或数据流。{raw}"
+    target = Path(os.path.abspath(raw))
+    if not target.is_relative_to(home_root):
         return False, None, f"Refused: permission repair is restricted strictly to MISAKA home ({home_root})."
-    return True, resolved, ""
+    state, reason = acl_target_state(target)
+    if state not in {"dir", "file", "missing"}:
+        return False, None, f"Refused: 无法安全修复此路径。{reason}"
+    return True, target, ""
 
 
-def _probe_dir_rw(directory: Path) -> tuple[bool, str]:
-    """Check both directory listing/profile reading and non-destructive write access."""
+@dataclass(frozen=True)
+class _AccessFailure:
+    path: Path
+    reason: str
+    permission: bool = False
+
+    def message(self) -> str:
+        return f"{self.path}: {self.reason}"
+
+
+def _access_error(path: Path, error: OSError) -> _AccessFailure:
+    return _AccessFailure(path, str(error), isinstance(error, PermissionError)
+                          and getattr(error, "winerror", 5) in (None, 5))
+
+
+def _verify_file(path: Path, info: os.stat_result) -> _AccessFailure | None:
+    if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_READONLY", 0):
+        return _AccessFailure(path, "文件标为只读，请先在文件属性中取消只读。")
     try:
-        with os.scandir(directory):
-            pass
-        for name in ("DESCRIBE.md", "SOUL.md"):
-            child = directory / name
-            if child.is_file() and not child.is_symlink():
-                with open(child, "rb") as f:
-                    f.read(16)
-        probe = directory / f".misaka-acl-probe-{uuid.uuid4().hex}"
-        try:
-            with open(probe, "wb") as f:
-                f.write(b"ok")
-        finally:
-            try:
-                probe.unlink(missing_ok=True)
-            except OSError:
-                pass
-        return True, ""
+        with open(path, "r+b") as handle:
+            handle.read(16)
     except OSError as error:
-        return False, f"{directory}: {error}"
+        return _access_error(path, error)
+    return None
+
+
+def _verify_directory_contents(directory: Path) -> _AccessFailure | None:
+    for name in ("DESCRIBE.md", "SOUL.md"):
+        child = directory / name
+        state, info, error = probe_path_state(child)
+        if state in {"missing", "link"}:
+            continue
+        if state != "file" or info is None:
+            return _access_error(child, error) if error else _AccessFailure(child, "档案不是普通文件。")
+        if failure := _verify_file(child, info):
+            return failure
+
+    probe = directory / f".acl-probe-{uuid.uuid4().hex}"
+    created = False
+    try:
+        try:
+            with open(probe, "xb") as handle:
+                created = True
+                handle.write(b"ok")
+        finally:
+            if created:
+                probe.unlink(missing_ok=True)
+    except OSError as error:
+        return _access_error(directory, error)
+    return None
+
+
+def _skip_repair_entry(entry: os.DirEntry, skip: set[str]) -> bool:
+    if (entry.name.startswith((".", SISTER_STAGING_PREFIX)) or entry.name in skip or entry.is_symlink()):
+        return True
+    is_junction = getattr(entry, "is_junction", None)
+    return callable(is_junction) and is_junction()
+
+
+def _verify_access(target: Path) -> _AccessFailure | None:
+    state, info, error = probe_path_state(target)
+    if state == "file" and info is not None:
+        return _verify_file(target, info)
+    if state != "dir":
+        return _access_error(target, error) if error else _AccessFailure(target, "无法核实目标类型。")
+
+    profile_tree = Path(roster.profile_root())
+    if target not in profile_tree.parents or acl_target_state(profile_tree)[0] != "dir":
+        profile_tree = None
+    home_root = Path(os.path.abspath(home.configured_root()))
+    pending = deque([(target, 0)])
+    seen: set[Path] = set()
+    inodes: set[tuple[int, int]] = set()
+    while pending:
+        directory, depth = pending.popleft()
+        if directory in seen:
+            continue
+        state, info, error = probe_path_state(directory)
+        if state == "link" and directory != target:
+            continue
+        if state != "dir" or info is None:
+            return _access_error(directory, error) if error else _AccessFailure(directory, "无法核实目录类型。")
+        inode = (info.st_dev, info.st_ino)
+        if all(inode) and inode in inodes:
+            continue
+        seen.add(directory)
+        inodes.add(inode)
+        skip = {"__pycache__", "node_modules"}
+        if directory == home_root:
+            skip.update(_HOME_RUNTIME_DIRS)
+        if directory == target and profile_tree is not None:
+            pending.appendleft((profile_tree, 0))
+        try:
+            with os.scandir(directory) as entries:
+                if failure := _verify_directory_contents(directory):
+                    return failure
+                if depth >= _MAX_VERIFY_DEPTH:
+                    continue
+                for entry in entries:
+                    if _skip_repair_entry(entry, skip) or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    child = Path(entry.path)
+                    if child == profile_tree:
+                        continue
+                    if len(seen) + len(pending) >= _MAX_VERIFY_DIRS:
+                        return _AccessFailure(child, "目录超出单次复检范围，请选择更具体的档案目录。")
+                    pending.append((child, depth + 1))
+        except OSError as error:
+            return _access_error(directory, error)
+    return None
 
 
 def verify_accessible(target: Path) -> tuple[bool, str]:
-    """Verify full read/write access on ``target`` and (for profiles root) every non-staging Sister subfolder."""
-    if not target.exists():
-        return False, f"Target does not exist: {target}"
-    if target.is_file():
-        try:
-            with open(target, "r+b") as f:
-                f.read(16)
-            return True, ""
-        except OSError as error:
-            return False, f"{target}: {error}"
-    ok, reason = _probe_dir_rw(target)
-    if not ok:
-        return False, reason
-    try:
-        entries = list(os.scandir(target))
-    except OSError as error:
-        return False, f"{target}: {error}"
-    for entry in entries:
-        if entry.name.startswith(SISTER_STAGING_PREFIX) or entry.name.startswith("."):
-            continue
-        if entry.is_symlink():
-            continue
-        if entry.is_dir(follow_symlinks=False):
-            child_ok, child_reason = _probe_dir_rw(Path(entry.path))
-            if not child_ok:
-                return False, child_reason
-    return True, ""
+    """Verify non-destructive read/write access in the requested directory and Sister tree."""
+    failure = _verify_access(target)
+    return (False, failure.message()) if failure else (True, "")
 
 
 def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
@@ -115,6 +189,12 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
         return False, "UAC is only available on Windows."
     if not is_valid_windows_sid(sid):
         return False, f"Invalid Windows SID: {sid!r}"
+    state, reason = acl_target_state(target)
+    if state not in {"dir", "file"}:
+        return False, f"Refused: 无法核实提权修复目标。{reason}"
+    executable = resolve_icacls()
+    if executable is None:
+        return False, "找不到 Windows 权限工具 icacls.exe。"
     import ctypes
     from ctypes import wintypes
 
@@ -148,25 +228,29 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
-    params_str = subprocess.list2cmdline(build_icacls_grant_args(target, sid, recursive=True))
+    params_str = subprocess.list2cmdline(build_icacls_grant_args(target, sid, directory=state == "dir"))
     info = _SHELLEXECUTEINFOW()
     info.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
     info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
     info.lpVerb = "runas"
-    info.lpFile = "icacls.exe"
+    info.lpFile = executable
     info.lpParameters = params_str
     info.nShow = 0
 
     if not shell32.ShellExecuteExW(ctypes.byref(info)):
         err = ctypes.get_last_error()
-        return False, f"Windows UAC confirmation was cancelled or failed (error {err})."
+        if err == 1223:  # ERROR_CANCELLED
+            return False, "已取消 Windows 管理员确认，提权修复未启动，可随时重试。"
+        return False, f"无法打开 Windows 管理员确认框（错误 {err}）。"
     proc_handle = info.hProcess
     if not proc_handle:
         return False, "Windows UAC launched without a waitable process handle."
     try:
         wait_res = kernel32.WaitForSingleObject(proc_handle, _UAC_TIMEOUT_MS)
+        if wait_res == 0x102:  # WAIT_TIMEOUT
+            return False, "等待 Windows 权限修复超时，结果尚未确认，修复程序可能仍在运行。"
         if wait_res != 0:
-            return False, "Timed out waiting for Windows permission repair (icacls.exe) to finish."
+            return False, f"无法取得 Windows 权限修复的等待结果（{wait_res:#x}）。"
         exit_code = wintypes.DWORD(1)
         if not kernel32.GetExitCodeProcess(proc_handle, ctypes.byref(exit_code)):
             return False, "Could not read exit code from icacls.exe."
@@ -175,8 +259,31 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
     finally:
         kernel32.CloseHandle(proc_handle)
 
-    accessible, reason = verify_accessible(target)
-    return (True, "") if accessible else (False, f"Permissions updated, but verification failed: {reason}")
+    return True, ""
+
+
+def _repair_result(target: Path | str, method: str, message: str, *, ok: bool = False) -> dict[str, Any]:
+    return {"ok": ok, "method": method, "path": str(target), "verified_readable": ok, "message": message}
+
+
+def _direct_repair(scope: Path, failure: _AccessFailure) -> tuple[_AccessFailure | None, str]:
+    """Repair confirmed blocked objects, one at a time, using the ordinary token."""
+    repaired: set[Path] = set()
+    while failure.permission and failure.path not in repaired and len(repaired) < _MAX_VERIFY_DIRS:
+        valid, target, reason = validate_repair_target(failure.path)
+        if not valid or target is None or not target.is_relative_to(scope):
+            return _AccessFailure(failure.path, reason or "修复目标已超出确认范围。"), ""
+        healed, error = heal_windows_acl(target)
+        if not healed:
+            return failure, error
+        repaired.add(target)
+        remaining = _verify_access(scope)
+        if remaining is None:
+            return None, ""
+        if remaining.path in repaired:
+            return _AccessFailure(remaining.path, f"已授予修改权限，但复检仍未通过。{remaining.reason}"), ""
+        failure = remaining
+    return failure, ""
 
 
 def repair_profile_permissions(
@@ -185,72 +292,42 @@ def repair_profile_permissions(
     allow_uac: bool = True,
 ) -> dict[str, Any]:
     """Deterministically repair Windows ACLs on a whitelisted MISAKA directory and verify read/write."""
-    ok_path, resolved, reason = validate_repair_target(target)
-    if not ok_path or resolved is None:
-        return {"ok": False, "method": "rejected", "path": str(target or ""), "verified_readable": False, "message": reason}
-    if not resolved.exists():
-        return {
-            "ok": False,
-            "method": "missing",
-            "path": str(resolved),
-            "verified_readable": False,
-            "message": f"Target directory does not exist yet: {resolved}",
-        }
+    ok_path, scope, reason = validate_repair_target(target)
+    if not ok_path or scope is None:
+        return _repair_result(target or "", "rejected", reason)
+    state, _info, _error = probe_path_state(scope)
+    if state == "missing":
+        return _repair_result(scope, "missing", f"目标路径尚不存在。{scope}")
+    access = _verify_access(scope)
     if sys.platform != "win32":
-        accessible, acc_err = verify_accessible(resolved)
-        return {
-            "ok": accessible,
-            "method": "noop",
-            "path": str(resolved),
-            "verified_readable": accessible,
-            "message": "Windows ACL repair is not needed on this OS." if accessible else acc_err,
-        }
+        reason = access.message() if access else "Windows ACL repair is not needed on this OS."
+        return _repair_result(scope, "noop", reason, ok=access is None)
 
-    healed, err = heal_windows_acl(resolved, recursive=True)
-    accessible, acc_err = verify_accessible(resolved)
-    if healed and accessible:
-        return {
-            "ok": True,
-            "method": "direct",
-            "path": str(resolved),
-            "verified_readable": True,
-            "message": f"权限已修复，并确认 {resolved} 及全部 Sister 子目录均可正常读写。",
-        }
+    verified = f"文件可正常读写。{scope}" if state == "file" else f"目录和复检范围内的档案可正常读写。{scope}"
+    if access is None:
+        return _repair_result(scope, "direct", verified, ok=True)
+    access, command_error = _direct_repair(scope, access)
+    if access is None:
+        return _repair_result(scope, "direct", f"权限已修复。{verified}", ok=True)
+    if not access.permission:
+        return _repair_result(scope, "direct", access.message())
+    if not allow_uac:
+        detail = f" {command_error}" if command_error else ""
+        return _repair_result(scope, "direct", f"可通过 Windows 管理员确认框继续修复。{access.message()}{detail}")
 
-    if allow_uac:
-        sid = current_windows_user_sid()
-        if not sid:
-            return {
-                "ok": False,
-                "method": "direct",
-                "path": str(resolved),
-                "verified_readable": False,
-                "message": "无法读取当前 Windows 用户 SID，无法拉起 UAC 修复。",
-            }
-        uac_ok, uac_err = _launch_uac_icacls(resolved, sid)
-        if uac_ok:
-            return {
-                "ok": True,
-                "method": "uac",
-                "path": str(resolved),
-                "verified_readable": True,
-                "message": f"已通过 Windows UAC 确认修复权限，并验证 {resolved} 及子目录可正常读写。",
-            }
-        return {
-            "ok": False,
-            "method": "uac",
-            "path": str(resolved),
-            "verified_readable": False,
-            "message": uac_err or err or acc_err or "Windows 权限修复未完成。",
-        }
-
-    return {
-        "ok": False,
-        "method": "direct",
-        "path": str(resolved),
-        "verified_readable": accessible,
-        "message": acc_err or err or "需要通过 Windows 管理员确认框（UAC）完成权限修复。",
-    }
+    valid, blocked, reason = validate_repair_target(access.path)
+    if not valid or blocked is None or not blocked.is_relative_to(scope):
+        return _repair_result(scope, "rejected", reason or "Refused: 待修复对象已超出确认范围。")
+    sid = current_windows_user_sid()
+    if not sid:
+        return _repair_result(scope, "direct", "无法读取当前 Windows 用户 SID，无法打开管理员确认框。")
+    elevated, error = _launch_uac_icacls(blocked, sid)
+    if not elevated:
+        return _repair_result(scope, "uac", f"{error} {blocked}")
+    remaining = _verify_access(scope)
+    if remaining:
+        return _repair_result(scope, "uac", f"已执行提权修复，复检仍发现受限对象。{remaining.message()}")
+    return _repair_result(scope, "uac", f"已通过 Windows 管理员确认修复。{verified}", ok=True)
 
 
 def command(argv: list[str]) -> int:
@@ -295,7 +372,7 @@ def register(harn: Any) -> None:
         root = Path(roster.profile_root())
         if params.sister:
             sid = params.sister.strip()
-            if not sid or "/" in sid or "\\" in sid or sid in {".", ".."}:
+            if not sid or any(separator in sid for separator in "/\\:") or sid in {".", ".."}:
                 return {"content": [{"type": "text", "text": f"Invalid Sister ID: {sid!r}"}], "details": {}}
             target = root / sid
         else:

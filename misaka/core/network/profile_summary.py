@@ -10,15 +10,23 @@ import os
 import re
 import time
 from pathlib import Path
+from threading import Lock
 from typing import Any
+
+from filelock import FileLock
+from filelock import Timeout as FileLockTimeout
 
 from misaka.config import home, profiles
 from misaka.config.product import current_config, setting
 from misaka.utils import atomic
 
 _LOG = logging.getLogger("misaka.network.profile_summary")
-_INFLIGHT: set[tuple[str, str, str]] = set()
+_CACHE_LOCK = Lock()
+_INFLIGHT_LOCK = Lock()
+_INFLIGHT: set[tuple[str, str]] = set()
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+_FAILED_UNTIL: dict[tuple[str, str], float] = {}
+_FAILURE_COOLDOWN_SECONDS = 300
 
 _TEMPLATE_PLACEHOLDERS = {
     "not specified yet.",
@@ -44,7 +52,7 @@ def _normalize_hash_bytes(data: bytes | None) -> bytes:
         return b""
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
-    return data.replace(b"\r\n", b"\n")
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
 def profile_fingerprint(describe_bytes: bytes | None, soul_bytes: bytes | None = b"") -> str:
@@ -57,31 +65,50 @@ def profile_fingerprint(describe_bytes: bytes | None, soul_bytes: bytes | None =
 
 
 def _cache_path() -> Path:
-    return home.home() / "state" / "sister-summaries.json"
+    return home.path("sister_summaries")
 
 
-def _load_cache() -> dict[str, dict[str, Any]]:
-    path = _cache_path()
+def _load_cache(path: Path | None = None, *, for_update: bool = False) -> dict[str, dict[str, Any]]:
+    path = path if path is not None else _cache_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError:
+        if for_update:
+            raise
         return {}
 
 
-def _save_cache_entry(key: str, entry: dict[str, Any]) -> None:
-    path = _cache_path()
+def _current_fingerprint(directory: Path) -> str:
+    contents = []
+    for filename in ("DESCRIBE.md", "SOUL.md"):
+        try:
+            contents.append((directory / filename).read_bytes())
+        except FileNotFoundError:
+            contents.append(None)
+    return profile_fingerprint(*contents)
+
+
+def _save_cache_entry(key: str, entry: dict[str, Any], *, source_dir: Path | None = None, path: Path | None = None) -> None:
+    path = path if path is not None else _cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        cache = _load_cache()
-        cache[key] = entry
-        atomic.write_text(str(path), json.dumps(cache, ensure_ascii=False, indent=2), mode=0o600)
-    except OSError:
+        with _CACHE_LOCK, FileLock(f"{path}.lock", timeout=5):
+            # The archive may have been edited while the provider was generating its summary.
+            # A late response must not replace a newer entry saved by another writer.
+            if source_dir is not None and _current_fingerprint(source_dir) != entry["hash"]:
+                return
+            cache = _load_cache(path, for_update=True)
+            cache[key] = entry
+            atomic.write_text(str(path), json.dumps(cache, ensure_ascii=False, indent=2), mode=0o600)
+    except (OSError, FileLockTimeout):
         _LOG.debug("Could not persist Sister summary cache at %s", path)
 
 
 def _strip_legacy_template(sid: str, body: str) -> str:
-    text = (body or "").strip()
+    text = (body or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     old_intro = (
         f"# Misaka {sid} · Capability profile\n\n"
         "Last Order reads this file to decide which tasks fit this Sister. Put personality in `SOUL.md`."
@@ -93,10 +120,10 @@ def _strip_legacy_template(sid: str, body: str) -> str:
     return text.strip()
 
 
-def _collect_lines(text: str, parts: list[str], seen: set[str], max_chars: int, *, skip_prefix: str = "") -> None:
+def _collect_lines(text: str, parts: list[str], seen: set[str], max_chars: int, *, skip: tuple[str, ...] = ()) -> None:
     total = sum(len(p) for p in parts)
     for raw in text.splitlines():
-        if skip_prefix and raw.strip().startswith(skip_prefix):
+        if raw.strip() in skip:
             continue
         cleaned = re.sub(r"\s+", " ", raw.lstrip("#*-•> ").strip())
         if not cleaned or cleaned.lower() in _TEMPLATE_PLACEHOLDERS or cleaned.startswith("Last Order reads this file to decide"):
@@ -118,8 +145,8 @@ def _trim_at_boundary(joined: str, max_chars: int) -> str:
     for sep in ("。", "；", ". ", "; ", "，", ", ", " "):
         cut = window.rfind(sep)
         if cut >= max_chars // 2:
-            return window[: cut + (0 if sep.endswith(" ") else 1)].rstrip() + "…"
-    return window.rstrip() + "…"
+            return window[: cut + (0 if sep.endswith(" ") else 1)].rstrip(" ；，") + "…"
+    return window.rstrip(" ；，") + "…"
 
 
 def extract_structural_summary(
@@ -137,7 +164,8 @@ def extract_structural_summary(
     if not parts and description:
         _collect_lines(description, parts, seen, max_chars)
     if soul_body and sum(len(p) for p in parts) < max_chars // 2:
-        _collect_lines(soul_body, parts, seen, max_chars, skip_prefix=f"# Misaka {sid}")
+        _collect_lines(soul_body, parts, seen, max_chars,
+                       skip=(f"# Misaka {sid}", f"You are Sister {sid} of the MISAKA Network."))
     return _trim_at_boundary("；".join(parts), max_chars)
 
 
@@ -166,16 +194,20 @@ async def refresh_summary_now(
     runtime: Any = None,
 ) -> str | None:
     """Generate a concise 3-4 sentence semantic summary via ModelRuntime.completeSimple and cache it."""
-    model_ref = resolve_summary_model_ref()
-    if not model_ref:
-        return None
-    cache_key = str(home.folded(os.path.join(root, sid)))
+    source_dir = Path(root) / sid
+    cache_path = _cache_path()
+    cache_key = str(home.folded(source_dir))
     try:
         from misaka.ai.types import Context, SimpleStreamOptions, UserMessage
         from misaka.cli.auth_overview import create_auth_runtime
 
+        model_ref = await asyncio.to_thread(resolve_summary_model_ref)
+        if not model_ref:
+            return None
+        config = await asyncio.to_thread(current_config)
         rt = runtime if runtime is not None else (await create_auth_runtime(read_only=True, refresh=False)).runtime
-        resolved = profiles.resolve_model_reference(model_ref, rt)
+        fallback_provider = str(config.get("provider") or "").strip() or None
+        resolved = profiles.resolve_model_reference(model_ref, rt, fallback_provider=fallback_provider)
         prov, mid = resolved.split("/", 1)
         model = rt.getModel(prov, mid)
         if model is None:
@@ -205,7 +237,8 @@ async def refresh_summary_now(
         ).strip()
         if not text:
             return None
-        _save_cache_entry(
+        await asyncio.to_thread(
+            _save_cache_entry,
             cache_key,
             {
                 "id": sid,
@@ -215,6 +248,8 @@ async def refresh_summary_now(
                 "model": f"{model.provider}/{model.id}",
                 "updated_at": int(time.time()),
             },
+            source_dir=source_dir,
+            path=cache_path,
         )
         return text
     except Exception:  # noqa: BLE001 - background summary refresh must never disrupt the user
@@ -232,34 +267,53 @@ def schedule_background_refresh(
     soul_body: str | None,
 ) -> bool:
     """Schedule a deduplicated silent background refresh if an asyncio loop is running."""
-    if not (describe_body or soul_body):
-        return False
-    token = (str(home.folded(root)), sid, fingerprint)
-    if token in _INFLIGHT:
+    if not ((describe_body or "").strip() or (soul_body or "").strip()):
         return False
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False
 
-    _INFLIGHT.add(token)
+    token = (str(home.folded(Path(root) / sid)), fingerprint)
+    with _INFLIGHT_LOCK:
+        now = time.monotonic()
+        for old_token, until in tuple(_FAILED_UNTIL.items()):
+            if until <= now:
+                del _FAILED_UNTIL[old_token]
+        if token in _INFLIGHT or token in _FAILED_UNTIL:
+            return False
+        _INFLIGHT.add(token)
 
     async def _runner() -> None:
-        try:
-            await refresh_summary_now(
-                sid,
-                root,
-                fingerprint=fingerprint,
-                description=description,
-                describe_body=describe_body,
-                soul_body=soul_body,
-            )
-        finally:
-            _INFLIGHT.discard(token)
+        summary = await refresh_summary_now(
+            sid,
+            root,
+            fingerprint=fingerprint,
+            description=description,
+            describe_body=describe_body,
+            soul_body=soul_body,
+        )
+        if summary is None:
+            with _INFLIGHT_LOCK:
+                _FAILED_UNTIL[token] = time.monotonic() + _FAILURE_COOLDOWN_SECONDS
 
-    task = loop.create_task(_runner())
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    def _finished(task: asyncio.Task[Any]) -> None:
+        with _INFLIGHT_LOCK:
+            _INFLIGHT.discard(token)
+            _BACKGROUND_TASKS.discard(task)
+
+    coroutine = _runner()
+    try:
+        task = loop.create_task(coroutine)
+    except Exception:  # noqa: BLE001 - a failed task factory must not strand the refresh
+        coroutine.close()
+        with _INFLIGHT_LOCK:
+            _INFLIGHT.discard(token)
+        _LOG.debug("Could not schedule Sister summary refresh", exc_info=True)
+        return False
+    with _INFLIGHT_LOCK:
+        _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_finished)
     return True
 
 
@@ -272,23 +326,25 @@ def get_summary(
     soul_body: str | None = None,
     describe_bytes: bytes | None = None,
     soul_bytes: bytes | None = None,
+    fingerprint: str | None = None,
     allow_background: bool = False,
 ) -> dict[str, Any]:
     """Return the freshest available summary immediately, scheduling silent refresh when files changed."""
-    d_bytes = describe_bytes if describe_bytes is not None else (describe_body or "").encode("utf-8")
-    s_bytes = soul_bytes if soul_bytes is not None else (soul_body or "").encode("utf-8")
-    fp = profile_fingerprint(d_bytes, s_bytes)
     if root:
+        if fingerprint is None:
+            d_bytes = describe_bytes if describe_bytes is not None else (describe_body or "").encode("utf-8")
+            s_bytes = soul_bytes if soul_bytes is not None else (soul_body or "").encode("utf-8")
+            fingerprint = profile_fingerprint(d_bytes, s_bytes)
         cache_key = str(home.folded(os.path.join(root, sid)))
         cached = _load_cache().get(cache_key)
-        if isinstance(cached, dict) and cached.get("hash") == fp and isinstance(cached.get("summary"), str) and cached["summary"].strip():
+        if isinstance(cached, dict) and cached.get("hash") == fingerprint and isinstance(cached.get("summary"), str) and cached["summary"].strip():
             return {"summary": cached["summary"].strip(), "source": cached.get("source", "llm"), "stale": False}
     fallback = extract_structural_summary(sid, description, describe_body, soul_body)
-    if allow_background and root:
+    if allow_background and root and fingerprint is not None:
         schedule_background_refresh(
             sid,
             root,
-            fingerprint=fp,
+            fingerprint=fingerprint,
             description=description,
             describe_body=describe_body,
             soul_body=soul_body,

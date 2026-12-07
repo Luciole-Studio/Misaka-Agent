@@ -205,7 +205,8 @@ class ProfilePermissionError(PermissionError):
         message = f"Permission denied: cannot {action} {os.path.abspath(path)}."
         if os.name == "nt":
             message += (
-                " Check access for your regular Windows account. See the team guide: "
+                " Check access for your regular Windows account. Run 'misaka doctor --fix-permissions' "
+                "or ask Last Order to repair folder permissions. See the team guide: "
                 "https://github.com/Luciole-Studio/Misaka-Agent/blob/main/docs/guide/team.md#windows-profile-permissions"
             )
         super().__init__(message)
