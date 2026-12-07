@@ -108,6 +108,7 @@ from misaka.core.session_manager import (
     session_entry_to_display_messages,
     sessions_root_of,
 )
+from misaka.core.session_write_lock import SessionWriteConflictError
 from misaka.core.settings_manager import ROLE_TYPES, MermaidRenderingMode
 from misaka.core.slash_commands import (
     _LOCAL_ALIAS_SLASH_COMMANDS,
@@ -5610,8 +5611,14 @@ class InteractiveMode:
                 next = jsTrim(nextName if nextName is not None else "")
                 if not next:
                     return
-                mgr = SessionManager.open(sessionFilePath)
-                mgr.appendSessionInfo(next)
+                if self.sessionManager.holdsWriter(sessionFilePath):
+                    self.sessionManager.appendSessionInfo(next)
+                    return
+                mgr = SessionManager.openWritable(sessionFilePath)
+                try:
+                    mgr.appendSessionInfo(next)
+                finally:
+                    mgr.closeWriter()
 
             def currentSessionsLoader(onProgress: Any = None, signal: Any = None) -> Any:
                 return SessionManager.list(
@@ -5644,35 +5651,27 @@ class InteractiveMode:
 
     async def handleResumeSession(self, sessionPath: str, options: Any = None) -> dict[str, bool]:
         self.clearStatusIndicator()
+        switchOptions = {
+            "withSession": read_field(options, "withSession"),
+            "projectTrustContextFactory": lambda cwd: self.createProjectTrustContext({"cwd": cwd}),
+        }
         try:
-            result = await self.runtimeHost.switchSession(
-                sessionPath,
-                {
-                    "withSession": read_field(options, "withSession"),
-                    "projectTrustContextFactory": lambda cwd: self.createProjectTrustContext({"cwd": cwd}),
-                },
-            )
-            if read_field(result, "cancelled"):
-                return result
-            self.showStatus("Resumed session")
+            try:
+                result = await self.runtimeHost.switchSession(sessionPath, switchOptions)
+                notice = "Resumed session"
+            except MissingSessionCwdError as error:
+                selectedCwd = await self.promptForMissingSessionCwd(error)
+                if not selectedCwd:
+                    self.showStatus("Resume cancelled")
+                    return {"cancelled": True}
+                result = await self.runtimeHost.switchSession(sessionPath, {**switchOptions, "cwdOverride": selectedCwd})
+                notice = "Resumed session in current cwd"
+            if not read_field(result, "cancelled"):
+                self.showStatus(notice)
             return result
-        except MissingSessionCwdError as error:
-            selectedCwd = await self.promptForMissingSessionCwd(error)
-            if not selectedCwd:
-                self.showStatus("Resume cancelled")
-                return {"cancelled": True}
-            result = await self.runtimeHost.switchSession(
-                sessionPath,
-                {
-                    "cwdOverride": selectedCwd,
-                    "withSession": read_field(options, "withSession"),
-                    "projectTrustContextFactory": lambda cwd: self.createProjectTrustContext({"cwd": cwd}),
-                },
-            )
-            if read_field(result, "cancelled"):
-                return result
-            self.showStatus("Resumed session in current cwd")
-            return result
+        except SessionWriteConflictError as error:
+            self.showError(str(error))
+            return {"cancelled": True}
         except Exception as error:  # noqa: BLE001 - fatal, as upstream
             return await self.handleFatalRuntimeError("Failed to resume session", error)
 
@@ -6795,12 +6794,14 @@ class InteractiveMode:
         self.chatContainer.addChild(DynamicBorder())
         self.ui.requestRender()
 
-    async def handleClearCommand(self, notice: str = "✓ New session started", *, carry: bool = False) -> bool:
-        """MISAKA fork: `notice` is the confirmation shown (`/clear` shows its own), `carry` hands the context to the
-        new session (`/new --carry`), and the result says whether a new session started."""
+    async def handleClearCommand(
+        self, notice: str = "✓ New session started", *, carry: bool = False, inPlace: bool = False,
+    ) -> bool:
+        """Reset the current conversation or open a fresh session, optionally carrying context forward."""
         self.clearStatusIndicator()
         try:
-            result = await self.runtimeHost.newSession({"carryOverContext": True} if carry else None)
+            result = (await self.runtimeHost.clearSession() if inPlace
+                      else await self.runtimeHost.newSession({"carryOverContext": True} if carry else None))
             if read_field(result, "cancelled"):
                 return False
             self.chatContainer.addChild(Spacer(1))
@@ -6814,29 +6815,7 @@ class InteractiveMode:
             await self.handleFatalRuntimeError("Failed to create session", error)
 
     async def handleTrueClearCommand(self) -> None:
-        """MISAKA fork: `/clear` wipes the current session in place. It runs the full `/new` reset for a clean state,
-        then adopts the old id and file (truncated to its header line) and deletes the freshly allocated empty session
-        file, so the conversation keeps writing into the cleared session under the same identity."""
-        oldId = self.sessionManager.getSessionId()
-        oldFile = self.sessionManager.getSessionFile()
-        if not await self.handleClearCommand("✓ Session cleared (same session, history wiped)"):
-            return
-        sm = self.sessionManager
-        if not oldId:
-            return
-        newFile = sm.getSessionFile()
-        if newFile and oldFile and newFile != oldFile:
-            with contextlib.suppress(OSError):
-                if os.path.exists(newFile):
-                    os.unlink(newFile)
-        sm.sessionId = oldId
-        entries = sm.fileEntries
-        if entries and isinstance(entries[0], dict) and entries[0].get("type") == "session":
-            entries[0]["id"] = oldId
-        if oldFile:
-            sm.sessionFile = oldFile
-            sm.rewrite_file()
-            sm.flushed = True
+        await self.handleClearCommand("✓ Session cleared (same session, history wiped)", inPlace=True)
 
     async def handleBoardCommand(self) -> None:
         """MISAKA fork: `/board` shows the team's task board (read-only)."""

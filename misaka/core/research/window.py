@@ -6,6 +6,7 @@ import os
 from contextlib import ExitStack, asynccontextmanager
 
 from misaka.ai.utils._output_limit import output_limit_error
+from misaka.config import home
 from misaka.core.network import worker
 from misaka.core.platform import budget
 from misaka.core.research.report import DRAFT_CONTRACT, FINAL_CONTRACT
@@ -277,7 +278,62 @@ class WindowLO:
 
 
 @asynccontextmanager
-async def node_session(con, cfg, run, node):
+async def reserve_saved_root(con, run, path, session, *, resume, adopt_here):
+    """Hold the original transcript before a Research driver can claim its lease."""
+    from misaka.core.research import recovery, runs
+    from misaka.core.session_manager import SessionManager
+    from misaka.core.session_write_lock import (
+        SessionWriteConflictError,
+        SessionWriteLock,
+    )
+
+    if not path:
+        yield None
+        return
+
+    manager = getattr(session, "sessionManager", None)
+    here = getattr(manager, "sessionFile", None)
+    same = bool(here and home.folded(path) == home.folded(here))
+    context = f"Research run {run['id']}: original Last Order session {path}"
+    if isinstance(manager, SessionManager):
+        if not here or not manager.holdsWriter(here):
+            raise RuntimeError(f"{context}. Open a writable Last Order window to resume.")
+        if not same and not adopt_here:
+            raise RuntimeError(f"{context}. Resume from the original window or explicitly adopt this one with --here.")
+
+    with ExitStack() as locks:
+        # The original window already owns this lock; every other contender reserves it.
+        try:
+            writer = None if same else locks.enter_context(SessionWriteLock.acquire(path))
+        except (OSError, SessionWriteConflictError) as error:
+            raise RuntimeError(f"{context}. Open the original window to resume or retry once it closes. {error}") from error
+        state = await recovery.check_root_window(path, session if same else None)
+        if state not in {"current", "missing"}:
+            raise RuntimeError(f"{context} is {state}. Open the original window to resume or retry once it closes.")
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            written = False
+        except OSError as error:
+            raise RuntimeError(f"{context} could not be inspected. Check that it is accessible. {error}") from error
+        else:
+            written = True
+        if session is None and resume:
+            if written:
+                try:
+                    await asyncio.to_thread(SessionManager.open, path)
+                except (OSError, ValueError) as error:
+                    raise RuntimeError(f"{context} could not be read. Restore that transcript before resuming. {error}") from error
+            elif run["origin_session"] or any(
+                runs.current_plan(con, run["id"], node["id"])[1] for node in runs.nodes(con, run["id"])
+            ):
+                raise RuntimeError(f"{context} is missing. Restore that transcript before resuming.")
+        # An early failed launch can leave a provisional filename with no saved turns or plans.
+        yield writer if session is not None or written else None
+
+
+@asynccontextmanager
+async def node_session(con, cfg, run, node, *, writer_lock=None):
     """One headless runtime per node; the root also owns the run-level report and review."""
     from misaka.core.platform.session import _env_window, dispose, open_session
     from misaka.core.research import planner, runs
@@ -291,7 +347,7 @@ async def node_session(con, cfg, run, node):
         workflow_context=True, receive_messages=True, receive_notifications=False,
         overrides=runs.session_overrides(run), node=node["id"])
     flags += ["--session-dir", directory]
-    if session_file and os.path.exists(session_file):
+    if session_file and (writer_lock is not None or os.path.exists(session_file)):
         flags += ["--session", session_file]
     elif not session_file:
         flags.append("--continue")
@@ -299,11 +355,7 @@ async def node_session(con, cfg, run, node):
                MISAKA_USAGE_GENERATION="1", MISAKA_USAGE_TOKEN_CAP="")
 
     def check_active():
-        if runs.stop_requested(con, run["id"]):
-            raise InterruptedError("Research stopped.")
-        owner = runs.node(con, node["id"])
-        if owner["runner_key"] != node["runner_key"] or runs.get(con, run["id"])["driver_lock"] != run["driver_lock"]:
-            raise RuntimeError("Research node or driver changed owners.")
+        runs.check_owner(con, run, node)
 
     async with _env_window():
         previous = {key: os.environ.get(key) for key in (*env, "MISAKA_NET_PANE", "MISAKA_RESEARCH_NODE")}
@@ -312,14 +364,16 @@ async def node_session(con, cfg, run, node):
         os.environ.pop("MISAKA_RESEARCH_NODE", None)
         runtime = bridge = None
         try:
-            runtime, session, error = await open_session(flags, run["workspace"], assembly)
+            check_active()
+            writer_options = {"writer_lock": writer_lock} if writer_lock is not None else {}
+            runtime, session, error = await open_session(flags, run["workspace"], assembly, **writer_options)
             if error:
                 raise RuntimeError(error)
-            check_active()
             bridge = WindowLO(session, check_active, describe=lambda: node_description(con, node["id"]), headless=True)
-            runs.set_node(con, node["id"], session_file=bridge.session_file)
-            if runs.is_root(node):
-                runs.set_state(con, run["id"], root_session=bridge.session_file, driver_lock=run["driver_lock"])
+            with runs.owned_txn(con, run, node):
+                runs.set_node(con, node["id"], session_file=bridge.session_file)
+                if runs.is_root(node):
+                    runs.set_state(con, run["id"], root_session=bridge.session_file, driver_lock=run["driver_lock"])
             control = for_session(session)
             control.check_active = check_active
 

@@ -117,6 +117,7 @@ async def test_windows_repair_tool_requires_confirmation_and_supports_uac_fallba
     monkeypatch.setattr(windows_repair.os, "scandir", scandir)
     monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda path: (False, "Access denied"))
     monkeypatch.setattr(windows_repair, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
+    monkeypatch.setattr(windows_repair, "windows_acl_grant_blocker", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         windows_repair,
         "_launch_uac_icacls",
@@ -160,12 +161,17 @@ def test_permission_verification_reaches_sister_files_from_higher_targets(tmp_pa
     describe.write_text("Keep this text", encoding="utf-8")
     real_open = builtins.open
 
-    def deny_writes(file, mode="r", *args, **kwargs):
-        if file == describe and mode == "r+b":
+    def deny_profile_save(file):
+        if file == describe:
             raise PermissionError("read only fixture")
+
+    def deny_writes(file, mode="r", *args, **kwargs):
+        if mode == "r+b":
+            deny_profile_save(file)
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", deny_writes)
+    monkeypatch.setattr(windows_repair, "verify_windows_profile_save", deny_profile_save)
     ok, reason = windows_repair.verify_accessible(tmp_path if kind == "home" else profiles)
     assert not ok
     assert str(describe) in reason and "read only fixture" in reason
@@ -190,6 +196,7 @@ def test_permission_repair_does_not_repeat_grant_when_access_still_denied(tmp_pa
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     monkeypatch.setattr(windows_repair.sys, "platform", "win32")
     monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda _path: (True, ""))
+    monkeypatch.setattr(windows_repair, "current_windows_user_sid", lambda: None)
     monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_args: pytest.fail("Grant already succeeded"))
 
     def denied(_directory):
@@ -201,19 +208,15 @@ def test_permission_repair_does_not_repeat_grant_when_access_still_denied(tmp_pa
 
 
 def test_permission_repair_uac_targets_one_blocked_file_and_rechecks_scope(tmp_path, monkeypatch):
-    import builtins
-
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     files = [tmp_path / "DESCRIBE.md", tmp_path / "SOUL.md"]
     for path in files:
         path.write_text("Keep the profile", encoding="utf-8")
     blocked = set(files)
-    real_open = builtins.open
 
-    def deny_writes(file, mode="r", *args, **kwargs):
-        if file in blocked and mode == "r+b":
+    def deny_blocked_profile_save(file):
+        if file in blocked:
             raise PermissionError("Explicit ACL")
-        return real_open(file, mode, *args, **kwargs)
 
     elevated = []
 
@@ -222,10 +225,11 @@ def test_permission_repair_uac_targets_one_blocked_file_and_rechecks_scope(tmp_p
         blocked.remove(path)
         return True, ""
 
-    monkeypatch.setattr(builtins, "open", deny_writes)
+    monkeypatch.setattr(windows_repair, "verify_windows_profile_save", deny_blocked_profile_save)
     monkeypatch.setattr(windows_repair.sys, "platform", "win32")
     monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda _: (False, "ACL write denied"))
     monkeypatch.setattr(windows_repair, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
+    monkeypatch.setattr(windows_repair, "windows_acl_grant_blocker", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(windows_repair, "_launch_uac_icacls", grant_one)
     result = windows_repair.repair_profile_permissions(tmp_path)
     assert elevated == files[:1]
@@ -238,6 +242,7 @@ def test_acl_heal_does_not_treat_unlistable_target_as_missing(tmp_path, monkeypa
     monkeypatch.setattr(os.path, "exists", lambda path: False if path == tmp_path else real_exists(path))
     monkeypatch.setattr(windows_security.sys, "platform", "win32")
     monkeypatch.setattr(windows_security, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
+    monkeypatch.setattr(windows_security, "windows_acl_grant_blocker", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(windows_security, "resolve_icacls", lambda: str(tmp_path / "icacls.exe"), raising=False)
 
     def run(args, **kwargs):
@@ -246,7 +251,33 @@ def test_acl_heal_does_not_treat_unlistable_target_as_missing(tmp_path, monkeypa
 
     monkeypatch.setattr(windows_security.subprocess, "run", run)
     assert windows_security.heal_windows_acl(tmp_path) == (False, "拒绝访问")
-    assert "/L" in calls[0][0] and "/T" not in calls[0][0] and not calls[0][1].get("text")
+    assert "/L" in calls[0][0] and "/T" not in calls[0][0] and "/C" not in calls[0][0]
+    assert not calls[0][1].get("text")
+
+
+def test_permission_repair_preserves_acl_when_metadata_is_unavailable(tmp_path, monkeypatch):
+    profile = tmp_path / "DESCRIBE.md"
+    profile.write_bytes(b"Existing profile")
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair.sys, "platform", "win32")
+
+    def deny_profile_save(_path):
+        raise PermissionError("DACL cannot be opened")
+
+    def current_user_sid():
+        return "S-1-5-21-1000-1001"
+
+    monkeypatch.setattr(windows_repair, "verify_windows_profile_save", deny_profile_save)
+    monkeypatch.setattr(windows_repair, "current_windows_user_sid", current_user_sid)
+    monkeypatch.setattr(windows_security, "current_windows_user_sid", current_user_sid)
+    monkeypatch.setattr(windows_security, "_windows_has_explicit_deny", lambda *_: None)
+    monkeypatch.setattr(windows_security.subprocess, "run", lambda *_a, **_kw: pytest.fail("Unexpected ACL change"))
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_: pytest.fail("Unexpected UAC"))
+
+    result = windows_repair.repair_profile_permissions(profile)
+    assert not result["ok"] and "无法核实" in result["message"]
+    assert str(profile) in result["message"]
+    assert profile.read_bytes() == b"Existing profile"
 
 
 def _make_junction(target, alias):
@@ -320,6 +351,116 @@ def test_native_doctor_restores_access_without_granting_through_junction(tmp_pat
         acl(sentinel, "/inheritance:e")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Requires native NTFS file permissions")
+@pytest.mark.parametrize("access", ["missing_delete", "delete_from_parent", "explicit_deny"])
+def test_native_doctor_checks_permissions_for_atomic_profile_save(tmp_path, monkeypatch, access):
+    profile = tmp_path / "Ms.Katie"
+    profile.mkdir()
+    describe = profile / "DESCRIBE.md"
+    describe.write_bytes(b"Original profile")
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    sid = windows_security.current_windows_user_sid()
+    executable = windows_security.resolve_icacls()
+    assert sid and executable
+
+    def acl(path, *args):
+        return subprocess.check_output([executable, str(path), *args], stderr=subprocess.STDOUT, timeout=20)
+
+    try:
+        acl(describe, "/inheritance:r", "/grant:r", f"*{sid}:(R,W)")
+        if access != "delete_from_parent":
+            acl(profile, "/deny", f"*{sid}:(DC)")
+        if access == "explicit_deny":
+            acl(describe, "/deny", f"*{sid}:(DE)")
+        parent_acl, file_acl = acl(profile), acl(describe)
+        with describe.open("r+b") as handle:
+            assert handle.read() == b"Original profile"
+
+        replacement = profile / "new-profile.tmp"
+        replacement.write_bytes(b"Saved from the editor")
+        if access != "delete_from_parent":
+            with pytest.raises(PermissionError):
+                os.replace(replacement, describe)
+
+        result = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-m", "misaka", "doctor",
+             "--fix-permissions", "--target", str(describe), "--no-uac"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=45, check=False,
+        )
+        assert describe.read_bytes() == b"Original profile"
+        assert acl(profile) == parent_acl
+        if access == "explicit_deny":
+            assert result.returncode == 1 and "显式拒绝" in result.stderr, result
+            assert str(describe) in result.stderr
+            assert acl(describe) == file_acl
+            with pytest.raises(PermissionError):
+                os.replace(replacement, describe)
+        else:
+            assert result.returncode == 0, result
+            if access == "delete_from_parent":
+                assert acl(describe) == file_acl
+            os.replace(replacement, describe)
+            assert describe.read_bytes() == b"Saved from the editor"
+    finally:
+        acl(profile, "/remove:d", f"*{sid}")
+        acl(describe, "/remove:d", f"*{sid}")
+        acl(describe, "/inheritance:e")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires native Windows file sharing")
+@pytest.mark.parametrize("share_mode", [0x3, 0x5, 0x7], ids=["blocks-delete", "blocks-write", "shared"])
+def test_native_profile_save_sharing_never_triggers_acl_repair(tmp_path, monkeypatch, share_mode):
+    import ctypes
+    from ctypes import wintypes
+
+    describe = tmp_path / "DESCRIBE.md"
+    describe.write_bytes(b"Open in editor")
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda *_: pytest.fail("Unexpected ACL change"))
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_: pytest.fail("Unexpected UAC"))
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.CreateFileW(str(describe), 0x1, share_mode, None, 3, 0, None)
+    assert handle != wintypes.HANDLE(-1).value
+    try:
+        result = windows_repair.repair_profile_permissions(describe)
+        assert result["ok"] == (share_mode == 0x7), result
+        if not result["ok"]:
+            assert "占用" in result["message"] and str(describe) in result["message"]
+    finally:
+        kernel.CloseHandle(handle)
+    assert describe.read_bytes() == b"Open in editor"
+    assert windows_repair.verify_accessible(describe)[0]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Checks Windows profile save semantics")
+def test_windows_file_target_detects_parent_replace_failure_without_repairing_parent(tmp_path, monkeypatch):
+    import ctypes
+
+    describe = tmp_path / "DESCRIBE.md"
+    describe.write_bytes(b"Unchanged profile")
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda *_: pytest.fail("Parent is out of scope"))
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_: pytest.fail("Parent is out of scope"))
+
+    def deny_replace(source, target):
+        assert Path(source).parent == Path(target).parent == tmp_path
+        assert Path(source).is_file() and Path(target).is_file()
+        assert describe not in (source, target)
+        raise ctypes.WinError(5)
+
+    monkeypatch.setattr(windows_repair.os, "replace", deny_replace)
+    result = windows_repair.repair_profile_permissions(describe)
+    assert not result["ok"] and str(tmp_path) in result["message"], result
+    assert list(tmp_path.iterdir()) == [describe] and describe.read_bytes() == b"Unchanged profile"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Uses the native UAC argument structure")
 @pytest.mark.parametrize("status, expected", [(1223, "已取消"), (258, "尚未确认")])
 def test_uac_distinguishes_cancellation_and_timeout_without_recursive_grant(tmp_path, monkeypatch, status, expected):
@@ -339,11 +480,31 @@ def test_uac_distinguishes_cancellation_and_timeout_without_recursive_grant(tmp_
     )
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, **_kwargs: shell if name == "shell32" else kernel)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: status)
+    monkeypatch.setattr(windows_repair, "windows_acl_grant_blocker", lambda *_args, **_kwargs: None)
     ok, reason = windows_repair._launch_uac_icacls(tmp_path, "S-1-5-21-1000-1001")
     assert not ok and expected in reason
     exe, params = launched[0]
-    assert Path(exe).is_absolute() and "/L" in params and "/T" not in params
+    assert Path(exe).is_absolute() and "/L" in params and "/T" not in params and "/C" not in params
     assert closed == ([47] if status == 258 else [])
+
+
+def test_elevated_windows_terminal_redirects_doctor_back_to_ordinary_terminal(tmp_path, monkeypatch):
+    profile = tmp_path / "profiles" / "sisters" / "Ms.Katie"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair.sys, "platform", "win32")
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: True)
+    monkeypatch.setattr(windows_repair, "_verify_access", lambda *_: pytest.fail("Should not probe as Administrator"))
+    monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda *_: pytest.fail("Should not repair as Administrator"))
+    monkeypatch.setattr(windows_repair, "_launch_uac_icacls", lambda *_: pytest.fail("Should not launch UAC as Administrator"))
+
+    result = windows_repair.repair_profile_permissions(profile)
+    assert result["ok"] is False
+    assert result["verified_readable"] is False
+    assert result["method"] == "elevated"
+    assert "管理员终端" in result["message"]
+    assert "普通终端" in result["message"]
+    assert str(profile) in result["message"]
 
 
 async def test_permission_tool_rejects_sister_with_alternate_stream_separator(tmp_path, monkeypatch):

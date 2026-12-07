@@ -68,11 +68,12 @@ def rows(c):
     ]
 
 
-def reopen(c):
+def reopen(c, *, writable=False):
     src = c.sessionManager.getSessionFile()
     c.sessionManager.rewrite_file()
     ce.close_all()
-    m = SessionManager.open(src, str(Path(src).parent))
+    opener = SessionManager.openWritable if writable else SessionManager.open
+    m = opener(src, str(Path(src).parent))
     n = storage.context(NS(cwd=c.cwd, sessionManager=m, model=None), c.lcm_project)
     ce.sync(n)
     return n
@@ -104,12 +105,15 @@ def test_edit_after_ingest_keeps_the_original_row_and_is_stable(tmp_path, monkey
     c.sessionManager.appendContextEdit(a, NEW)
     ce.sync(c)
     assert rows(c) == before
-    n = reopen(c)
-    assert rows(n) == before and not seen
-    assert held(n) == (len(before), len(before))
-    say(n, "third", 2)
-    ce.sync(n)
-    assert len(rows(n)) == len(before) + 1 and not seen
+    n = reopen(c, writable=True)
+    try:
+        assert rows(n) == before and not seen
+        assert held(n) == (len(before), len(before))
+        say(n, "third", 2)
+        ce.sync(n)
+        assert len(rows(n)) == len(before) + 1 and not seen
+    finally:
+        n.sessionManager.closeWriter()
 
 
 def test_model_sees_the_replacement(tmp_path):

@@ -212,10 +212,17 @@ async def test_explicit_node_decision_ends_the_current_wait(board, tmp_path, mon
     monkeypatch.setattr(planner, "_roster", lambda cfg: [])
     registered = asyncio.get_running_loop().create_future()
     session = SimpleNamespace(registerCustomTools=registered.set_result, unregisterCustomTools=lambda tools: None)
+    readiness = []
+
+    def progress(event):
+        if event["stage"] == "plan_review":
+            readiness.append(registered.done())
+
     waiter = asyncio.create_task(workflow._await_approval(board, {}, None, SimpleNamespace(session=session), run, node,
-                                                          poll_seconds=.001, progress=None, round=round_number))
+                                                          poll_seconds=.001, progress=progress, round=round_number))
     try:
         tools = await asyncio.wait_for(registered, 2)
+        assert readiness == [True]
         tool = next(t for t in tools if t.name == f"misaka_research_{decision}")
         args = {"summary": "Approved"} if decision == "start" else {"reason": "User requested this"}
         await tool.execute("user-decision", args, None, None, SimpleNamespace(sessionManager=SimpleNamespace(sessionFile=path)))

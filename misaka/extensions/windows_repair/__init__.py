@@ -14,6 +14,7 @@ import subprocess
 import sys
 import uuid
 from collections import deque
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,8 +32,11 @@ from misaka.utils.windows_security import (
     current_windows_user_sid,
     heal_windows_acl,
     is_valid_windows_sid,
+    is_windows_elevated,
     probe_path_state,
     resolve_icacls,
+    verify_windows_profile_save,
+    windows_acl_grant_blocker,
 )
 
 EXTENSION_NAME = "windows_repair"
@@ -76,16 +80,21 @@ class _AccessFailure:
 
 
 def _access_error(path: Path, error: OSError) -> _AccessFailure:
-    return _AccessFailure(path, str(error), isinstance(error, PermissionError)
-                          and getattr(error, "winerror", 5) in (None, 5))
+    code = getattr(error, "winerror", None)
+    if code in (32, 33):
+        return _AccessFailure(path, "文件正被其他程序占用，请关闭占用程序后重试。")
+    return _AccessFailure(path, str(error), isinstance(error, PermissionError) and code in (None, 5))
 
 
 def _verify_file(path: Path, info: os.stat_result) -> _AccessFailure | None:
     if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_READONLY", 0):
         return _AccessFailure(path, "文件标为只读，请先在文件属性中取消只读。")
     try:
-        with open(path, "r+b") as handle:
-            handle.read(16)
+        if sys.platform == "win32":
+            verify_windows_profile_save(path)
+        else:
+            with open(path, "r+b") as handle:
+                handle.read(16)
     except OSError as error:
         return _access_error(path, error)
     return None
@@ -102,16 +111,21 @@ def _verify_directory_contents(directory: Path) -> _AccessFailure | None:
         if failure := _verify_file(child, info):
             return failure
 
+    return _verify_directory_save(directory)
+
+
+def _verify_directory_save(directory: Path) -> _AccessFailure | None:
     probe = directory / f".acl-probe-{uuid.uuid4().hex}"
-    created = False
     try:
-        try:
+        with ExitStack() as cleanup:
             with open(probe, "xb") as handle:
-                created = True
+                cleanup.callback(probe.unlink, missing_ok=True)
                 handle.write(b"ok")
-        finally:
-            if created:
-                probe.unlink(missing_ok=True)
+            if sys.platform == "win32":
+                destination = probe.with_suffix(".tmp")
+                with open(destination, "xb"):
+                    cleanup.callback(destination.unlink, missing_ok=True)
+                os.replace(probe, destination)
     except OSError as error:
         return _access_error(directory, error)
     return None
@@ -127,7 +141,8 @@ def _skip_repair_entry(entry: os.DirEntry, skip: set[str]) -> bool:
 def _verify_access(target: Path) -> _AccessFailure | None:
     state, info, error = probe_path_state(target)
     if state == "file" and info is not None:
-        return _verify_file(target, info)
+        failure = _verify_file(target, info)
+        return failure if failure or sys.platform != "win32" else _verify_directory_save(target.parent)
     if state != "dir":
         return _access_error(target, error) if error else _AccessFailure(target, "无法核实目标类型。")
 
@@ -192,6 +207,8 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
     state, reason = acl_target_state(target)
     if state not in {"dir", "file"}:
         return False, f"Refused: 无法核实提权修复目标。{reason}"
+    if blocker := windows_acl_grant_blocker(target, sid, directory=state == "dir"):
+        return False, blocker
     executable = resolve_icacls()
     if executable is None:
         return False, "找不到 Windows 权限工具 icacls.exe。"
@@ -266,13 +283,22 @@ def _repair_result(target: Path | str, method: str, message: str, *, ok: bool = 
     return {"ok": ok, "method": method, "path": str(target), "verified_readable": ok, "message": message}
 
 
+def _grant_blocker(failure: _AccessFailure) -> str | None:
+    if failure.permission:
+        state, _ = acl_target_state(failure.path)
+        if state in {"dir", "file"} and (sid := current_windows_user_sid()):
+            return windows_acl_grant_blocker(failure.path, sid, directory=state == "dir")
+    return None
+
+
 def _direct_repair(scope: Path, failure: _AccessFailure) -> tuple[_AccessFailure | None, str]:
     """Repair confirmed blocked objects, one at a time, using the ordinary token."""
     repaired: set[Path] = set()
     while failure.permission and failure.path not in repaired and len(repaired) < _MAX_VERIFY_DIRS:
         valid, target, reason = validate_repair_target(failure.path)
         if not valid or target is None or not target.is_relative_to(scope):
-            return _AccessFailure(failure.path, reason or "修复目标已超出确认范围。"), ""
+            detail = reason or f"{failure.reason} 请将该目录选为修复目标后重试。"
+            return _AccessFailure(failure.path, detail), ""
         healed, error = heal_windows_acl(target)
         if not healed:
             return failure, error
@@ -281,7 +307,8 @@ def _direct_repair(scope: Path, failure: _AccessFailure) -> tuple[_AccessFailure
         if remaining is None:
             return None, ""
         if remaining.path in repaired:
-            return _AccessFailure(remaining.path, f"已授予修改权限，但复检仍未通过。{remaining.reason}"), ""
+            reason = _grant_blocker(remaining) or remaining.reason
+            return _AccessFailure(remaining.path, f"已授予修改权限，但复检仍未通过。{reason}"), ""
         failure = remaining
     return failure, ""
 
@@ -298,12 +325,21 @@ def repair_profile_permissions(
     state, _info, _error = probe_path_state(scope)
     if state == "missing":
         return _repair_result(scope, "missing", f"目标路径尚不存在。{scope}")
-    access = _verify_access(scope)
     if sys.platform != "win32":
+        access = _verify_access(scope)
         reason = access.message() if access else "Windows ACL repair is not needed on this OS."
         return _repair_result(scope, "noop", reason, ok=access is None)
+    if is_windows_elevated():
+        return _repair_result(
+            scope,
+            "elevated",
+            "当前是 Windows 管理员终端，管理员权限下的检测无法代表日常普通账号和编辑器权限。"
+            f"请改用普通终端运行 misaka doctor --fix-permissions（需要提权时会弹出一次 UAC，并在同一普通账号下复检）。{scope}",
+        )
+    access = _verify_access(scope)
 
-    verified = f"文件可正常读写。{scope}" if state == "file" else f"目录和复检范围内的档案可正常读写。{scope}"
+    verified = (f"文件可正常读写和替换保存。{scope}" if state == "file"
+                else f"目录和复检范围内的档案可正常读写和替换保存。{scope}")
     if access is None:
         return _repair_result(scope, "direct", verified, ok=True)
     access, command_error = _direct_repair(scope, access)
@@ -311,6 +347,8 @@ def repair_profile_permissions(
         return _repair_result(scope, "direct", f"权限已修复。{verified}", ok=True)
     if not access.permission:
         return _repair_result(scope, "direct", access.message())
+    if blocker := _grant_blocker(access):
+        return _repair_result(scope, "direct", f"{access.path}: {blocker}")
     if not allow_uac:
         detail = f" {command_error}" if command_error else ""
         return _repair_result(scope, "direct", f"可通过 Windows 管理员确认框继续修复。{access.message()}{detail}")
@@ -326,6 +364,8 @@ def repair_profile_permissions(
         return _repair_result(scope, "uac", f"{error} {blocked}")
     remaining = _verify_access(scope)
     if remaining:
+        if blocker := _grant_blocker(remaining):
+            return _repair_result(scope, "uac", f"{remaining.path}: {blocker}")
         return _repair_result(scope, "uac", f"已执行提权修复，复检仍发现受限对象。{remaining.message()}")
     return _repair_result(scope, "uac", f"已通过 Windows 管理员确认修复。{verified}", ok=True)
 

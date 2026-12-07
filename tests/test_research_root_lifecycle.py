@@ -1,5 +1,6 @@
 """The real driver owns one root through node expansion and final adjudication; no model calls."""
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import pytest
 
 from misaka.core.platform import tasks
 from misaka.core.research import node, report, runs, window, workflow
+from misaka.core.session_write_lock import SessionWriteConflictError, SessionWriteLock
 
 
 @pytest.fixture
@@ -27,9 +29,11 @@ def root_run(tmp_path, monkeypatch):
     events = []
 
     @asynccontextmanager
-    async def resident(db, cfg, current, root_node):
+    async def resident(db, cfg, current, root_node, *, writer_lock=None):
         assert current["driver_lock"] and root_node["runner_key"]
         assert root_node["runner_pid"] is None
+        if current["root_session"]:
+            assert writer_lock is not None and writer_lock.holds(current["root_session"])
         events.append("open")
         try:
             yield owner
@@ -127,16 +131,29 @@ async def test_owned_root_disposes_on_all_early_exits(root_run, monkeypatch, out
 
 async def test_resume_keeps_saved_root_session_through_finalization(root_run, monkeypatch):
     con, run, root, owner, events = root_run
+    path = Path(owner.session_file)
+    path.write_text(json.dumps({"type": "session", "version": 3, "id": "root", "cwd": run["workspace"]}) + "\n",
+                    encoding="utf-8")
     runs.set_state(con, run["id"], root_session=owner.session_file)
     runs.record_action(con, runs.get(con, run["id"]), root, "plan", {"red_team": {"assignee": "10032"}},
                        session_file=owner.session_file, tool_call_id="saved-plan")
     runs.set_state(con, run["id"], status="failed")
     runs.set_node(con, root["id"], status="closed")
     monkeypatch.setattr(workflow, "_expand", AsyncMock(side_effect=AssertionError("Closed root must not repeat research")))
+    acquire = runs.acquire_driver
+
+    def guarded_acquire(*args, **kwargs):
+        with pytest.raises(SessionWriteConflictError):
+            SessionWriteLock.acquire(str(path))
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(runs, "acquire_driver", guarded_acquire)
     result = await workflow.run(con, {}, object(), run_id=run["id"], resume=True)
     assert result["reason"] == "done"
     assert events == ["open", "draft", "review", "final", "dispose", "runner-close"]
     assert runs.get(con, run["id"])["root_session"] == owner.session_file
+    with SessionWriteLock.acquire(str(path)):
+        assert not runs.get(con, run["id"])["driver_lock"]
 
 
 async def test_root_stays_alive_while_fork_level_runs(root_run, monkeypatch):

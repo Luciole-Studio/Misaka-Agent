@@ -21,12 +21,16 @@ from misaka.ai.types import (
     StartEvent,
     TextContent,
 )
-from misaka.ai.utils.event_stream import createAssistantMessageEventStream
+from misaka.ai.utils.event_stream import (
+    createAssistantMessageEventStream,
+    spawn_stream_task,
+)
 from misaka.core.agent_session import AgentSession, AgentSessionConfig
 from misaka.core.auth_storage import AuthStorage
 from misaka.core.session_manager import SessionManager
 from misaka.core.settings_manager import SettingsManager
 from misaka.core.system_prompt import normalizeBuildSystemPromptOptions
+from misaka.utils.js import addAbortListener
 from misaka.utils.values import read_field
 from tests.model_runtime_test_utils import createModelRegistry, getModelRuntime
 from tests.suite_harness import createTestExtensionsResult, createTestResourceLoader
@@ -141,9 +145,13 @@ async def waitForStreaming(session: AgentSession, timeout: float = 5.0) -> None:
 
 
 async def _cleanup(session: AgentSession, firstPrompt: asyncio.Task[Any]) -> None:
-    await session.abort()
-    # Ignore abort error
-    await asyncio.gather(firstPrompt, return_exceptions=True)
+    try:
+        async with asyncio.timeout(5):
+            await session.abort()
+            await asyncio.gather(firstPrompt, return_exceptions=True)
+    finally:
+        if not firstPrompt.done():
+            firstPrompt.cancel()
 
 
 async def test_should_throw_when_prompt_called_while_streaming(sessions, tmp_path: Path):
@@ -206,42 +214,38 @@ def userTexts(context: Any) -> list[str]:
     return texts
 
 
-async def test_should_queue_extension_origin_steering_messages_while_streaming(sessions, tmp_path: Path):
-    state: dict[str, Any] = {"sawSteeringMessage": False, "lastInputSource": None}
-    queueEvents: list[dict[str, Any]] = []
+@pytest.mark.parametrize("abort_first", [False, True], ids=["finish-first-turn", "abort-first-turn"])
+async def test_should_queue_extension_origin_steering_messages_while_streaming(sessions, tmp_path: Path, abort_first):
+    state: dict[str, Any] = {"lastInputSource": None}
+    steering = "Steer from extension"
+    requests: list[list[str]] = []
+    firstTurnStarted = asyncio.Event()
+    steeringQueued = asyncio.Event()
     releaseFirstTurn = asyncio.Event()
 
     def streamFn(_model: Any, context: Any, options: Any = None) -> Any:
-        if "Steer from extension" in userTexts(context):
-            state["sawSteeringMessage"] = True
-            stream = createAssistantMessageEventStream()
-
-            def respond() -> None:
-                stream.push(StartEvent(partial=createAssistantMessage("")))
-                stream.push(DoneEvent(reason="stop", message=createAssistantMessage("Steered")))
-
-            asyncio.get_running_loop().call_soon(respond)
-            return stream
+        requests.append(userTexts(context))
+        isFirstTurn = len(requests) == 1
         stream = createAssistantMessageEventStream()
-        loop = asyncio.get_running_loop()
 
-        def startFirstTurn() -> None:
+        async def respond() -> None:
             stream.push(StartEvent(partial=createAssistantMessage("")))
-
-            def pollCompletion() -> None:
+            if isFirstTurn:
                 signal = read_field(options, "signal")
+                unsubscribeAbort = addAbortListener(signal, releaseFirstTurn.set)
+                try:
+                    firstTurnStarted.set()
+                    await releaseFirstTurn.wait()
+                finally:
+                    unsubscribeAbort()
                 if signal is not None and signal.aborted:
                     stream.push(
                         ErrorEvent(reason="aborted", error=createAssistantMessage("Aborted", stopReason="aborted"))
                     )
-                elif releaseFirstTurn.is_set():
-                    stream.push(DoneEvent(reason="stop", message=createAssistantMessage("First done")))
-                else:
-                    loop.call_later(0.005, pollCompletion)
+                    return
+            stream.push(DoneEvent(reason="stop", message=createAssistantMessage("Done")))
 
-            pollCompletion()
-
-        loop.call_soon(startFirstTurn)
+        spawn_stream_task(respond(), stream=stream)
         return stream
 
     agent = Agent(
@@ -263,40 +267,47 @@ async def test_should_queue_extension_origin_steering_messages_while_streaming(s
     session = await createSession(sessions, tmp_path, agent, resourceLoader=createTestResourceLoader(extensionsResult))
 
     def onEvent(event: Any) -> None:
-        if read_field(event, "type") == "queue_update":
-            queueEvents.append({"steering": read_field(event, "steering"), "followUp": read_field(event, "followUp")})
+        if read_field(event, "type") == "queue_update" and steering in read_field(event, "steering"):
+            steeringQueued.set()
 
-    session.subscribe(onEvent)
+    unsubscribe = session.subscribe(onEvent)
 
     firstPrompt = start(session.prompt("First message"))
     try:
-        await waitForStreaming(session)
+        await asyncio.wait_for(firstTurnStarted.wait(), timeout=5)
         assert session.isStreaming is True
 
         pi = state.get("pi")
         assert pi is not None
 
-        pi.sendUserMessage("Steer from extension", {"deliverAs": "steer"})
-        deadline = asyncio.get_running_loop().time() + 2.0
-        while session.pendingMessageCount == 0:
-            if asyncio.get_running_loop().time() > deadline:
-                raise TimeoutError("Timed out waiting for extension steering message to queue")
-            await asyncio.sleep(0.005)
+        pi.sendUserMessage(steering, {"deliverAs": "steer"})
+        await asyncio.wait_for(steeringQueued.wait(), timeout=5)
 
         assert session.pendingMessageCount == 1
-        assert "Steer from extension" in session.getSteeringMessages()
+        assert steering in session.getSteeringMessages()
         assert state["lastInputSource"] == "extension"
-        assert any("Steer from extension" in event["steering"] for event in queueEvents)
 
-        releaseFirstTurn.set()
-        await firstPrompt
+        if abort_first:
+            await asyncio.wait_for(session.abort(), timeout=5)
+        else:
+            releaseFirstTurn.set()
+        await asyncio.wait_for(asyncio.shield(firstPrompt), timeout=10)
+
+        if abort_first:
+            assert requests == [["First message"]]
+            assert session.pendingMessageCount == 1
+            await asyncio.wait_for(session.prompt("Start the next run"), timeout=10)
+            assert "Start the next run" in requests[-1]
+
+        assert len(requests) == 2
+        assert requests[-1].count(steering) == 1
+        assert session.pendingMessageCount == 0
     except BaseException:
         releaseFirstTurn.set()
         await _cleanup(session, firstPrompt)
         raise
-
-    assert state["sawSteeringMessage"] is True
-    assert session.pendingMessageCount == 0
+    finally:
+        unsubscribe()
 
 
 async def test_should_allow_prompt_after_previous_completes(sessions, tmp_path: Path):

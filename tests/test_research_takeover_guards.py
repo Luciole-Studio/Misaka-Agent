@@ -31,6 +31,145 @@ def _write_session_file(path, session_id):
     path.write_text(json.dumps({"type": "session", "version": 3, "id": session_id, "cwd": str(path.parent)}) + "\n", encoding="utf-8")
 
 
+async def test_headless_resume_refuses_a_live_legacy_root_before_claiming_driver(board, tmp_path, monkeypatch):
+    path = tmp_path / "root.jsonl"
+    _write_session_file(path, "root")
+    run = runs.create(board, workspace=str(tmp_path), question="Original conversation is already open")
+    rid, root = run["id"], runs.root(board, run["id"])
+    runs.set_node(board, root["id"], session_file=str(path))
+    runs.set_state(board, rid, root_session=str(path), status="stopped")
+    record = {"id": "root", "path": str(path), "instance": "legacy", "control": "pipe", "state": "idle",
+              "pid": 5000, "identity": "legacy-process"}
+    monkeypatch.setattr(session_catalog, "owner_record", lambda *args, **kwargs: record)
+    monkeypatch.setattr(session_control, "request", AsyncMock(side_effect=ValueError("Unknown session operation: probe")))
+    monkeypatch.setattr(processes, "observe_liveness", lambda *args: SimpleNamespace(reason="alive"))
+    monkeypatch.setattr(runs, "acquire_driver", lambda *args, **kwargs: pytest.fail("driver changed before checking root"))
+
+    with pytest.raises(RuntimeError, match="original Last Order") as refused:
+        await workflow.run(board, {}, None, run_id=rid, resume=True)
+    assert rid in str(refused.value) and str(path) in str(refused.value)
+    assert runs.get(board, rid)["status"] == "stopped"
+
+
+@pytest.mark.parametrize("refusal", [
+    "claim refused: runner key mismatch: row holds 'new', this process holds 'old'",
+    "claim refused: this process was started without a runner key",
+    "claim refused: runner identity mismatch: different process",
+    "episode claim refused: runner key mismatch: prefix is unrelated",
+])
+async def test_only_historical_stale_claim_diagnostics_leave_original_approval_visible(board, tmp_path, refusal):
+    run = runs.create(board, workspace=str(tmp_path), question="Original approval")
+    rid, root = run["id"], runs.root(board, run["id"])
+    path = tmp_path / "root.jsonl"
+    _write_session_file(path, "root")
+    runs.record_action(board, run, root, "plan", {"status": "ready"}, session_file=str(path), tool_call_id="plan")
+    runs.set_node(board, root["id"], session_file=str(path), status="awaiting_approval")
+    runs.set_state(board, rid, root_session=str(path), status="stopped")
+    board.execute("UPDATE research_execution SET last_error=? WHERE id=?", (refusal, root["id"]))
+
+    found = await recovery.inspect_recoverable_runs(board, workspace=str(tmp_path))
+    expected = [root["id"]] if refusal.startswith(("claim refused: runner key mismatch:",
+                                                    "claim refused: this process was started without a runner key")) else []
+    assert found[0]["awaiting_approval_nodes"] == expected
+    assert runs.node(board, root["id"])["last_error"] == refusal
+
+
+@pytest.mark.parametrize("endpoint", ["absent", "live", "unverified"])
+async def test_pidless_child_reservation_requires_a_dead_driver_and_an_absent_endpoint(
+    board, tmp_path, monkeypatch, endpoint,
+):
+    run = runs.create(board, workspace=str(tmp_path), question="Driver exited during spawn")
+    rid, root = run["id"], runs.root(board, run["id"])
+    child = runs.create_node(board, rid, question="Child", parents=[root["id"]])
+    path = tmp_path / "child.jsonl"
+    _write_session_file(path, "child")
+    runs.set_node(board, child["id"], session_file=str(path))
+    lock = f"driver:{socket.gethostname()}:5001:old"
+    assert runs.acquire_driver(board, rid, lock)
+    key = runs.prepare_runner(board, "research_execution", child["id"])
+    monkeypatch.setattr(runs, "_lease_holder_is_dead", lambda holder: holder == lock)
+    record = {"id": "child", "path": str(path), "instance": "child", "control": "pipe", "state": "idle",
+              "pid": 5000, "identity": "child-process"}
+    monkeypatch.setattr(session_catalog, "owner_record", lambda *args, **kwargs: {} if endpoint == "absent" else record)
+    probe = AsyncMock(return_value={"id": "child", "instance": "child", "accepting": True,
+                                    "workflow": {"run_id": rid, "node": child["id"]}})
+    if endpoint == "unverified":
+        probe.side_effect = TimeoutError()
+    monkeypatch.setattr(session_control, "request", probe)
+    monkeypatch.setattr(processes, "observe_liveness", lambda *args: SimpleNamespace(reason="alive"))
+
+    checked = await recovery.verify_takeover(board, rid)
+    assert checked.ok is (endpoint == "absent")
+    assert checked.state == {"absent": "recoverable", "live": "live", "unverified": "unverified"}[endpoint]
+    assert runs.node(board, child["id"])["runner_key"] == key
+    if checked.ok:
+        assert checked.verified_stale_lock == lock
+        assert runs.claim_runner(board, "research_execution", child["id"], key)
+        assert not runs.acquire_driver(board, rid, "new-driver", expected_lock=checked.expected_lock,
+                                       expected_root_session=checked.expected_root_session,
+                                       expected_claims=checked.expected_claims, verified_stale_lock=lock)
+
+
+async def test_a_delayed_crash_watch_does_not_mark_the_replacement_runner_failed(board, tmp_path):
+    run = runs.create(board, workspace=str(tmp_path), question="Two consecutive reservations")
+    root = runs.root(board, run["id"])
+    nid = root["id"]
+    old_key = runs.prepare_runner(board, "research_execution", nid)
+    runs.set_node(board, nid, status="planning")
+    events = []
+
+    async def progress(event):
+        events.append(event["stage"])
+        if event["stage"] == "node":
+            runs.release_runner(board, "research_execution", nid, old_key)
+            runs.prepare_runner(board, "research_execution", nid)
+            runs.set_node(board, nid, status="awaiting_approval")
+
+    await workflow._wait_level(board, {}, SimpleNamespace(alive=lambda handle: False), run,
+                               {nid: object()}, poll_seconds=0, progress=progress)
+
+    current = runs.node(board, nid)
+    assert current["runner_key"] not in (None, old_key)
+    assert current["status"] == "awaiting_approval" and current["last_error"] is None
+    assert "node_failed" not in events
+
+
+async def test_a_stale_window_does_not_overwrite_the_successors_session_pointer(board, tmp_path, monkeypatch):
+    from misaka.core import wiring
+    from misaka.core.platform import session as platform_session
+    from misaka.core.research import window
+
+    created = runs.create(board, workspace=str(tmp_path), question="Original root")
+    rid, root = created["id"], runs.root(board, created["id"])
+    branch = runs.create_node(board, rid, question="Child", parents=[root["id"]])
+    nid = branch["id"]
+    assert runs.acquire_driver(board, rid, "driver")
+    key = runs.prepare_runner(board, "research_execution", nid)
+    run, branch = runs.get(board, rid), runs.node(board, nid)
+    new_file = str(tmp_path / "current.jsonl")
+    runtime = object()
+    close = AsyncMock()
+    dispose = AsyncMock()
+
+    def stale_window(*args, **kwargs):
+        runs.release_runner(board, "research_execution", nid, key)
+        runs.prepare_runner(board, "research_execution", nid)
+        runs.set_node(board, nid, session_file=new_file)
+        return SimpleNamespace(session_file=str(tmp_path / "old.jsonl"), close=close)
+
+    monkeypatch.setattr(wiring, "role_session_setup", lambda *a, **k: ([], object(), {}))
+    monkeypatch.setattr(platform_session, "open_session", AsyncMock(return_value=(runtime, object(), None)))
+    monkeypatch.setattr(platform_session, "dispose", dispose)
+    monkeypatch.setattr(window, "WindowLO", stale_window)
+
+    with pytest.raises(ValueError, match="superseded owner"):
+        async with window.node_session(board, {"roles_root": str(tmp_path), "db": "fixture"}, run, branch):
+            pytest.fail("a stale owner must never take control")
+    assert runs.node(board, nid)["session_file"] == new_file
+    close.assert_awaited_once()
+    dispose.assert_awaited_once_with(runtime)
+
+
 async def test_expired_lease_with_live_driver_refuses_takeover_without_killing_or_clearing(board, tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()

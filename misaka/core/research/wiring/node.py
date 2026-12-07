@@ -85,14 +85,14 @@ class NodePart:
         runs.init(con)
         cfg = current_config()
         run = runs.get(con, self.run_id)
+        branch = {"id": self.node_id, "runner_key": self.runner_key}
         label = f"node {self.node_id}"
 
         def check_active():
-            if runs.stop_requested(con, self.run_id):
-                raise InterruptedError("Research stopped.")
-            owner = runs.node(con, self.node_id)
-            if owner["runner_key"] != self.runner_key or runs.get(con, self.run_id)["driver_lock"] != run["driver_lock"]:
-                raise RuntimeError("Research node or driver changed owners.")
+            try:
+                runs.check_owner(con, run, branch)
+            except ValueError as error:
+                raise RuntimeError("Research node or driver changed owners.") from error
 
         def progress(event):
             branch = runs.node(con, self.node_id)
@@ -104,21 +104,21 @@ class NodePart:
             self.show(content, payload)
 
         def failed(text):
-            con.execute('UPDATE research_execution SET last_error=COALESCE(last_error,?) WHERE id=? AND runner_key=?',
-                        (text, self.node_id, self.runner_key))
+            return runs.record_runner_failure(con, run, self.node_id, self.runner_key, text)
 
         window = None
         control = None
         try:
+            check_active()
             window = WindowLO(self.session, check_active, describe=lambda: node_description(con, self.node_id))
-            runs.set_node(con, self.node_id, session_file=window.session_file)
+            runs.set_node(con, self.node_id, session_file=window.session_file, owner=(run, branch))
             control = for_session(self.session)
             if control is not None:
                 previous_check = control.check_active
                 control.check_active = check_active
             runner = PaneRunner(con, cfg, label, os.environ.get("MISAKA_NET_PANE"))
             result = await workflow.expand_node(con, cfg, runner, window, run_id=self.run_id, node_id=self.node_id,
-                                                progress=progress, session=self.session)
+                                                progress=progress, session=self.session, owner=(run, branch))
             if isinstance(result, dict):
                 questions = "; ".join(result.get("questions") or [])
                 self.show(f"{label} needs input: {questions}. Answer with `/research resume` in the root window.")
@@ -130,8 +130,8 @@ class NodePart:
             raise
         except Exception as error:  # noqa: BLE001 - the persisted attempt names the actual cause
             text = f"{type(error).__name__}: {error}"
-            failed(text)
-            self.show(f"{label} failed: {text}. Resume the run to retry it.")
+            if failed(text):
+                self.show(f"{label} failed: {text}. Resume the run to retry it.")
         finally:
             try:
                 if window is not None:

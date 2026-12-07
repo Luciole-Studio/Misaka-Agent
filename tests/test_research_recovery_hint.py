@@ -540,7 +540,11 @@ async def test_open_history_follows_active_research_through_wait_disconnect_and_
             if role == "late-root":
                 runs.set_state(board.con, board.rid, root_session=str(path))
                 runs.set_node(board.con, nid, session_file=str(path))
-                SessionManager.open(str(path)).appendMessage({"role": "user", "content": "now in Research", "timestamp": 4})
+                manager = SessionManager.openWritable(str(path))
+                try:
+                    manager.appendMessage({"role": "user", "content": "now in Research", "timestamp": 4})
+                finally:
+                    manager.closeWriter()
             runs.replace_action(board.con, runs.get(board.con, board.rid), runs.node(board.con, nid), "plan",
                                 {"status": "ready"}, session_file=str(path), tool_call_id="this-plan")
             runs.set_node(board.con, nid, status="awaiting_approval")

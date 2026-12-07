@@ -479,7 +479,7 @@ async def _sse_session(tmp_path, *, provider_retries, transport="sse", tools=(),
         "type": "oauth", "access": mockToken(), "refresh": "test", "expires": 2**53 - 1,
     }})
     manager = (
-        SessionManager.open(session_file)
+        SessionManager.openWritable(session_file)
         if session_file
         else SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
     )

@@ -2,7 +2,7 @@
 
 MISAKA fork: the two interfaces are pydantic models; an error's name falls back to its class name and it has a stack
 only when it carries a ``stack`` string; ``appendAssistantMessageDiagnostic`` also takes a dict-shaped message (durable
-and LCM records). Also provides cross-provider failure attribution (5 categories), sanitized 6-field failure receipts,
+and LCM records). Also provides cross-provider failure attribution, sanitized 6-field failure receipts,
 active concurrency tracking, and shared local callback isolation.
 """
 
@@ -60,7 +60,18 @@ _HEADER_SECRET_RE = re.compile(
 )
 
 _AUTH_OR_QUOTA_RE = re.compile(
-    r"usage.?limit|quota|billing|credit|insufficient_quota|rate.?limit|429|401|403|unauthorized|forbidden|authentication|invalid.?api.?key|expired",
+    r"\b(?:usage[_ -]?limit(?:[_ -](?:reached|exceeded))?|rate[_ -]?limit(?:ed|ing|[_ -](?:exceeded|error))?|"
+    r"subscription_sharing_usage_limit_exceeded|usage_not_included|insufficient[_ -]quota|"
+    r"(?:exceeded|exhausted|out of) quota|quota[_ -](?:reached|exceeded|exhausted|limit)|"
+    r"credit balance|insufficient credits?|billing[_ -](?:hard[_ -])?limit(?:[_ -]reached)?|"
+    r"unauthorized|forbidden|permission_denied|authentication[_ -](?:error|fail(?:ed|s)?|required)|"
+    r"(?:invalid|missing|no)[_ -](?:x-)?api[_ -]?key|api[_ -]?key (?:is )?(?:invalid|missing|expired)|"
+    r"invalid_token|(?:token|credentials) (?:has |have )?expired|expired (?:access |refresh )?token)\b",
+    re.IGNORECASE,
+)
+_HTTP_STATUS_RE = re.compile(
+    r"^\s*(?:http(?:/\d+(?:\.\d+)?)?(?:\s+status(?:\s+code)?)?|status(?:\s+code)?)"
+    r"(?:\s*[:=]\s*|\s+)([45][0-9]{2})(?=$|[\s:;,)\]}])",
     re.IGNORECASE,
 )
 _OVERFLOW_RE = re.compile(
@@ -68,7 +79,12 @@ _OVERFLOW_RE = re.compile(
     re.IGNORECASE,
 )
 _NETWORK_RE = re.compile(
-    r"timeout|timed out|connection|disconnect|reset|aborted|eof|socket|dns|getaddrinfo|remoteprotocolerror|readerror|connecterror|network",
+    r"\b(?:timed out|(?:connect(?:ion)?|read|write|socket|network|request) timeout|"
+    r"(?:api)?(?:connectionerror|timeouterror|timeoutexception)|(?:connect|read|write|pool)timeout|"
+    r"(?:connection|socket|network) (?:refused|reset|closed|lost|unreachable|failed|error)|"
+    r"connecterror|readerror|writeerror|remoteprotocolerror|disconnect(?:ed|ion)|"
+    r"without (?:sending )?a response|no response (?:received|from)|unexpected eof|"
+    r"dns (?:lookup|resolution)|getaddrinfo|gaierror)\b",
     re.IGNORECASE,
 )
 
@@ -303,6 +319,37 @@ def _set_retry_stop_terminal(message: Any) -> None:
             _LOG.debug("Unable to set retryStop on message: %s", err)
 
 
+def _http_status(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599 else None
+
+
+def _reported_http_status(error: Any, status_code: int | None, details: list[str]) -> int | None:
+    status = _http_status(status_code)
+    if status is None and isinstance(error, BaseException):
+        status = _http_status(_extract_status_code(error, None))
+    if status is not None:
+        return status
+    for detail in details:
+        if match := _HTTP_STATUS_RE.match(detail):
+            return int(match[1])
+    return None
+
+
+def _http_failure_category(status: int | None) -> str | None:
+    if status in (401, 403, 429):
+        return "auth_or_quota"
+    if status is None or status < 400:
+        return None
+    return "provider_request_rejected" if status < 500 else "provider_service_error"
+
+
+def _is_transport_failure(error: Any, text: str, stage: str | None) -> bool:
+    if isinstance(error, (ConnectionError, TimeoutError)):
+        return True
+    name = type(error).__name__ if isinstance(error, BaseException) else ""
+    return bool(_NETWORK_RE.search(f"{text} {name}")) or (stage == "connect" and not text)
+
+
 def classifyProviderFailure(
     error: Any = None,
     message: Any = None,
@@ -311,32 +358,28 @@ def classifyProviderFailure(
     status_code: int | None = None,
     content_delivered: bool = False,
 ) -> str:
-    """Classify a failure into one of the 5 user-facing root-cause categories."""
+    """Attribute a failure using the available response and transport evidence."""
     if isinstance(error, ProviderCallbackError) or (message is not None and isLocalProviderCallbackFailure(message)):
         return "local_callback"
-    if status_code in (401, 403, 429):
-        return "auth_or_quota"
-    text = " ".join(
-        part
-        for part in (
-            _nonBlankText(read_field(message, "errorMessage")) if message is not None else None,
-            str(error) if error is not None else None,
-            type(error).__name__ if isinstance(error, BaseException) else None,
-        )
-        if part
-    )
+    details = [part for part in (
+        _nonBlankText(read_field(message, "errorMessage")),
+        _nonBlankText(str(error)) if error is not None else None,
+    ) if part]
+    text = " ".join(details)
     if _OVERFLOW_RE.search(text):
         return "context_overflow"
-    if _AUTH_OR_QUOTA_RE.search(text):
+    status = _reported_http_status(error, status_code, details)
+    http_category = _http_failure_category(status)
+    if http_category == "auth_or_quota" or _AUTH_OR_QUOTA_RE.search(text):
         return "auth_or_quota"
-    if not content_delivered and message is not None:
-        content = read_field(message, "content")
-        content_delivered = bool(isinstance(content, (list, tuple)) and len(content) > 0)
-    if content_delivered or stage == "stream_read":
+    if http_category is not None:
+        return http_category
+    content = read_field(message, "content")
+    if content_delivered or stage == "stream_read" or (isinstance(content, (list, tuple)) and content):
         return "stream_interrupted"
-    if stage in {"connect", "response_headers", "close"} or _NETWORK_RE.search(text):
+    if status is None and _is_transport_failure(error, text, stage):
         return "network_disconnect"
-    return "network_disconnect" if status_code is None else "auth_or_quota"
+    return "request_failed"
 
 
 def recordEmptyProviderFailureDiagnostic(message: Any, error: Any) -> None:
@@ -539,7 +582,15 @@ def _unique_receipts(receipts: Iterable[dict[str, Any]]) -> list[dict[str, Any]]
 
 def _receipt_for_display(receipt: dict[str, Any]) -> dict[str, Any]:
     # Files written by older versions may contain values the current filters now recognize.
-    return {**receipt, "error_message": sanitizeDiagnosticText(_nonBlankText(receipt.get("error_message")))}
+    visible = {**receipt, "error_message": sanitizeDiagnosticText(_nonBlankText(receipt.get("error_message")))}
+    status = _http_status(receipt.get("status_code"))
+    if (
+        status is not None and status >= 400
+        and receipt.get("category") in (None, "", "request_failed", "network_disconnect")
+        and receipt.get("origin") != "local_callback"
+    ):
+        visible["category"] = classifyProviderFailure(visible["error_message"], status_code=status)
+    return visible
 
 
 def recentFailureReceipts(limit: int = 20, *, provider: str | None = None) -> list[dict[str, Any]]:
@@ -636,6 +687,8 @@ def explainFailure(message: Any, *, session_id: str | None = None) -> dict[str, 
     category = read_field(receipt, "category") or classifyProviderFailure(message=message)
     labels = {
         "auth_or_quota": "账号额度受限或登录鉴权失效",
+        "provider_request_rejected": "模型服务拒绝了请求",
+        "provider_service_error": "模型服务返回错误",
         "network_disconnect": "网络连接中断或响应前超时",
         "stream_interrupted": "回复传输中途断流",
         "context_overflow": "对话上下文超出模型长度上限",
@@ -643,6 +696,8 @@ def explainFailure(message: Any, *, session_id: str | None = None) -> dict[str, 
     }
     hints = {
         "auth_or_quota": "可以检查账号额度和登录状态，再发「继续」。",
+        "provider_request_rejected": "可以检查请求参数和模型设置。",
+        "provider_service_error": "可以稍后发「继续」。",
         "network_disconnect": "可以检查网络连接，再发「继续」。",
         "stream_interrupted": "已收到的文字仍在，可发「继续」。" if _has_visible_partial(message) else "可发「继续」重新请求回复。",
         "context_overflow": "可以用 /compact 压缩当前对话后继续。",

@@ -81,19 +81,19 @@ def _branch(tmp_path):
     return con, node["id"]
 
 
-def test_a_refused_claim_explains_the_key_mismatch_and_leaves_it_on_the_row(tmp_path):
+def test_a_refused_claim_explains_the_key_mismatch_without_writing_the_active_row(tmp_path):
     con, node_id = _branch(tmp_path)
     key = runs.prepare_runner(con, "research_execution", node_id)
     assert not runs.claim_runner(con, "research_execution", node_id, "0" * 32)
     text = runs.note_claim_failure(con, "research_execution", node_id, "0" * 32)
     assert text.startswith("claim refused: runner key mismatch")
     assert key[:8] in text and "00000000" in text
-    assert runs.node(con, node_id)["last_error"] == text
-    runs.note_claim_failure(con, "research_execution", node_id, key)
-    assert runs.node(con, node_id)["last_error"] == text
+    assert runs.node(con, node_id)["last_error"] is None
+    runs.note_claim_failure(con, "research_execution", node_id, None)
+    assert runs.node(con, node_id)["last_error"] is None
 
 
-def test_a_refused_claim_explains_the_identity_mismatch(tmp_path):
+def test_a_refused_claim_explains_the_identity_mismatch_without_writing_the_active_row(tmp_path):
     con, node_id = _branch(tmp_path)
     key = runs.prepare_runner(con, "research_execution", node_id)
     con.execute("UPDATE research_execution SET runner_pid=?, runner_identity=? WHERE id=?",
@@ -102,6 +102,7 @@ def test_a_refused_claim_explains_the_identity_mismatch(tmp_path):
     text = runs.note_claim_failure(con, "research_execution", node_id, key)
     assert "runner identity mismatch" in text
     assert "host:0:0.000000" in text and str(os.getpid()) in text
+    assert runs.node(con, node_id)["last_error"] is None
 
 
 def test_a_successful_claim_has_nothing_to_explain_but_still_answers(tmp_path):

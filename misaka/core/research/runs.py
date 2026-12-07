@@ -623,18 +623,19 @@ def claim_runner(con, table, row_id, key):
 
 
 def note_claim_failure(con, table, row_id, key):
-    """Say which part of the claim fence refused this process, and leave it on the row.
+    """Explain a refused claim, recording it only for the matching reservation.
 
     2026-09-18 (B33): six node processes exited with "superseded execution" within a second
     of spawning, four resumes in a row, and the driver could only report "no exception was
     recorded". Every replay of the fence in isolation succeeded; the live difference was
     never captured because the losing side wrote nothing down. Now it does: the row as the
-    process saw it against what the process holds, kept in ``last_error`` (only if nothing
-    else is there yet) so the driver's error carries it."""
+    process saw it against what the process holds. A superseded process still logs the
+    diagnosis, but the current owner's row only accepts evidence for its own key."""
     row = con.execute(f'SELECT runner_key, runner_pid, runner_identity FROM "{table}" WHERE id=?',
                       (row_id,)).fetchone()
     pid = os.getpid()
     identity = _own_identity(pid)
+    matches_owner = False
     if row is None:
         reason = f"row {row_id} no longer exists"
     elif not key:
@@ -647,12 +648,29 @@ def note_claim_failure(con, table, row_id, key):
                   f"this process is pid {pid} {identity!r}, started by pid {os.getppid()}")
     else:
         reason = "fence refused for no visible reason (the row changed between the claim and this read)"
+        matches_owner = row["runner_pid"] is not None or row["runner_identity"] is None
     text = f"claim refused: {reason}"
-    try:
-        con.execute(f'UPDATE "{table}" SET last_error=COALESCE(last_error,?) WHERE id=?', (text, row_id))
-    except sqlite3.Error:
-        pass
+    if matches_owner:
+        try:
+            con.execute(f'UPDATE "{table}" SET last_error=COALESCE(last_error,?) WHERE id=? AND runner_key=? '
+                        'AND runner_pid IS ? AND runner_identity IS ?',
+                        (text, row_id, key, row["runner_pid"], row["runner_identity"]))
+        except sqlite3.Error:
+            pass
     return text
+
+
+def record_runner_failure(con, run, node_id, key, text):
+    """Record a node process failure only while both its reservation and driver match."""
+    if run is None or not key:
+        return False
+    with task_store.write_txn(con):
+        if not holds_driver(con, run["id"], run["driver_lock"]):
+            return False
+        return con.execute(
+            "UPDATE research_execution SET last_error=COALESCE(last_error,?) WHERE id=? AND run_id=? AND runner_key=?",
+            (text, node_id, run["id"], key),
+        ).rowcount == 1
 
 
 def release_runner(con, table, row_id, key):
@@ -1182,15 +1200,15 @@ def retry_node(con, run, node_id, *, session_file, tool_call_id):
     what it already produced, as on a resume. While the level still runs, its driver starts the
     node again as soon as a slot is free; after the level, the resume does. Each retry is the
     node's command ``retry:<call>``; ``RETRY_LIMIT`` of them end the loop."""
-    current = node(con, node_id)
-    if current is None or current["run_id"] != run["id"]:
-        raise ValueError(f"No node {node_id} in run {run['id']}.")
-    if current["status"] != "failed":
-        raise ValueError(f"Node {node_id} is {current['status']}, not failed; only a failed node is retried.")
-    tried = len(graph.entries(con, run["id"], scope=node_id, key_prefix="retry:", status=_LIVE))
-    if tried >= RETRY_LIMIT:
-        raise ValueError(f"Node {node_id} was already retried {tried} times; its failure needs the user.")
-    with task_store.write_txn(con):
+    with owned_txn(con, run, allow_stop=True):
+        current = node(con, node_id)
+        if current is None or current["run_id"] != run["id"]:
+            raise ValueError(f"No node {node_id} in run {run['id']}.")
+        if current["status"] != "failed":
+            raise ValueError(f"Node {node_id} is {current['status']}, not failed; only a failed node is retried.")
+        tried = len(graph.entries(con, run["id"], scope=node_id, key_prefix="retry:", status=_LIVE))
+        if tried >= RETRY_LIMIT:
+            raise ValueError(f"Node {node_id} was already retried {tried} times; its failure needs the user.")
         reopen_cards(con, run["id"], node_id)
         con.execute("UPDATE research_execution SET status='planning',last_error=NULL,updated_at=? WHERE id=?",
                     (int(time.time()), node_id))

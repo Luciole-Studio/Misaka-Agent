@@ -361,7 +361,7 @@ class HeadlessRunner:
 def _run(label, routine, *, row_id, runner_key):
     """Node process shell: connect, report, run the coroutine, map its result to an exit code."""
     con = task_store.connect(os.path.expanduser(CFG["db"]))
-    runner, failure = None, None
+    runner, failure, owner = None, None, None
 
     def progress(event):
         from misaka.core.platform import notifications
@@ -377,20 +377,22 @@ def _run(label, routine, *, row_id, runner_key):
         text = f"{type(error).__name__}: {error}"
         print(f"{label} failed: {text}", flush=True)
         try:
-            con.execute('UPDATE research_execution SET last_error=COALESCE(last_error,?) WHERE id=? AND runner_key=?',
-                        (text, row_id, runner_key))
+            runs.record_runner_failure(con, owner[0] if owner else None, row_id, runner_key, text)
         except Exception:  # noqa: BLE001 - keep the original traceback even when recording it also fails
             traceback.print_exc()
 
     try:
         runs.init(con)
-        if not runs.claim_runner(con, "research_execution", row_id, runner_key):
-            print(f"{label}: superseded execution: "
-                  f"{runs.note_claim_failure(con, 'research_execution', row_id, runner_key)}", flush=True)
-            return 1
+        with task_store.write_txn(con):
+            if not runs.claim_runner(con, "research_execution", row_id, runner_key):
+                print(f"{label}: superseded execution: "
+                      f"{runs.note_claim_failure(con, 'research_execution', row_id, runner_key)}", flush=True)
+                return 1
+            branch = runs.node(con, row_id)
+            owner = runs.get(con, branch["run_id"]), branch
         cfg = current_config()
         runner = HeadlessRunner(con, cfg)
-        result = asyncio.run(loop_watchdog.watched(routine(con, cfg, runner, progress)))
+        result = asyncio.run(loop_watchdog.watched(routine(con, cfg, runner, progress, owner)))
     except Exception as error:  # noqa: BLE001 - the persisted attempt names the actual cause
         failed(error)
         failure = error
@@ -455,11 +457,12 @@ def run_interactive(run_id, node_id, *, runner_key):
     con = task_store.connect(os.path.expanduser(CFG["db"]))
     try:
         runs.init(con)
-        if not runs.claim_runner(con, "research_execution", node_id, runner_key):
-            print(f"node {node_id}: superseded execution: "
-                  f"{runs.note_claim_failure(con, 'research_execution', node_id, runner_key)}", flush=True)
-            return 1
-        run, node = runs.get(con, run_id), runs.node(con, node_id)
+        with task_store.write_txn(con):
+            if not runs.claim_runner(con, "research_execution", node_id, runner_key):
+                print(f"node {node_id}: superseded execution: "
+                      f"{runs.note_claim_failure(con, 'research_execution', node_id, runner_key)}", flush=True)
+                return 1
+            run, node = runs.get(con, run_id), runs.node(con, node_id)
     finally:
         con.close()
     cfg = current_config()
@@ -492,8 +495,7 @@ def run_interactive(run_id, node_id, *, runner_key):
         traceback.print_exc()
         con = task_store.connect(os.path.expanduser(CFG["db"]))
         try:
-            con.execute('UPDATE research_execution SET last_error=COALESCE(last_error,?) WHERE id=? AND runner_key=?',
-                        (f"{type(error).__name__}: {error}", node_id, runner_key))
+            runs.record_runner_failure(con, run, node_id, runner_key, f"{type(error).__name__}: {error}")
         finally:
             con.close()
         return 1
@@ -504,11 +506,14 @@ def run_headless(run_id, node_id, *, runner_key):
     from misaka.core.research.window import node_session
     from misaka.core.runtime_trace import trace_scope
 
-    async def routine(con, cfg, runner, progress):
-        run = runs.get(con, run_id)
+    async def routine(con, cfg, runner, progress, owner):
+        run, branch = owner
+        if run["id"] != run_id:
+            raise ValueError(f"Research node {node_id} does not belong to run {run_id}.")
         with trace_scope(run_id, runs.diagnostics_enabled(run)):
-            async with node_session(con, cfg, run, runs.node(con, node_id)) as owner:
+            async with node_session(con, cfg, run, branch) as window:
                 return await workflow.expand_node(
-                    con, cfg, runner, owner, run_id=run_id, node_id=node_id, progress=progress, session=owner.session)
+                    con, cfg, runner, window, run_id=run_id, node_id=node_id, progress=progress,
+                    session=window.session, owner=owner)
 
     return _run(f"node {node_id}", routine, row_id=node_id, runner_key=runner_key)

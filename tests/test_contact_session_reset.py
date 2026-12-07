@@ -211,9 +211,12 @@ def test_only_the_bot_chat_keeps_its_name():
     for path in (chat(sessions.chat_dir(ROLE, HOME)),    # her own conversation, named so
                  branch(chat()),                          # a branch of the Bot Chat
                  chat(name=None)):                        # a file in her dm folder without the title
-        manager = SessionManager.open(path)
-        manager.appendSessionInfo("my notes")
-        assert manager.getSessionName() == "my notes"
+        manager = SessionManager.openWritable(path)
+        try:
+            manager.appendSessionInfo("my notes")
+        finally:
+            manager.closeWriter()
+        assert SessionManager.open(path).getSessionName() == "my notes"
 
 
 async def test_an_extension_naming_a_bot_chat_changes_nothing():
@@ -300,3 +303,20 @@ async def test_the_picker_does_not_delete_a_bot_chat_while_a_delivery_runs(monke
     assert os.path.exists(bot_chat) and selector.header.statusMessage["message"].endswith(REFUSED)
     await selector.getSessionList().onDeleteSession(bot_chat)
     assert not os.path.exists(bot_chat)
+
+
+def test_a_reserved_session_cannot_be_deleted_before_its_catalog_is_published():
+    from misaka.core import session_catalog
+
+    path = chat(sessions.chat_dir(ROLE, HOME))
+    writer = SessionManager.openWritable(path)
+    try:
+        assert not session_catalog.owner_record(path)
+        with session_catalog.deletable(path) as refusal:
+            assert refusal and "queued or running turn" in refusal
+        assert os.path.isfile(path)
+    finally:
+        writer.closeWriter()
+
+    with session_catalog.deletable(path) as refusal:
+        assert refusal is None

@@ -31,6 +31,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from misaka import workspace as workspace_index
+from misaka.config import home
 from misaka.core.network import worker as card_worker
 from misaka.core.platform import budget, prompt_guard
 from misaka.core.platform import cards as card_files
@@ -1123,7 +1124,7 @@ async def _return_review(con, run, node, red, issues, reason, *, round, session=
         while not session.isIdle:
             check_owner()
             await asyncio.sleep(0.2)
-        if session.sessionManager.sessionFile != path:
+        if home.folded(session.sessionManager.sessionFile) != home.folded(path):
             raise RuntimeError("Research window changed conversation before the review was recorded.")
     check_owner()
     if session is not None:
@@ -1132,11 +1133,15 @@ async def _return_review(con, run, node, red, issues, reason, *, round, session=
             {"triggerTurn": False, "_deliveryId": delivery, "_onPersist": lambda: None})
     else:
         def record():
-            manager = SessionManager.open(path)
-            if not any(entry.get("type") == "custom_message" and
-                       isinstance(entry.get("details"), dict) and entry["details"].get("delivery_id") == delivery
-                       for entry in manager.getEntries()):
-                manager.appendCustomMessageEntry("research-review", content, True, details)
+            manager = SessionManager.openWritable(path)
+            try:
+                with runs.owned_txn(con, run, node):
+                    if not any(entry.get("type") == "custom_message" and
+                               isinstance(entry.get("details"), dict) and entry["details"].get("delivery_id") == delivery
+                               for entry in manager.getEntries()):
+                        manager.appendCustomMessageEntry("research-review", content, True, details)
+            finally:
+                manager.closeWriter()
         await asyncio.to_thread(record)
 
 
@@ -1872,6 +1877,7 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
         where = f"with `misaka chat --attach --session {session_file}`"
     session = getattr(worker, "session", None)
     control = _session_control(session)
+    registered = False
 
     def decision_for(latest):
         if latest is None:
@@ -1883,18 +1889,20 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
         return None
 
     try:
+        if runs.stop_requested(con, run["id"]):
+            return "stopped"
+        _halt_at_cap(con, run)
+        runs._owned(con, run, node)
+        if session is not None:
+            registered = True
+            session.registerCustomTools(tools)
+        if control is not None:
+            control.review_tools = tools
         await _progress(progress, "plan_review",
                         f"{_label(node)}: the plan{f' (round {round})' if round > 1 else ''} is written and waits for "
                         f"your go-ahead. Talk it over with its Last Order {where}; she records the start once you agree.",
                         run, node=nid, plan_path=_artifact_path(con, run, node, "plan"), session_file=session_file,
                         round=round)
-        if runs.stop_requested(con, run["id"]):
-            return "stopped"
-        runs._owned(con, run, node)
-        if session is not None:
-            session.registerCustomTools(tools)
-        if control is not None:
-            control.review_tools = tools
         while True:
             if runs.stop_requested(con, run["id"]):
                 return "stopped"
@@ -1918,7 +1926,7 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
             await asyncio.sleep(poll_seconds)
     finally:
         review_open = False
-        if session is not None:
+        if registered:
             session.unregisterCustomTools(tools)
         if control is not None and control.review_tools is tools:
             control.review_tools = ()
@@ -2132,10 +2140,11 @@ async def _stop_all_off_loop(spawner, handles):
         raise cancelled
 
 
-async def expand_node(con, cfg, runner, worker, *, run_id, node_id, progress=None, session=None):
+async def expand_node(con, cfg, runner, worker, *, run_id, node_id, progress=None, session=None, owner=None):
     """One node's routine, as run by its own process (misaka.core.research.node)."""
     runs.init(con)
-    run, node = runs.get(con, run_id), runs.node(con, node_id)
+    with runs.owned_txn(con, *owner) if owner is not None else contextlib.nullcontext():
+        run, node = runs.get(con, run_id), runs.node(con, node_id)
     if not run or not node:
         raise ValueError(f"Research node not found: {run_id}/{node_id}")
     return await _expand(con, dict(cfg), runner, worker, run, node, context=None,
@@ -2170,16 +2179,15 @@ def _clear_runner(con, table, row_id, *, key=None):
                 'WHERE id=? AND runner_key IS ?', (row_id, key))
 
 
-def _reap_orphan_runner(con, table, row):
+def _reap_orphan_runner(con, run, row):
     """Fence late spawns atomically, then prove the prior process dead before replacing it.
 
     RETURNING observes a child that claimed between the caller's read and this fence. The
     key is invalidated even without a PID: a delayed pane.create must never start old work.
     """
-    old = con.execute(f'UPDATE "{table}" SET runner_key=NULL WHERE id=? AND runner_key IS ? '
-                      'RETURNING runner_pid, runner_identity', (row["id"], row["runner_key"])).fetchone()
-    if old is None:
-        raise RuntimeError(f"Research execution {row['id']} changed owners before cleanup")
+    with runs.owned_txn(con, run, row, allow_stop=True):
+        old = con.execute("UPDATE research_execution SET runner_key=NULL WHERE id=? RETURNING runner_pid, runner_identity",
+                          (row["id"],)).fetchone()
     pid, identity = old
     if pid and identity:
         from misaka.core.platform import processes
@@ -2187,7 +2195,8 @@ def _reap_orphan_runner(con, table, row):
             processes.terminate(int(pid))
         if processes.identity_is_alive(int(pid), identity):
             raise RuntimeError(f"Research process {pid} for {row['id']} did not stop")
-    _clear_runner(con, table, row["id"])
+    with runs.owned_txn(con, run, {**row, "runner_key": None}, allow_stop=True):
+        _clear_runner(con, "research_execution", row["id"])
 
 
 def _runner_failure(row, tail=None):
@@ -2210,6 +2219,16 @@ def _pane_tail(spawner, handle):
         return None
 
 
+def _note_node_exit(con, run, observed, runner_key, reason):
+    with runs.owned_txn(con, run, allow_stop=True):
+        current = runs.node(con, observed["id"])
+        if current != observed or current["runner_key"] not in (None, runner_key) or runs.stop_requested(con, run["id"]):
+            return False
+        con.execute("UPDATE research_execution SET last_error=?,status='failed',updated_at=? WHERE id=?",
+                    (reason, int(time.time()), current["id"]))
+        return True
+
+
 async def _expand_level(con, cfg, spawner, run, level, *, poll_seconds, progress, driver_lock=None):
     """Run the level's nodes through a window as wide as the run's parallelism: a node starts as
     soon as a slot is free, and a slot frees the moment a node leaves the frontier (terminal or
@@ -2222,8 +2241,8 @@ async def _expand_level(con, cfg, spawner, run, level, *, poll_seconds, progress
     handles = {}
 
     async def start(node):
-        await asyncio.to_thread(_reap_orphan_runner, con, "research_execution", node)
-        with runs.owned_txn(con, run):
+        await asyncio.to_thread(_reap_orphan_runner, con, run, node)
+        with runs.owned_txn(con, run, {**node, "runner_key": None}):
             key = runs.prepare_runner(con, "research_execution", node["id"])
         handle, cancelled = await settle_thread_call(
             spawner.spawn, _node_argv(run, node, key), cwd=run["workspace"])
@@ -2336,12 +2355,10 @@ async def _wait_level(con, cfg, spawner, run, handles, *, poll_seconds, progress
                 node = runs.node(con, nid)
                 if not halted and node["status"] not in ("waiting_input", *runs.NODE_TERMINAL):
                     reason = _runner_failure(node, tail=_pane_tail(spawner, handle))
-                    with runs.owned_txn(con, run):
-                        con.execute("UPDATE research_execution SET last_error=?,status='failed',updated_at=? WHERE id=?",
-                                    (reason, int(time.time()), nid))
-                    await _progress(progress, "node_failed", f"{_label(node)} failed: {reason}. The level goes on. "
-                                    f"If the cause was passing, misaka_research_retry(node=\"{nid}\") runs it again now; "
-                                    "otherwise the resume after this level retries it.", run, node=nid)
+                    if _note_node_exit(con, run, node, keys[nid], reason):
+                        await _progress(progress, "node_failed", f"{_label(node)} failed: {reason}. The level goes on. "
+                                        f"If the cause was passing, misaka_research_retry(node=\"{nid}\") runs it again now; "
+                                        "otherwise the resume after this level retries it.", run, node=nid)
                 handles.pop(nid)
                 _clear_runner(con, "research_execution", nid, key=keys[nid])
                 hold = hold or node["status"] == "waiting_input"
@@ -2386,9 +2403,11 @@ def _prepare_sessions(con, run):
             session, entry = planner.fork_session(planner.lo_session_file(run, source), directory)
         if not session:
             raise RuntimeError(f"Node {node['id']}: {source['id']}'s Last Order session has no forkable history.")
-        with runs.owned_txn(con, run):
-            runs.set_fork_entry(con, node["id"], entry)
-            runs.set_node(con, node["id"], session_file=session)
+        with runs.owned_txn(con, run, node):
+            current = runs.node(con, node["id"])
+            if current["status"] == "queued" and not current["session_file"]:
+                runs.set_fork_entry(con, node["id"], entry)
+                runs.set_node(con, node["id"], session_file=session)
 
 
 def _reconcile_material(con, run):
@@ -2565,6 +2584,7 @@ class ResumeHandoff:
 
     root_session: str | None
     acknowledge: Callable[[], None]
+    adopt_here: bool = False
 
 
 async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=None,
@@ -2599,7 +2619,7 @@ async def _drive_run(
     con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session, handoff
 ):
     from misaka.core.research import recovery
-    from misaka.core.runtime_trace import scope_event
+    from misaka.core.research.window import reserve_saved_root
 
     run_id = run["id"]
     if not os.path.isdir(run["workspace"]):
@@ -2607,8 +2627,39 @@ async def _drive_run(
     takeover = await recovery.verify_takeover(con, run_id)
     if not takeover.ok:
         raise RuntimeError(takeover.message or f"Research run {run_id} cannot be safely taken over right now.")
-    if handoff is not None and takeover.expected_root_session != handoff.root_session:
+    saved = takeover.expected_root_session
+    if handoff is not None and (
+        (home.folded(saved) if saved else None) != (home.folded(handoff.root_session) if handoff.root_session else None)
+    ):
         raise RuntimeError(f"Research run {run_id} belongs to a different saved window now. Confirm again before resuming.")
+
+    async with reserve_saved_root(con, run, saved, session, resume=resume,
+                                   adopt_here=handoff is not None and handoff.adopt_here) as writer:
+        return await _drive_verified_run(
+            con, cfg, spawner, run, poll_seconds=poll_seconds, progress=progress, resume=resume,
+            clarification=clarification, origin_session=origin_session, session=session, handoff=handoff,
+            takeover=takeover, root_writer=writer,
+        )
+
+
+def _bind_origin(con, run_id, session_id):
+    if not session_id or runs.get(con, run_id)["origin_session"] == session_id:
+        return
+    from misaka.core.platform import notifications
+
+    con.execute("UPDATE research_runs SET origin_session=? WHERE id=?", (session_id, run_id))
+    subscription = notifications.subscribe(con, run_id, "research-chat")
+    con.execute("UPDATE notification_subscriptions SET lease_token=NULL,leased_event_id=NULL,"
+                "lease_expires=NULL WHERE id=?", (subscription,))
+
+
+async def _drive_verified_run(
+    con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session, handoff,
+    takeover, root_writer,
+):
+    from misaka.core.runtime_trace import scope_event
+
+    run_id = run["id"]
     driver_lock = f"driver:{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(3)}"
     if not runs.acquire_driver(
         con,
@@ -2621,9 +2672,10 @@ async def _drive_run(
     ):
         raise RuntimeError(f"Research run {run_id} changed ownership before the driver lease was acquired; "
                            "keeping existing state untouched.")
+    run = {**run, "driver_lock": driver_lock}
     cfg = dict(cfg)
     halts = {"stopped": "The user requested a stop.", "budget": "The run reached research.token_cap; raise it and resume the run to go on."}
-    window = root_runner = root_context = None
+    window = root_runner = root_context = root_owner = None
     lost = asyncio.Event()
     keeper = asyncio.create_task(_keep_lease(con, run_id, driver_lock, lost))
     def check_active(*, allow_stop=False):
@@ -2650,25 +2702,17 @@ async def _drive_run(
         while pending := [n for n in runs.nodes(con, run_id) if n["id"] not in reaped]:
             for row in pending:
                 check_active(allow_stop=True)
-                await asyncio.to_thread(_reap_orphan_runner, con, "research_execution", row)
+                await asyncio.to_thread(_reap_orphan_runner, con, run, row)
                 reaped.add(row["id"])
-        if origin_session:
-            from misaka.core.platform import notifications
-            with task_store.write_txn(con):
-                current = runs.get(con, run_id)
-                if current["origin_session"] != origin_session:
-                    if runs.holds_driver(con, run_id, driver_lock):
-                        con.execute("UPDATE research_runs SET origin_session=? WHERE id=?", (origin_session, run_id))
-                    subscription = notifications.subscribe(con, run_id, "research-chat")
-                    con.execute("UPDATE notification_subscriptions SET lease_token=NULL,leased_event_id=NULL,"
-                                "lease_expires=NULL WHERE id=?", (subscription,))
+        if origin_session and not resume:
+            with runs.owned_txn(con, run, allow_stop=True):
+                _bind_origin(con, run_id, origin_session)
         run = runs.get(con, run_id)
         check_active(allow_stop=True)
         await asyncio.to_thread(runs.recover_publications, con, run)
         if resume:
-            run = runs.resume(con, run_id, driver_lock=driver_lock, clarification=clarification)
-            if handoff is not None:
-                handoff.acknowledge()
+            with runs.owned_txn(con, run, allow_stop=True):
+                run = runs.resume(con, run_id, driver_lock=driver_lock, clarification=clarification)
         elif run["status"] == "done":
             raise ValueError(f"Research run {run_id} is done; start a new run.")
         run = runs.get(con, run_id)
@@ -2681,11 +2725,13 @@ async def _drive_run(
         from misaka.core.research.node import HeadlessRunner, PaneRunner
         from misaka.core.research.window import WindowLO, node_description, node_session
         root = runs.root(con, run_id)
-        with runs.owned_txn(con, run):
+        with runs.owned_txn(con, run, root):
             runs.prepare_runner(con, "research_execution", root["id"])
+            root_owner = runs.node(con, root["id"])
         pane = os.environ.get("MISAKA_NET_PANE") if session is not None else None
         if session is None:
-            context = node_session(con, cfg, runs.get(con, run_id), runs.node(con, root["id"]))
+            writer_options = {"writer_lock": root_writer} if root_writer is not None else {}
+            context = node_session(con, cfg, run, root_owner, **writer_options)
             window = await context.__aenter__()
             root_context = context
             session = window.session
@@ -2693,17 +2739,26 @@ async def _drive_run(
             window = WindowLO(session, check_active, describe=lambda: node_description(con, root["id"]))
         check_active()
         bound = runs.node(con, root["id"])["session_file"]
-        rebound = not bound or os.path.realpath(bound) != os.path.realpath(window.session_file)
+        rebound = not bound or home.folded(bound) != home.folded(window.session_file)
         leaf = await asyncio.to_thread(planner.session_leaf, window.session_file) if rebound else None
-        with runs.owned_txn(con, run):
+        with runs.owned_txn(con, run, root_owner):
             runs.set_state(con, run_id, root_session=window.session_file, driver_lock=driver_lock)
             if rebound:
                 runs.set_fork_entry(con, root["id"], leaf)
             runs.set_node(con, root["id"], session_file=window.session_file)
+            if resume:
+                _bind_origin(con, run_id, origin_session)
+        if root_context is None and root_writer is not None:
+            root_writer.close()  # Explicit adoption committed; the old file is no longer the driver window.
         root_runner = PaneRunner(con, cfg, run_id, pane) if pane else HeadlessRunner(con, cfg)
         run = runs.get(con, run_id)
         if run["phase"] == "created":
             runs.set_state(con, run_id, phase="active", driver_lock=driver_lock)
+        check_active()
+        if budget.exhausted(con, task_id=run_id):
+            return await partial(halts["budget"])
+        if handoff is not None:
+            handoff.acknowledge()
         while True:
             check_active()
             result = await _reconcile(con, cfg, runs.get(con, run_id), window, poll_seconds=poll_seconds,
@@ -2788,9 +2843,11 @@ async def _drive_run(
         await _views(con, run, final=True)
         return {"reason": "done", "final": result, "run": runs.summary(con, run_id)}
     except asyncio.CancelledError:
-        current = runs.get(con, run_id)
-        if current["driver_lock"] == driver_lock:
-            runs.request_stop(con, run_id)
+        with task_store.write_txn(con):
+            owned = runs.holds_driver(con, run_id, driver_lock)
+            if owned:
+                runs.request_stop(con, run_id)
+        if owned:
             await _settle_stopped_tasks(con, cfg, run_id)
             await partial(halts["stopped"])
         raise
@@ -2819,5 +2876,10 @@ async def _drive_run(
                     await asyncio.to_thread(root_runner.close)
             finally:
                 keeper.cancel()
-                await asyncio.gather(keeper, return_exceptions=True)
-                runs.release_driver(con, run_id, driver_lock)
+                try:
+                    await asyncio.gather(keeper, return_exceptions=True)
+                finally:
+                    with task_store.write_txn(con):
+                        if root_owner is not None and runs.holds_driver(con, run_id, driver_lock):
+                            runs.release_runner(con, "research_execution", root_owner["id"], root_owner["runner_key"])
+                        runs.release_driver(con, run_id, driver_lock)

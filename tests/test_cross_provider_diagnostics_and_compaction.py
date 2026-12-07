@@ -145,7 +145,7 @@ async def test_call_provider_callback_preserves_mutation_and_wraps_exception():
     assert isinstance(exc_info.value.cause, ValueError)
 
 
-def test_five_category_attribution_and_six_field_receipt_with_concurrency():
+def test_failure_attribution_and_six_field_receipt_with_concurrency():
     msg = AssistantMessage(
         content=[TextContent(text="partial reply")],
         api="anthropic-messages",
@@ -174,6 +174,68 @@ def test_five_category_attribution_and_six_field_receipt_with_concurrency():
     assert classifyProviderFailure(RuntimeError("prompt is too long: 300000 tokens")) == "context_overflow"
     assert classifyProviderFailure(TimeoutError("connect timed out"), stage="connect") == "network_disconnect"
     assert classifyProviderFailure(ProviderCallbackError("onPayload", RuntimeError("boom"))) == "local_callback"
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "stage", "delivered", "expected"),
+    [
+        (ProviderCallbackError("onResponse", ValueError("prompt is too long")), 401, "response_headers", True,
+         "local_callback"),
+        (RuntimeError("prompt is too long"), 401, "response_headers", False, "context_overflow"),
+        (RuntimeError("context_length_exceeded"), 400, "response_headers", False, "context_overflow"),
+        (RuntimeError("invalid timeout for 429 pixels"), 400, "response_headers", False, "provider_request_rejected"),
+        (RuntimeError("gateway timeout"), 503, "stream_read", True, "provider_service_error"),
+        (RuntimeError("request rejected"), 422, "response_headers", False, "provider_request_rejected"),
+        (RuntimeError("service unavailable"), 429, "response_headers", False, "auth_or_quota"),
+        (RuntimeError("HTTP/2 403"), None, "response_headers", False, "auth_or_quota"),
+        (RuntimeError("status code: 401"), None, "response_headers", False, "auth_or_quota"),
+        (RuntimeError("Quota reached"), None, "stream_read", False, "auth_or_quota"),
+        (RuntimeError("rate_limit_error"), None, "stream_read", False, "auth_or_quota"),
+        (RuntimeError("429 pixels"), None, "prepare_payload", False, "request_failed"),
+        (RuntimeError("tool license expired"), None, "response_headers", False, "request_failed"),
+        (RuntimeError("unexpected model reply"), None, "response_headers", False, "request_failed"),
+        (ValueError("invalid connection setting"), None, "connect", False, "request_failed"),
+        (httpx.ConnectError(""), None, "connect", False, "network_disconnect"),
+        (ConnectionResetError("peer disconnected"), 200, "stream_read", False, "stream_interrupted"),
+        (TimeoutError("connection timed out"), None, "close", True, "stream_interrupted"),
+    ],
+)
+def test_failure_attribution_requires_evidence_and_prioritizes_http(error, status, stage, delivered, expected):
+    assert classifyProviderFailure(error, stage=stage, status_code=status, content_delivered=delivered) == expected
+
+
+def test_reopened_old_receipts_reclassify_only_generic_categories_with_integer_status():
+    from misaka.config import home
+
+    examples = [
+        (503, "network_disconnect", "provider", "provider_service_error"),
+        (400, "request_failed", "provider", "provider_request_rejected"),
+        (429, None, "provider", "auth_or_quota"),
+        (200, "network_disconnect", "provider", "network_disconnect"),
+        ("503", "network_disconnect", "provider", "network_disconnect"),
+        (503.0, "request_failed", "provider", "request_failed"),
+        (503, "auth_or_quota", "provider", "auth_or_quota"),
+        (503, "stream_interrupted", "provider", "stream_interrupted"),
+        (400, "context_overflow", "provider", "context_overflow"),
+        (401, "local_callback", "local_callback", "local_callback"),
+        (401, "network_disconnect", "local_callback", "network_disconnect"),
+    ]
+    rows = [
+        {"timestamp": index, "request_id": str(index), "provider": "openai-codex", "status_code": status,
+         "category": category, "origin": origin, "error_message": "gateway timeout"}
+        for index, (status, category, origin, _) in enumerate(examples)
+    ]
+    raw = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    path = home.path("provider_failure_receipts")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+
+    displayed = recentFailureReceipts(provider="openai-codex")
+    assert [receipt["category"] for receipt in displayed] == [expected for *_, expected in examples]
+    explanation = explainFailure(_error_msg("gateway timeout", request_id="0"))
+    assert explanation["label"] == "模型服务返回错误"
+    assert explanation["detail"] == "gateway timeout"
+    assert path.read_bytes() == raw
 
 
 def test_same_millisecond_distinct_failures_are_not_swallowed_by_dedup():

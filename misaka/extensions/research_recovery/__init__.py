@@ -400,7 +400,7 @@ def register(harn: Any) -> None:
         name="misaka_explain_last_failure",
         label="Inspect recent provider failure receipts",
         description=(
-            "Inspect sanitized diagnostic receipts for recent model/provider failures (5-category attribution, stage, "
+            "Inspect sanitized diagnostic receipts for recent model/provider failures (attribution, stage, "
             "status code, request/response IDs, retry counts, concurrency) so Last Order can explain errors in plain language."
         ),
         parameters=typeboxSchema(ExplainFailureParams),

@@ -707,15 +707,18 @@ class AgentSession:
         except Exception:  # noqa: BLE001,S110 - Pi disposal ignores abort-hook failures
             pass
 
-        for delivery_id in list(self._customMessageReceipts):
-            self._failCustomReceipt(delivery_id, RuntimeError("session closed before persistence"))
-        self._extensionRunner.invalidate(_STALE_CONTEXT_MESSAGE)
-        self._disconnectFromAgent()
-        self._eventListeners = []
-        if self._cacheWarmer is not None:
-            self._cacheWarmer.onWarmed = None
-            self._cacheWarmer.cancel()
-        cleanupSessionResources(self.sessionId)
+        try:
+            for delivery_id in list(self._customMessageReceipts):
+                self._failCustomReceipt(delivery_id, RuntimeError("session closed before persistence"))
+            self._extensionRunner.invalidate(_STALE_CONTEXT_MESSAGE)
+            self._disconnectFromAgent()
+            self._eventListeners = []
+            if self._cacheWarmer is not None:
+                self._cacheWarmer.onWarmed = None
+                self._cacheWarmer.cancel()
+            cleanupSessionResources(self.sessionId)
+        finally:
+            self.sessionManager.closeWriter()
 
     def _disconnectFromAgent(self) -> None:
         if self._unsubscribeAgent is not None:

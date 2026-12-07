@@ -327,8 +327,9 @@ class ResearchPart:
             )
 
         async def drive(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None):
-            release = session_overrides.apply(self.session, runs.session_overrides(runs.get(con, run_id)))
+            release = None
             try:
+                release = session_overrides.apply(self.session, runs.session_overrides(runs.get(con, run_id)))
                 def progress(event):
                     content = f"Research `{run_id}` | {event['message']}"
                     if event.get("tasks"):
@@ -392,8 +393,11 @@ class ResearchPart:
                     {"deliverAs": "followUp", "triggerTurn": False},
                 )
             finally:
-                release()
-                drivers.pop(run_id, None)
+                try:
+                    if release is not None:
+                        release()
+                finally:
+                    drivers.pop(run_id, None)
 
         def launch(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None):
             existing = drivers.get(run_id)
@@ -404,7 +408,7 @@ class ResearchPart:
             drivers[run_id] = task
             return task
 
-        def resume_driver(spec, ctx, *, acknowledge=None):
+        def resume_driver(spec, ctx, *, acknowledge):
             is_idle = getattr(ctx, "isIdle", None)
             if callable(is_idle) and not is_idle():
                 raise ValueError("The current turn is still running. Resume Research after it finishes.")
@@ -422,9 +426,10 @@ class ResearchPart:
                     f"Research run {run['id']} belongs to the Last Order conversation {saved}; open that "
                     f"session and resume there. `/research resume {run['id']} --here` adopts this window "
                     "instead, and its Last Order will not remember the run's earlier turns.")
-            handoff = workflow.ResumeHandoff(saved, acknowledge) if acknowledge is not None else None
-            task = launch(run["id"], ctx, resume=True, clarification=spec["clarification"], handoff=handoff)
-            return run["id"], task
+            rid = run["id"]
+            handoff = workflow.ResumeHandoff(saved, lambda: acknowledge(rid), adopt_here=spec.get("here") is True)
+            task = launch(rid, ctx, resume=True, clarification=spec["clarification"], handoff=handoff)
+            return rid, task
 
         async def resume_request(spec, ctx):
             rid = spec.get("run_id")
@@ -432,9 +437,10 @@ class ResearchPart:
                 raise ValueError("A structured Research resume requires a run ID and explicit user confirmation.")
             receipt = asyncio.get_running_loop().create_future()
 
-            def acknowledge():
+            def acknowledge(rid):
                 waiting = sum(node["status"] == "awaiting_approval" for node in runs.nodes(con, rid))
-                receipt.set_result({"resumed": True, "run_id": rid, "awaiting_approval_count": waiting})
+                if not receipt.done():
+                    receipt.set_result({"resumed": True, "run_id": rid, "awaiting_approval_count": waiting})
 
             _, task = resume_driver(
                 {"run_id": rid, "here": spec.get("adopt_here") is True,
@@ -443,11 +449,16 @@ class ResearchPart:
             if task is None:
                 raise RuntimeError(f"Research run {rid} is already running in this session.")
             try:
-                await asyncio.wait((task, receipt), return_when=asyncio.FIRST_COMPLETED)
+                done, _pending = await asyncio.wait((task, receipt), timeout=10, return_when=asyncio.FIRST_COMPLETED)
             except asyncio.CancelledError:
                 if not receipt.done():
+                    receipt.cancel()
                     task.cancel()
                 raise
+            if not done:
+                receipt.cancel()
+                task.cancel()
+                raise RuntimeError(f"Research run {rid} did not confirm takeover in time. Check the original window and retry.")
             if receipt.done():
                 return receipt.result()
             if not task.cancelled() and (error := task.exception()) is not None:
@@ -622,11 +633,11 @@ class ResearchPart:
                     ctx.ui.notify(f"Research run {run['id']}: {runs.limits_changed(before, after)}", "info")
                     return
                 if spec["action"] == "resume":
-                    rid, task = resume_driver(spec, ctx)
+                    rid, task = resume_driver(spec, ctx, acknowledge=lambda rid: ctx.ui.notify(f"已接管研究 {rid}。", "info"))
                     if task is None:
                         ctx.ui.notify(f"Research run {rid} is already running in this session.", "info")
                     else:
-                        ctx.ui.notify(f"Resumed research run {rid}.", "info")
+                        ctx.ui.notify(f"正在恢复研究 {rid}。", "info")
                     return
 
                 if not ctx.isIdle():
@@ -790,8 +801,6 @@ class ResearchPart:
             for task in startup_tasks:
                 task.cancel()
             live = list(drivers.items())
-            for run_id, _task in live:
-                runs.request_stop(con, run_id)
             for _run_id, task in live:
                 if not task.done():
                     task.cancel()
@@ -802,7 +811,10 @@ class ResearchPart:
             for run_id, _task in live:
                 current = runs.get(con, run_id)
                 if current and current["status"] == "stopping" and not current["driver_lock"]:
-                    await workflow.run(con, dict(_cfg()), spawner, run_id=run_id)
+                    saved = current["root_session"]
+                    here = getattr(getattr(self.session, "sessionManager", None), "sessionFile", None)
+                    owner = self.session if not saved or (here and home.folded(saved) == home.folded(here)) else None
+                    await workflow.run(con, dict(_cfg()), spawner, run_id=run_id, session=owner)
 
         self._cleanup = cleanup
 

@@ -21,6 +21,7 @@ from misaka.ai.session_resources import registerSessionResourceCleanup
 from misaka.config import get_sessions_dir, home, sessions
 from misaka.core.platform import owners, processes
 from misaka.core.session_manager import iter_session_files, readSessionHeader
+from misaka.core.session_write_lock import SessionWriteConflictError, SessionWriteLock
 from misaka.core.wiring import KINDS, sender_address
 from misaka.utils import atomic, file_lock, local_socket
 
@@ -110,7 +111,13 @@ def deletable(path):
             if waiting:
                 yield refusal
                 return
-        yield None
+        try:
+            writer = SessionWriteLock.acquire(path)
+        except SessionWriteConflictError:
+            yield refusal
+            return
+        with writer:
+            yield None
     finally:
         if fd is not None:
             os.close(fd)

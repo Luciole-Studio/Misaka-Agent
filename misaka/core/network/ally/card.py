@@ -220,9 +220,14 @@ class Attempt:
 
         session_dir = session_roots.card_session_dir(self.task)
         previous = worker.continue_flags(self.task.get("session_file"), session_dir)
-        manager = (SessionManager.open(previous[1]) if previous
+        manager = (SessionManager.openWritable(previous[1]) if previous
                    else SessionManager.create(self.workspace, session_dir))
-        self.transcript = Transcript(manager, self.name)
+        try:
+            manager.reserveWriter()
+            self.transcript = Transcript(manager, self.name)
+        except BaseException:
+            manager.closeWriter()
+            raise
 
         self.client = AcpClient(ally.command, cwd=self.workspace, env=presets.environment(ally),
                                 on_update=self._update, on_request=self._request, detach=self.out is not None)
@@ -482,13 +487,17 @@ class Attempt:
             await self.close()
 
     async def close(self):
-        if self.client is not None:
-            await self.client.close()
-        if self.transcript is not None:
-            await self._announce("session_shutdown")
-        for con in (self.con, self.mail):
-            if con is not None:
-                con.close()
+        try:
+            if self.client is not None:
+                await self.client.close()
+            if self.transcript is not None:
+                await self._announce("session_shutdown")
+        finally:
+            if self.transcript is not None:
+                self.transcript.manager.closeWriter()
+            for con in (self.con, self.mail):
+                if con is not None:
+                    con.close()
 
 
 def _first_prompt(task, *, loaded, say, earlier):

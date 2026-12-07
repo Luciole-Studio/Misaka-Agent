@@ -13,9 +13,11 @@ import pytest
 
 from misaka.ai.providers.faux import fauxAssistantMessage, fauxToolCall
 from misaka.config import home
+from misaka.core.network.wiring.capabilities import SisterCapabilitiesPart
 from misaka.core.platform import repo, tasks
 from misaka.core.research import recovery, runs, workflow
 from misaka.core.research.wiring import research
+from misaka.core.session_catalog import CatalogPart
 from misaka.core.session_manager import SessionManager
 from misaka.extensions import research_recovery
 from misaka.utils.values import read_field
@@ -39,6 +41,8 @@ async def chat(board, tmp_path, monkeypatch):
 
     async def drive(con, cfg, spawner, **kwargs):
         state.driven.append(kwargs)
+        if handoff := kwargs.get("handoff"):
+            handoff.acknowledge()
         state.started.set()
         return {"reason": "stopped", "final": {"artifact": None, "path": None, "content": ""},
                 "run": runs.summary(con, kwargs["run_id"])}
@@ -82,9 +86,10 @@ async def test_a_foreign_window_is_refused_and_told_which_session_to_open(chat):
 async def test_the_saved_window_and_an_explicit_here_both_resume(chat, tmp_path):
     chat.ctx.sessionManager.sessionFile = str(tmp_path / "root-window.jsonl")
     await chat.command(f"resume {chat.run['id']}", chat.ctx)
+    assert chat.notices[-1][0].startswith("正在恢复研究")
     await asyncio.wait_for(chat.started.wait(), 3)
     assert chat.driven[-1]["run_id"] == chat.run["id"] and chat.driven[-1]["resume"] is True
-    assert chat.notices[-1][0].startswith("Resumed research run")
+    assert chat.notices[-1][0].startswith("已接管研究")
 
     chat.started.clear()
     chat.ctx.sessionManager.sessionFile = str(tmp_path / "other-window.jsonl")
@@ -97,7 +102,29 @@ async def test_windows_case_difference_does_not_require_adopting_the_saved_windo
     monkeypatch.setattr(home, "FOLDS_CASE", True)
     chat.ctx.sessionManager.sessionFile = str(tmp_path / "ROOT-WINDOW.JSONL")
     await chat.command(f"resume {chat.run['id']}", chat.ctx)
-    assert chat.notices[-1][0].startswith("Resumed research run")
+    await asyncio.wait_for(chat.started.wait(), 3)
+    assert chat.notices[-1][0].startswith("已接管研究")
+
+
+async def test_closing_an_unconfirmed_resume_leaves_the_other_driver_running(chat, board, tmp_path, monkeypatch):
+    rid = chat.run["id"]
+    runs.set_state(board, rid, status="active")
+    assert runs.acquire_driver(board, rid, "other-driver")
+    waiting = asyncio.Event()
+
+    async def drive(*args, **kwargs):
+        waiting.set()
+        await asyncio.Future()  # The request was still waiting for verification when the window closed.
+
+    monkeypatch.setattr(workflow, "run", drive)
+    chat.ctx.sessionManager.sessionFile = str(tmp_path / "root-window.jsonl")
+    await asyncio.wait_for(chat.command(f"resume {rid}", chat.ctx), 3)
+    await asyncio.wait_for(waiting.wait(), 3)
+    await asyncio.wait_for(chat.part._cleanup({}, chat.ctx), 3)
+
+    current = runs.get(board, rid)
+    assert current["driver_lock"] == "other-driver"
+    assert current["status"] == "active" and not current["stop_requested"]
 
 
 async def test_native_resume_refuses_while_turn_is_busy(chat, tmp_path):
@@ -106,6 +133,34 @@ async def test_native_resume_refuses_while_turn_is_busy(chat, tmp_path):
     await chat.command(f"resume {chat.run['id']}", chat.ctx)
     assert chat.notices[-1][1] == "error"
     assert chat.driven == []
+
+
+async def test_failed_explicit_adoption_preserves_the_original_conversation_binding(board, tmp_path, monkeypatch):
+    original = SessionManager.create(str(tmp_path), str(tmp_path / "original"))
+    current = SessionManager.create(str(tmp_path), str(tmp_path / "current"))
+    for manager in (original, current):
+        manager.appendMessage({"role": "user", "content": "Recorded turn", "timestamp": 1})
+    run = runs.create(board, workspace=str(tmp_path), question="Saved research", origin_session=original.getSessionId())
+    rid = run["id"]
+    root_path = original.getSessionFile()
+    runs.set_state(board, rid, status="stopped", root_session=root_path)
+    monkeypatch.setattr(workflow.budget, "exhausted", lambda *a, **k: True)
+    monkeypatch.setattr(workflow, "settle_done_tasks", lambda *a, **k: None)
+    monkeypatch.setattr(workflow, "_partial_result", lambda *a, **k: {"reason": "stopped"})
+    acknowledge = Mock()
+
+    current.attachWriter()
+    try:
+        await workflow.run(board, {}, None, run_id=rid, resume=True, origin_session=current.getSessionId(),
+                           session=SimpleNamespace(sessionManager=current),
+                           handoff=workflow.ResumeHandoff(root_path, acknowledge, adopt_here=True))
+    finally:
+        current.closeWriter()
+
+    acknowledge.assert_not_called()
+    saved = runs.get(board, rid)
+    assert saved["root_session"] == root_path
+    assert saved["origin_session"] == original.getSessionId()
 
 
 @pytest.mark.parametrize("assistant_active", [True, False])
@@ -167,7 +222,7 @@ async def test_recovery_tool_does_not_claim_unacknowledged_resume(chat, tmp_path
     assert rid in sections["research_recovery"]
 
 
-@pytest.mark.parametrize("outcome", ["committed", "lost_lease", "aborted", "late_abort"])
+@pytest.mark.parametrize("outcome", ["committed", "budget", "lost_lease", "aborted", "late_abort"])
 async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp_path, monkeypatch, outcome):
     monkeypatch.setattr(research, "_con", lambda: board)
     monkeypatch.setattr(research, "_cfg", lambda: {"research_plan_approval": False})
@@ -176,6 +231,7 @@ async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp
     monkeypatch.delenv("MISAKA_NET_PANE", raising=False)
     manager = SessionManager.create(str(tmp_path), str(tmp_path / "sessions"))
     manager.appendMessage({"role": "user", "content": "Original research", "timestamp": 1})
+    manager.attachWriter()
     saved_path = manager.getSessionFile()
     run = runs.create(
         board, workspace=str(tmp_path), question="Original research", origin_session=manager.getSessionId(),
@@ -188,9 +244,16 @@ async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp
     )
     runs.set_node(board, node["id"], status="planning", session_file=saved_path)
     runs.set_state(board, rid, status="stopped", root_session=saved_path)
-    # Keep the real claim and resume, then end at the budget gate before any model work.
-    monkeypatch.setattr(workflow.budget, "exhausted", lambda *a, **k: True)
-    monkeypatch.setattr(workflow, "_partial_result", lambda *a, **k: {"reason": "stopped"})
+    # The budget refusal ends before the window binds; success ends before model work.
+    monkeypatch.setattr(workflow.budget, "exhausted", lambda *a, **k: outcome == "budget")
+
+    def partial(con, current, _reason, *, status, driver_lock):
+        runs.set_state(con, current["id"], status=status, phase=status, driver_lock=driver_lock)
+        return {"reason": status}
+
+    monkeypatch.setattr(workflow, "_partial_result", partial)
+    monkeypatch.setattr(workflow, "_reconcile", AsyncMock(return_value="stopped"))
+    monkeypatch.setattr(workflow, "_settle_stopped_tasks", AsyncMock())
     started = []
     real_resume = runs.resume
     real_acquire = runs.acquire_driver
@@ -220,7 +283,8 @@ async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp
     part = research.ResearchPart()
     phase, notices = [], []
     async with createHarness(
-        parts=[part], sessionManager=manager, extensionFactories=[research_recovery.register, abort_after_tool],
+        parts=[CatalogPart(), SisterCapabilitiesPart(str(tmp_path), []), part], sessionManager=manager,
+        extensionFactories=[research_recovery.register, abort_after_tool],
     ) as harness:
         harness.session.extensionRunner.uiContext = createTestUiContext(notify=lambda text, level: notices.append(text))
 
@@ -241,7 +305,7 @@ async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp
 
         result = getToolResult(harness, "misaka_research_resume_assistant")
         assert read_field(result, "details") == {"run_id": rid, "resumed": False, "handoff_scheduled": True}
-        expected = [(rid, "--here is literal")] if outcome == "committed" else []
+        expected = [(rid, "--here is literal")] if outcome in {"committed", "budget"} else []
         assert started == expected
         assert any("已恢复研究" in text for text in notices) is (outcome == "committed")
         assert home.folded(runs.get(board, rid)["root_session"]) == home.folded(saved_path)

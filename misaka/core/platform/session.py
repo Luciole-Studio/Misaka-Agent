@@ -67,7 +67,7 @@ def run_coro(coro):
     return box["r"]
 
 
-async def open_session(flags, cwd, assembly=None):
+async def open_session(flags, cwd, assembly=None, *, writer_lock=None):
     """Open and bind a headless session; return ``(runtime, session, error)``."""
     from misaka.cli.args import parseArgs
     from misaka.cli.engine import createRuntimeFactory, resolveCliPaths
@@ -80,6 +80,7 @@ async def open_session(flags, cwd, assembly=None):
     )
     from misaka.core.agent_session_runtime import createAgentSessionRuntime
     from misaka.core.session_manager import SessionManager
+    from misaka.core.session_write_lock import SessionWriteConflictError
     from misaka.utils.paths import normalizePath
 
     parsed = parseArgs(list(flags))
@@ -87,50 +88,67 @@ async def open_session(flags, cwd, assembly=None):
     if errs:
         return None, None, "; ".join(errs)
     session_dir = normalizePath(parsed.sessionDir) if parsed.sessionDir else None
-    if parsed.noSession:
-        sm = SessionManager.inMemory(cwd)
-    elif parsed.session:
-        sm = SessionManager.open(normalizePath(parsed.session), session_dir, cwd)
-    elif parsed.fork:
-        sm = SessionManager.forkFrom(normalizePath(parsed.fork), cwd, session_dir)
-    elif parsed.continue_:
-        sm = SessionManager.continueRecent(cwd, session_dir)
-    else:
-        sm = SessionManager.create(cwd, session_dir)
-    if parsed.name is not None:
-        from misaka.cli.args import normalizeSessionName
+    if writer_lock is not None and (parsed.noSession or not parsed.session):
+        return None, None, "A reserved session writer requires the matching --session path."
+    try:
+        if parsed.noSession:
+            sm = SessionManager.inMemory(cwd)
+        elif parsed.session:
+            sm = SessionManager.openWritable(normalizePath(parsed.session), session_dir, cwd, writer_lock=writer_lock)
+        elif parsed.fork:
+            sm = SessionManager.forkFrom(normalizePath(parsed.fork), cwd, session_dir)
+        elif parsed.continue_:
+            sm = SessionManager.continueRecent(cwd, session_dir)
+        else:
+            sm = SessionManager.create(cwd, session_dir)
+    except SessionWriteConflictError as error:
+        return None, None, str(error)
+    runtime = None
+    try:
+        if parsed.name is not None:
+            from misaka.cli.args import normalizeSessionName
 
-        name = normalizeSessionName(parsed.name)
-        if name is None:
-            return None, None, "--name requires a non-empty value"
-        try:
-            sm.appendSessionInfo(name)
-        except ValueError as refusal:
-            return None, None, str(refusal)
-    runtime = await createAgentSessionRuntime(
-        createRuntimeFactory(
-            parsed,
-            resolvedExtensionPaths=resolveCliPaths(cwd, parsed.extensions),
-            resolvedPromptTemplatePaths=resolveCliPaths(cwd, parsed.promptTemplates),
-            resolvedThemePaths=resolveCliPaths(cwd, parsed.themes),
-            extensionFactories=list(assembly.extension_factories) if assembly else None,
-            customTools=list(assembly.custom_tools) if assembly else None,
-            parts=list(assembly.parts) if assembly else None,
-            modelProfile=assembly.model_profile if assembly else None,
-            modelDefaultsReadOnly=assembly.model_defaults_read_only if assembly else False,
-        ),
-        {"cwd": sm.getCwd(), "agentDir": get_agent_dir(), "sessionManager": sm},
-    )
-    hard = [d.message for d in runtime.diagnostics if d.type == "error"]
+            name = normalizeSessionName(parsed.name)
+            if name is None:
+                return None, None, "--name requires a non-empty value"
+            try:
+                sm.appendSessionInfo(name)
+            except ValueError as refusal:
+                return None, None, str(refusal)
+        runtime = await createAgentSessionRuntime(
+            createRuntimeFactory(
+                parsed,
+                resolvedExtensionPaths=resolveCliPaths(cwd, parsed.extensions),
+                resolvedPromptTemplatePaths=resolveCliPaths(cwd, parsed.promptTemplates),
+                resolvedThemePaths=resolveCliPaths(cwd, parsed.themes),
+                extensionFactories=list(assembly.extension_factories) if assembly else None,
+                customTools=list(assembly.custom_tools) if assembly else None,
+                parts=list(assembly.parts) if assembly else None,
+                modelProfile=assembly.model_profile if assembly else None,
+                modelDefaultsReadOnly=assembly.model_defaults_read_only if assembly else False,
+            ),
+            {"cwd": sm.getCwd(), "agentDir": get_agent_dir(), "sessionManager": sm},
+        )
+        return await _bind_session(runtime, parsed.mode)
+    except BaseException:
+        await dispose(runtime)
+        raise
+    finally:
+        if runtime is None:
+            sm.closeWriter()
+
+
+async def _bind_session(runtime, mode):
+    hard = "; ".join(d.message for d in runtime.diagnostics if d.type == "error")
     if hard:
-        return runtime, None, "; ".join(hard)
+        return runtime, None, hard
     if runtime.session.model is None:
         return runtime, None, "No model is available; check provider, model, and credentials."
     if not runtime.session.modelRuntime.hasConfiguredAuth(runtime.session.model.provider):
         model = runtime.session.model
         return runtime, None, f"No configured authentication for {model.provider}/{model.id}; use misaka setup."
     try:
-        await runtime.session.bindExtensions({"mode": "json" if parsed.mode == "json" else "print"})
+        await runtime.session.bindExtensions({"mode": "json" if mode == "json" else "print"})
     except Exception as error:  # noqa: BLE001 - the caller owns runtime disposal
         return runtime, None, f"{type(error).__name__}: {error}"
     return runtime, runtime.session, None

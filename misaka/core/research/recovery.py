@@ -24,7 +24,9 @@ FROM research_execution AS n
 JOIN research_runs AS r ON r.id=n.run_id
 JOIN graphs AS g ON g.id=r.id
 WHERE n.status IN ('awaiting_approval','planning') AND (({_ACTIVE_RUN}) OR r.status='stopped')
-  AND COALESCE(n.last_error,'')='' AND """
+  AND (COALESCE(n.last_error,'')=''
+       OR n.last_error GLOB 'claim refused: runner key mismatch:*'
+       OR n.last_error='claim refused: this process was started without a runner key') AND """
 _NODE_DIR = re.compile(r"(r_[0-9a-f]+)--node-(b_[0-9a-f]+)")
 _ROOT_DIR = re.compile(r"(r_[0-9a-f]+)--root-lo")
 _UNVERIFIED = "The input endpoint is unverified. Check the original node window and the Research run status."
@@ -139,6 +141,30 @@ async def _endpoint(row, record, driverless, liveness):
     return state
 
 
+async def check_root_window(path, session):
+    """Check the catalog too, for an old Last Order without the new file lock."""
+    try:
+        record = await asyncio.to_thread(session_catalog.owner_record, path, strict=True)
+        if not record:
+            return "missing"
+        session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id")
+        holds_writer = getattr(getattr(session, "sessionManager", None), "holdsWriter", None)
+        if callable(holds_writer) and holds_writer(path):
+            for part in session.moments.parts:
+                if (isinstance(part, session_catalog.CatalogPart) and part.session is session
+                        and part.instance == record.get("instance") and part.session_id == session_id
+                        and session_id == record.get("id") and _same_path(record.get("path"), path)):
+                    return "current"
+
+        async def liveness(pid, identity):
+            return await asyncio.to_thread(processes.observe_liveness, pid, identity)
+
+        state, _ = await _probe_control({"runner_pid": None, "runner_identity": None}, path, session_id, record, liveness)
+        return "live" if state == "legacy" else state
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unverified"
+
+
 def _worker_claims(con, run_id):
     """Snapshot every worker fenced by resume, including reservations without a PID."""
     claims = runs.worker_claim_rows(con, run_id)
@@ -225,11 +251,14 @@ async def _check_driver_lease(run_id, lock, expires, root_session, original_sid,
 
 
 async def _check_worker_claims(run_id, claims, root_id, root_session, liveness, reused):
-    """Verify every recorded worker claim is gone or proven PID-reused."""
-    for nid, path, _key, pid, identity in claims:
-        if not pid and not identity:
-            if nid != root_id or not _same_path(path, root_session):
+    """After verifying the old lease, verify all worker processes and PID-less reservations."""
+    for nid, path, key, pid, identity in claims:
+        if pid is None and identity is None:
+            if not key or not path or (nid == root_id) != _same_path(path, root_session):
                 return False, "unverified", f"Research run {run_id} node {nid} has an unverified pending runner; refusing takeover."
+            state = await _reservation_endpoint(run_id, nid, path, liveness, reused, root=nid == root_id)
+            if state != "missing":
+                return False, state, f"Research run {run_id} node {nid} has a {state} reserved endpoint; refusing takeover."
             continue
         observed = await liveness(pid, identity)
         if observed.exit_kind == "gone":
@@ -244,6 +273,22 @@ async def _check_worker_claims(run_id, claims, root_id, root_session, liveness, 
             return False, "live", f"Research run {run_id} node {nid} is still running in PID {pid}; refusing takeover."
         return False, "unverified", f"Research run {run_id} node {nid} process liveness is unverified; refusing takeover."
     return True, "recoverable", None
+
+
+async def _reservation_endpoint(run_id, node_id, path, liveness, records, *, root):
+    try:
+        record = await asyncio.to_thread(session_catalog.owner_record, path, strict=True)
+        session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id")
+        if not session_id:
+            return "unverified"
+        state, reply = await _probe_control({"runner_pid": None, "runner_identity": None}, path, session_id, record, liveness)
+        if state == "live" and root:
+            state = _verify_node_workflow(run_id, node_id, reply, empty="missing", unknown="unverified")
+        if state == "missing" and records.setdefault(path, record) != record:
+            return "unverified"
+        return "live" if state == "legacy" else state
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unverified"
 
 
 async def _recoverable_claims(read, row, liveness):
