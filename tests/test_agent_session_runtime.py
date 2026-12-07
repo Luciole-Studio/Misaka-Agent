@@ -215,7 +215,8 @@ async def test_settles_the_active_response_before_session_replacement(cleanups):
     assert switchResult["cancelled"] is False
     assert runtime.session.sessionFile == firstSessionFile
     # The outgoing session settled before replacement: the interrupted tool
-    # call has a persisted tool result instead of dangling forever.
+    # call has a persisted tool result instead of dangling forever, and the
+    # aborted run stops without issuing an extra post-abort assistant turn.
     outgoingEntries = [
         entry for entry in SessionManager.open(outgoingSession.sessionFile).getEntries() if entry["type"] == "message"
     ]
@@ -224,8 +225,13 @@ async def test_settles_the_active_response_before_session_replacement(cleanups):
         "user",
         "assistant",
         "toolResult",
-        "assistant",
     ]
+    toolResultMessage = outgoingEntries[-1]["message"]
+    assert read_field(toolResultMessage, "toolName") == "block"
+    assert any(
+        read_field(part, "type") == "text" and read_field(part, "text") == "tool aborted"
+        for part in (read_field(toolResultMessage, "content") or [])
+    )
 
 
 async def test_preserves_an_existing_session_when_importing_a_file_with_the_same_name(cleanups):
