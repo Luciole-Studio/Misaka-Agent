@@ -217,7 +217,9 @@ def sisters(root=None):
     root = root or CFG["profiles_root"]
     try:
         with os.scandir(root) as entries:
-            return {entry.name for entry in entries if not entry.name.startswith(SISTER_STAGING_PREFIX) and entry.is_dir()}
+            # Dot-folders (Obsidian's `.obsidian`, `.git`, staging folders) are never Sister profiles.
+            return {entry.name for entry in entries
+                    if not entry.name.startswith((".", SISTER_STAGING_PREFIX)) and entry.is_dir()}
     except (FileNotFoundError, NotADirectoryError):
         return set()
     except PermissionError as error:

@@ -431,13 +431,14 @@ def repair_profile_permissions(
         )
     access = _verify_access(scope)
 
+    obsidian_hint = "（若 Obsidian 仍留有先前的保存失败提示，关闭旧通知后按 Ctrl+S 即可确认保存成功。）"
     verified = (f"文件可正常读写和替换保存。{scope}" if state == "file"
                 else f"目录和复检范围内的档案可正常读写和替换保存。{scope}")
     if access is None:
         return _repair_result(scope, "direct", verified, ok=True)
     access, command_error = _direct_repair(scope, access)
     if access is None:
-        return _repair_result(scope, "direct", f"权限已修复。{verified}", ok=True)
+        return _repair_result(scope, "direct", f"权限已修复。{verified}{obsidian_hint}", ok=True)
     if not access.permission:
         return _repair_result(scope, "direct", access.message())
     if blocker := _grant_blocker(access):
@@ -460,7 +461,7 @@ def repair_profile_permissions(
         if blocker := _grant_blocker(remaining):
             return _repair_result(scope, "uac", f"{remaining.path}: {blocker}")
         return _repair_result(scope, "uac", f"已执行提权修复，复检仍发现受限对象。{remaining.message()}")
-    return _repair_result(scope, "uac", f"已通过 Windows 管理员确认修复。{verified}", ok=True)
+    return _repair_result(scope, "uac", f"已通过 Windows 管理员确认修复。{verified}{obsidian_hint}", ok=True)
 
 
 def command(argv: list[str]) -> int:

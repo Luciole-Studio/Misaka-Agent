@@ -323,6 +323,13 @@ def _http_status(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599 else None
 
 
+def _effective_stage(stage: str | None, status_code: int | None) -> str | None:
+    """An HTTP status code proves a response arrived even if the SDK raised inside the connect call."""
+    if stage == "connect" and _http_status(status_code) is not None:
+        return "response_headers"
+    return stage
+
+
 def _reported_http_status(error: Any, status_code: int | None, details: list[str]) -> int | None:
     status = _http_status(status_code)
     if status is None and isinstance(error, BaseException):
@@ -437,6 +444,7 @@ def _build_failure_receipt(message: Any, error: BaseException, meta: FailureRece
     callback = meta.callback or (error.callback if isinstance(error, ProviderCallbackError) else None)
     provider = _nonBlankText(read_field(message, "provider"))
     code = _extract_status_code(cause, meta.status_code)
+    effective_stage = _effective_stage(meta.stage, code)
     observation = observation_metadata()
     ledger = _PROVIDER_RETRY_LEDGER.get()
     concurrency = activeProviderConcurrency(provider)
@@ -444,7 +452,7 @@ def _build_failure_receipt(message: Any, error: BaseException, meta: FailureRece
         "callback": callback,
         "provider": provider,
         "model": _nonBlankText(read_field(message, "model")),
-        "stage": meta.stage,
+        "stage": effective_stage,
         "status_code": code,
         "request_id": meta.request_id or _nonBlankText(getattr(cause, "request_id", None))
         or _nonBlankText(read_field(message, "requestId")),
@@ -469,7 +477,7 @@ def _build_failure_receipt(message: Any, error: BaseException, meta: FailureRece
         "error_message": sanitizeDiagnosticText(raw_msg),
         "origin": "local_callback" if callback else "provider",
         "category": "local_callback" if callback else classifyProviderFailure(
-            cause, message, stage=meta.stage, status_code=code,
+            cause, message, stage=effective_stage, status_code=code,
         ),
         **{key: value for key, value in optional.items() if value is not None},
     }
@@ -584,6 +592,8 @@ def _receipt_for_display(receipt: dict[str, Any]) -> dict[str, Any]:
     # Files written by older versions may contain values the current filters now recognize.
     visible = {**receipt, "error_message": sanitizeDiagnosticText(_nonBlankText(receipt.get("error_message")))}
     status = _http_status(receipt.get("status_code"))
+    if visible.get("stage") == "connect" and status is not None:
+        visible["stage"] = "response_headers"
     if (
         status is not None and status >= 400
         and receipt.get("category") in (None, "", "request_failed", "network_disconnect")

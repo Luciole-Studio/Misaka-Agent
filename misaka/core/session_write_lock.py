@@ -13,7 +13,10 @@ from misaka.utils.file_lock import lock_fd
 
 class SessionWriteConflictError(RuntimeError):
     def __init__(self, path: str, detail: str = "Session is already open for writing") -> None:
-        super().__init__(f"{detail}: {path}. Close the writer or open the session read-only.")
+        super().__init__(
+            f"{detail}: {path}. Close the writer or open the session read-only "
+            f'(e.g. `misaka chat -c --read-only` or `misaka chat --read-only --session "{path}"`).'
+        )
 
 
 class SessionWriteLock:

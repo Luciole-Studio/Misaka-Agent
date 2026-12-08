@@ -735,3 +735,31 @@ def test_legacy_replies_normalize_nested_mappings_but_keep_explicit_null_argumen
     different = failure({"filters": {"tags": ["A"]}})
     assert _same_failed_assistant_message(saved, same)
     assert not _same_failed_assistant_message(saved, different)
+
+
+@pytest.mark.parametrize("status_code,expected_category", [
+    (400, "provider_request_rejected"),
+    (429, "auth_or_quota"),
+    (503, "provider_service_error"),
+])
+def test_http_status_failures_promote_connect_stage_to_response_headers(status_code, expected_category):
+    class _HttpError(RuntimeError):
+        def __init__(self, code: int) -> None:
+            super().__init__(f"HTTP {code} response")
+            self.status_code = code
+
+    msg = _error_msg(f"HTTP {status_code} response", request_id=f"req-stage-{status_code}")
+    recordProviderFailure(msg, _HttpError(status_code), stage="connect", request_id=f"req-stage-{status_code}")
+    receipt = recentFailureReceipts(limit=5, provider=msg["provider"])[-1]
+    assert receipt["status_code"] == status_code
+    assert receipt["category"] == expected_category
+    assert receipt["stage"] == "response_headers"
+
+
+def test_transport_disconnect_without_status_keeps_connect_stage():
+    msg = _error_msg("Server disconnected without sending a response.", request_id="req-stage-disconnect")
+    recordProviderFailure(msg, ConnectionResetError("connection reset"), stage="connect", request_id="req-stage-disconnect")
+    receipt = recentFailureReceipts(limit=5, provider=msg["provider"])[-1]
+    assert receipt.get("status_code") is None
+    assert receipt["category"] == "network_disconnect"
+    assert receipt["stage"] == "connect"

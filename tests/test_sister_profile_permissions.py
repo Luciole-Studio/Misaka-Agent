@@ -584,3 +584,12 @@ def test_setup_sisters_skips_taken_numbers_on_every_prompt(tmp_path, monkeypatch
     wizard.sisters()
     assert defaults == ["10032", "10034"]
     assert wizard.state["sisters_failed"] is False
+
+
+def test_dot_folders_such_as_obsidian_are_not_sisters(tmp_path):
+    root = tmp_path / "sisters"
+    for name in ("Katie", ".obsidian", ".git", product.SISTER_STAGING_PREFIX + "abc"):
+        (root / name).mkdir(parents=True)
+    (root / "notes.md").write_text("x", encoding="utf-8")
+    assert product.sisters(str(root)) == {"Katie"}
+    assert roster.roster_names(root=str(root)) == ["Katie"]

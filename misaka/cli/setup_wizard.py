@@ -470,6 +470,13 @@ class Wizard:
                 while str(next_id) in existing:
                     next_id += 1
                 sid = prompt("Sister ID", str(next_id))
+                problem = roster._creation_problem(sid, profiles_root)
+                if problem:
+                    ui.print_error(problem)
+                    self.state["sisters_failed"] = True
+                    if not prompt_yes_no("Try again?", True):
+                        break
+                    continue
                 specialty = prompt("Her specialty, for Last Order's routing (optional)", "")
                 ok, message = roster.create_sister(sid, root=profiles_root, specialty=specialty or None, model=model)
                 (ui.print_success if ok else ui.print_error)(message)
@@ -595,7 +602,7 @@ class Wizard:
         if not uv:
             ui.print_info("MinerU installs with uv, which this machine does not have:", "  uv tool install mineru")
             return False
-        if not prompt_yes_no("Install MinerU now? (uv tool install mineru, about 1.2 GB)", True):
+        if not prompt_yes_no("Install MinerU now? (uv tool install mineru, about 1.2 GB)", False):
             return False
         if not self._run([uv, "tool", "install", "mineru"]):
             return False
@@ -903,7 +910,7 @@ def run(section: str | None = None) -> int:
     except ProfilePermissionError as error:
         ui.print_error(str(error))
         return 1
-    except SetupCancelled:
+    except (SetupCancelled, KeyboardInterrupt):
         print()
         ui.print_info("Setup cancelled. Sections already completed were saved; the rest were not changed.")
         return 130

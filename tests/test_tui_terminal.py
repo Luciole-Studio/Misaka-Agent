@@ -492,3 +492,30 @@ def test_a_negotiation_reply_with_a_trailing_newline_is_input(setupNegotiation):
     assert terminal_module.parseKeyboardProtocolNegotiationSequence("\x1b[?7u\n") is None
     assert terminal_module.parseKeyboardProtocolNegotiationSequence("\x1b[?١u") is None
     assert terminal_module.parseKeyboardProtocolNegotiationSequence("\x1b[?62;4c\n") is None
+
+
+def test_strips_osc133_only_inside_windows_panel_panes(monkeypatch):
+    payload = "\x1b]133;A\x07hello\x1b]133;B\x07\x1b]133;C\x07"
+
+    monkeypatch.setattr(terminal_module.sys, "platform", "win32")
+    monkeypatch.setenv("MISAKA_NET_PANE", "p_test")
+    panel_term = ProcessTerminal()
+    panel_rec = Recorder()
+    panel_term.stdout = panel_rec
+    panel_term.write(payload)
+    assert panel_rec.writes == ["hello"]
+
+    monkeypatch.delenv("MISAKA_NET_PANE", raising=False)
+    standalone_term = ProcessTerminal()
+    standalone_rec = Recorder()
+    standalone_term.stdout = standalone_rec
+    standalone_term.write(payload)
+    assert standalone_rec.writes == [payload]
+
+    monkeypatch.setattr(terminal_module.sys, "platform", "linux")
+    monkeypatch.setenv("MISAKA_NET_PANE", "p_test")
+    linux_term = ProcessTerminal()
+    linux_rec = Recorder()
+    linux_term.stdout = linux_rec
+    linux_term.write(payload)
+    assert linux_rec.writes == [payload]

@@ -610,3 +610,20 @@ async def test_randomized_traffic_keeps_every_promise(tmp_path, seed):
             stored = [row[0] for row in conn.execute(
                 "SELECT store_id FROM messages WHERE session_id = ? ORDER BY store_id", (session_id,))]
         assert seen == stored, (address, limit, width)
+
+
+def test_registered_lcm_tool_schemas_are_openai_top_level_safe():
+    """Every LCM tool schema registered into MISAKA must pass OpenAI's root-object parameter contract."""
+    from misaka.extensions.misaka_lcm.vendor.engine import LCMEngine
+
+    forbidden = {"allOf", "oneOf", "anyOf", "not", "enum", "const"}
+    registered = [tools._definition(schema) for schema in LCMEngine.get_tool_schemas()]
+    assert any(defn.name == "lcm_compile_evidence" for defn in registered)
+    for defn in registered:
+        params = defn.parameters
+        assert isinstance(params, dict), defn.name
+        assert params.get("type") == "object", (defn.name, params)
+        assert not (forbidden & set(params.keys())), (defn.name, set(params.keys()) & forbidden)
+    compile_def = next(defn for defn in registered if defn.name == "lcm_compile_evidence")
+    assert "proposal" in compile_def.parameters["properties"]
+    assert "Required when mode is 'proposal'" in compile_def.parameters["properties"]["proposal"].get("description", "")

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -197,6 +198,9 @@ def _writeLogPath() -> str:
     return env
 
 
+_OSC133_RE = re.compile(r"\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
 class ProcessTerminal:
     """Real terminal using process.stdin/stdout"""
 
@@ -221,6 +225,10 @@ class ProcessTerminal:
         # The support query was sent and its DA1 sentinel has not arrived yet.
         self.programStatusQueryPending = False
         self.writeLogPath = _writeLogPath()
+        # Windows system ConPTY mis-tracks cursor rows when OSC 133 shell-integration
+        # markers pass through during synchronized differential redraws, wiping message
+        # text rows inside MISAKA's panel panes.
+        self._stripOsc133 = sys.platform == "win32" and bool(os.environ.get("MISAKA_NET_PANE"))
 
         self.stdin: Any = sys.stdin
         self.stdout: Any = sys.stdout
@@ -534,6 +542,8 @@ class ProcessTerminal:
         self._restore_raw_mode()
 
     def write(self, data: str) -> None:
+        if self._stripOsc133 and "\x1b]133;" in data:
+            data = _OSC133_RE.sub("", data)
         self.stdout.write(data)
         flush = getattr(self.stdout, "flush", None)
         if callable(flush):

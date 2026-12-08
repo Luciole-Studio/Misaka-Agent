@@ -58,13 +58,23 @@ def launch(who, model=None, cont=False, pick=False, session=None, read_only=Fals
         if diagnostics:
             sys.exit("--diagnostics requires a writable chat session.")
         access = "--attach" if attach else "--read-only"
-        if not (session or catalog) or (session and catalog):
-            sys.exit(f"chat {access} needs exactly one of --session or --catalog.")
-        if who is not None or model is not None or cont or pick or skills:
-            sys.exit(f"chat {access} opens the original session; omit --as, --model, --continue and --pick.")
-        path = session or catalog
-        if session and not ("/" in session or "\\" in session or session.endswith(".jsonl")):
-            path = resolve_session(session, None)
+        if read_only and not attach and cont and not (session or catalog):
+            if model is not None or pick or skills:
+                sys.exit("chat --read-only -c opens the latest saved session; omit --model, --pick and --skills.")
+            from misaka.core.session_manager import findMostRecentSession
+            recent = findMostRecentSession(sessions.chat_dir(who, os.getcwd()), os.getcwd())
+            if not recent:
+                sys.exit("No saved session found for this folder to open read-only.")
+            path = recent
+        else:
+            if not (session or catalog) or (session and catalog):
+                hint = " (or -c for the latest session)" if read_only else ""
+                sys.exit(f"chat {access} needs exactly one of --session or --catalog{hint}.")
+            if who is not None or model is not None or cont or pick or skills:
+                sys.exit(f"chat {access} opens the original session; omit --as, --model, --continue and --pick.")
+            path = session or catalog
+            if session and not ("/" in session or "\\" in session or session.endswith(".jsonl")):
+                path = resolve_session(session, None)
         from misaka.config.engine import get_agent_dir
         from misaka.core.settings_manager import SettingsManager
         from misaka.modes.interactive.conversation import Conversation

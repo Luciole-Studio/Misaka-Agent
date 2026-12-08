@@ -338,9 +338,14 @@ def _format_notices(interrupted, uncertain, first):
             if headless
             else f"Open the original Last Order session {first['root_session']} and enter /research resume {rid}"
         )
+        zh_instruction = (
+            f"待批准计划已保留。在终端运行 `misaka research --resume {rid}` 即可恢复审批。"
+            if headless
+            else f"待批准计划已保留。请切回原 Last Order 窗口输入 `/research resume {rid}` 即可继续审批。"
+        )
         messages.append(
             f"{nodes} — Research was {reason} while waiting for approval. "
-            f"{preserved} {instruction}"
+            f"{preserved} {instruction}\n{zh_instruction}"
         )
     if uncertain:
         original = f" Original Last Order session: {first['root_session']}." if first["root_session"] else ""

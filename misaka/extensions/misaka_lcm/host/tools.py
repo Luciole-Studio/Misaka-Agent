@@ -288,11 +288,27 @@ def recall_guideline() -> str:
             + misaka_text(get_recall_policy().strip()))
 
 
+_TOP_LEVEL_FORBIDDEN_SCHEMA_KEYS = ("allOf", "oneOf", "anyOf", "not", "enum", "const")
+
+
 def _parameters(schema: dict) -> dict:
     """Upstream's JSON Schema as it stands -- restating it as a pydantic model would be a second
-    copy of the contract -- with each property's description in misaka's terms."""
+    copy of the contract -- with each property's description in misaka's terms.
+
+    OpenAI Responses/Chat Completions (and other strict provider validators) reject top-level
+    combinators such as ``allOf`` on a function tool's root ``parameters`` object; runtime
+    handlers already validate conditional requirements like ``proposal`` in proposal mode."""
     parameters = copy.deepcopy(schema.get("parameters") or {"type": "object", "properties": {}})
-    for name, spec in (parameters.get("properties") or {}).items():
+    for key in _TOP_LEVEL_FORBIDDEN_SCHEMA_KEYS:
+        parameters.pop(key, None)
+    props = parameters.get("properties") or {}
+    if schema.get("name") == "lcm_compile_evidence" and isinstance(props.get("proposal"), dict):
+        proposal_spec = props["proposal"]
+        existing = str(proposal_spec.get("description") or "").strip()
+        note = "Required when mode is 'proposal' (the default)."
+        if note not in existing:
+            proposal_spec["description"] = f"{note} {existing}".strip()
+    for name, spec in props.items():
         if isinstance(spec, dict) and isinstance(spec.get("description"), str):
             spec["description"] = misaka_text(spec["description"])
             if name == "role":
