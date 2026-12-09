@@ -451,14 +451,19 @@ def read_catalog_profile(sid, root):
 
 
 def routing_catalog(root=None):
-    """Public routing summaries, with silent background semantic refresh when files change."""
+    """Public routing summaries, from the fingerprint cache.
+
+    Routing is rebuilt on every dispatch and prompt assembly, so it never starts a
+    model call of its own; the semantic summary is refreshed when a session builds its
+    capability catalog or when a profile is opened.
+    """
     root = profile_root(root)
     out = []
     for sid in roster_names(root):
         if not _valid(sid):
             continue
         entry, errors, _ = read_catalog_profile(sid, root)
-        projected = coordinator_profile(entry, allow_background=True)
+        projected = coordinator_profile(entry)
         if errors.get("DESCRIBE.md") == "permission_denied":
             projected["description"] = "Permission denied reading DESCRIBE.md"
         out.append(projected)

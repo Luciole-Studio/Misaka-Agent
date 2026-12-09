@@ -124,7 +124,7 @@ def test_builtin_names_lists_every_bundled_built_in_extension():
 
     assert set(builtin_names()) == {
         "llama.cpp", "codemode", "tool-search", "mcp", "coverage", "misaka_lcm", "reading", "vision",
-        "research_recovery",
+        "research_recovery", "windows_repair",
     }
 
 
