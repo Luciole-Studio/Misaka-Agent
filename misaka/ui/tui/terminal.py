@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -197,6 +198,33 @@ def _writeLogPath() -> str:
     return env
 
 
+_OSC133_MARKER = "\x1b]133;"
+_OSC133_RE = re.compile(r"\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)")
+# An unterminated marker is held back instead of written; anything longer is not a marker.
+_OSC133_CARRY_LIMIT = 512
+
+
+def _osc133UnterminatedTail(data: str) -> str:
+    """Return the trailing bytes that could still become an OSC 133 marker.
+
+    A marker split across two write() calls must not reach ConPTY half-written, or the
+    pane loses the message text that follows it.
+    """
+    start = data.rfind(_OSC133_MARKER)
+    if start != -1:
+        tail = data[start:]
+        if len(tail) <= _OSC133_CARRY_LIMIT and _OSC133_RE.match(tail) is None:
+            return tail
+        return ""
+    start = data.rfind("\x1b")
+    if start == -1:
+        return ""
+    tail = data[start:]
+    if len(tail) < len(_OSC133_MARKER) and _OSC133_MARKER.startswith(tail):
+        return tail
+    return ""
+
+
 class ProcessTerminal:
     """Real terminal using process.stdin/stdout"""
 
@@ -221,6 +249,11 @@ class ProcessTerminal:
         # The support query was sent and its DA1 sentinel has not arrived yet.
         self.programStatusQueryPending = False
         self.writeLogPath = _writeLogPath()
+        # Windows system ConPTY mis-tracks cursor rows when OSC 133 shell-integration
+        # markers pass through during synchronized differential redraws, wiping message
+        # text rows inside MISAKA's panel panes.
+        self._stripOsc133 = sys.platform == "win32" and bool(os.environ.get("MISAKA_NET_PANE"))
+        self._osc133Carry = ""
 
         self.stdin: Any = sys.stdin
         self.stdout: Any = sys.stdout
@@ -534,6 +567,12 @@ class ProcessTerminal:
         self._restore_raw_mode()
 
     def write(self, data: str) -> None:
+        if self._stripOsc133:
+            data = _OSC133_RE.sub("", self._osc133Carry + data)
+            tail = _osc133UnterminatedTail(data)
+            self._osc133Carry = tail
+            if tail:
+                data = data[: len(data) - len(tail)]
         self.stdout.write(data)
         flush = getattr(self.stdout, "flush", None)
         if callable(flush):
