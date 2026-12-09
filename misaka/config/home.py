@@ -99,6 +99,7 @@ LAYOUT: dict[str, Entry] = {
     "web_logs": Entry("logs/web", "logs"),
     "moa_traces": Entry("logs/moa-traces", "logs"),
     "runtime_traces": Entry("state/runtime-traces", "state", 0o700),
+    "provider_failure_receipts": Entry("state/provider-failure-receipts.jsonl", "state", 0o600),
     "net_sock": Entry("run/net.sock", "run"),
     "net_snapshot": Entry("run/net.json", "run"),
     "locks": Entry("run/locks", "run"),

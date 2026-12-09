@@ -56,8 +56,10 @@ class ProgramStatusReporter:
                 message = read_field(event, "message")
                 if read_field(message, "role") != "assistant":
                     return
+                from misaka.ai.utils.diagnostics import displayedRequestError
+
                 self.runResult = (
-                    {"state": "error", "message": firstLine(read_field(message, "errorMessage"))}
+                    {"state": "error", "message": firstLine(displayedRequestError(message, ""))}
                     if read_field(message, "stopReason") == "error"
                     else {"state": "done"}
                 )

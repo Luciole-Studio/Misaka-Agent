@@ -364,7 +364,10 @@ async def test_product_runtime_disposal_awaits_web_part_before_session_invalidat
         assert clients[0].is_closed
         stages.append('session')
 
-    session = SimpleNamespace(dispose=invalidate)
+    async def abort():
+        stages.append('abort')
+
+    session = SimpleNamespace(abort=abort, dispose=invalidate)
     session.moments = Moments(session, [owner])
     session.extensionRunner = ExtensionRunner(
         extensions=session.moments.extensions(), runtime=createExtensionRuntime(), cwd=str(tmp_path),
@@ -373,7 +376,7 @@ async def test_product_runtime_disposal_awaits_web_part_before_session_invalidat
     await session.extensionRunner.emit({'type': 'session_start', 'reason': 'startup'})
     await search(owner)
     await runtime.dispose()
-    assert stages == ['session'] and owner.runtime.closed
+    assert stages == ['abort', 'session'] and owner.runtime.closed
 
 
 async def test_start_waits_for_a_previous_shutdown_to_finish(monkeypatch, tmp_path):

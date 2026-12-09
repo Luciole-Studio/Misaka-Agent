@@ -782,6 +782,7 @@ class AgentTask:
     status: str = "pending"
     error: str | None = None
     retry_stop: str | None = None
+    policy_error: str | None = None
     result: dict[str, Any] | None = None
     notified: bool = False
     notification_id: str = field(default_factory=lambda: secrets.token_hex(16))
@@ -1538,6 +1539,7 @@ class SubagentManager:
 
     async def _drive(self, task: AgentTask, prompt: str, *, notify: bool) -> None:
         task.retry_stop = None
+        task.policy_error = None
         try:
             async with self._semaphore:
                 if task._stop_requested:
@@ -2110,6 +2112,7 @@ class SubagentManager:
                 await value
         stderr_job = asyncio.create_task(self._drain_stderr(task))
         turn_done = False
+        policy_error = None
         request_id = secrets.token_hex(8)
         child_turn_id: str | None = None
         assert process.stdout is not None
@@ -2253,6 +2256,8 @@ class SubagentManager:
                     task.initial_prompt_sent = True
                     if event.get("error"):
                         task.error = str(event["error"])
+                        if isinstance(event.get("policyError"), str):
+                            policy_error = event["policyError"]
                         retry_stop = event.get("retryStop")
                         task.retry_stop = retry_stop if isinstance(retry_stop, str) else None
                     turn_done = True
@@ -2304,18 +2309,24 @@ class SubagentManager:
             prompt=task.prompt,
             start_time_ms=task.start_time_ms,
         )
+        from misaka.ai.utils.diagnostics import displayedRequestError
+
         last = next((item for item in reversed(task.messages) if _is_assistant(item)), None)
-        stop_reason = str(read_field(_message(last), "stopReason", "")) if last is not None else ""
+        last_message = _message(last) if last is not None else None
+        stop_reason = str(read_field(last_message, "stopReason", "")) if last_message is not None else ""
         error_message = (
-            str(read_field(_message(last), "errorMessage", ""))
-            if last is not None
-            else ""
+            displayedRequestError(last_message, "")
+            if last_message is not None and stop_reason == "error"
+            else str(read_field(last_message, "errorMessage", "")) if last_message is not None else ""
         )
         status, failure, keep_result = turn_outcome(
             task._stop_requested, task.error, error_message, stop_reason, task.background)
         if not keep_result:
             task.result = None
-        await self._finish(task, status, failure, notify)
+        # A previous child may supply only the displayed exception class and its transcript.
+        if policy_error is None and failure and stop_reason == "error" and failure == error_message:
+            policy_error = read_field(last_message, "errorMessage") or "request error"
+        await self._finish(task, status, failure, notify, policy_error=policy_error)
 
     def _publish_progress(self, task: AgentTask, event: Mapping[str, Any]) -> None:
         callback = task.on_update
@@ -2781,11 +2792,13 @@ class SubagentManager:
         """The identity the child runs as: its mailbox address and persona role."""
         return task.agent_type
 
-    async def _finish(self, task: AgentTask, status: str, error: str | None, notify: bool) -> None:
+    async def _finish(self, task: AgentTask, status: str, error: str | None, notify: bool,
+                      *, policy_error: str | None = None) -> None:
         async with task._state_lock:
             if task.status in TERMINAL_STATUSES and task._done.is_set():
                 return
             task.status = status
+            task.policy_error = policy_error if status == "failed" else None
             task.error = error if status != "completed" else None
             task.end_time_ms = int(time.time() * 1000)
             if task.result:

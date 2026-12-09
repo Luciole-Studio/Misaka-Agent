@@ -7,13 +7,13 @@ import re
 import shlex
 import time
 
-from misaka.config import CFG, current_config
+from misaka.config import CFG, current_config, home
 from misaka.core import session_overrides
 from misaka.core.moments import CoreCommand
 from misaka.core.platform import budget
 from misaka.core.platform import tasks as task_store
 from misaka.core.research import node as research_node
-from misaka.core.research import planner, runs, usage, window, workflow
+from misaka.core.research import planner, recovery, runs, usage, window, workflow
 from misaka.modes.interactive.components.ask_user_question import (
     AskUserQuestionComponent,
 )
@@ -274,8 +274,8 @@ def _find_run(con, target, workspace, *, active=False):
     return runs.latest(con, workspace=workspace, active_only=active)
 
 
-def _status(con, target, workspace):
-    run = _find_run(con, target, workspace)
+def _status(con, target, workspace, *, run=None):
+    run = run or _find_run(con, target, workspace)
     if not run:
         return "No matching research run was found."
     value = runs.summary(con, run["id"])
@@ -326,9 +326,10 @@ class ResearchPart:
                 {"deliverAs": "followUp", "triggerTurn": failed},
             )
 
-        async def drive(run_id, ctx, *, resume=False, clarification="", settling=False):
-            release = session_overrides.apply(self.session, runs.session_overrides(runs.get(con, run_id)))
+        async def drive(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None):
+            release = None
             try:
+                release = session_overrides.apply(self.session, runs.session_overrides(runs.get(con, run_id)))
                 def progress(event):
                     content = f"Research `{run_id}` | {event['message']}"
                     if event.get("tasks"):
@@ -339,7 +340,8 @@ class ResearchPart:
 
                 result = await workflow.run(
                     con, dict(_cfg()), spawner, run_id=run_id, progress=progress, resume=resume, clarification=clarification,
-                    origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None), session=self.session)
+                    origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
+                    session=self.session, handoff=handoff)
                 if result["reason"] == "waiting_input":
                     questions = "\n".join(f"- {q}" for q in result.get("questions") or [])
                     content = (f"""Research run `{run_id}` needs clarification:
@@ -391,16 +393,77 @@ class ResearchPart:
                     {"deliverAs": "followUp", "triggerTurn": False},
                 )
             finally:
-                release()
-                drivers.pop(run_id, None)
+                try:
+                    if release is not None:
+                        release()
+                finally:
+                    drivers.pop(run_id, None)
 
-        def launch(run_id, ctx, *, resume=False, clarification="", settling=False):
+        def launch(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None):
             existing = drivers.get(run_id)
             if existing and not existing.done():
-                return False
-            drivers[run_id] = asyncio.create_task(drive(run_id, ctx, resume=resume, clarification=clarification,
-                                                        settling=settling))
-            return True
+                return None
+            task = asyncio.create_task(drive(run_id, ctx, resume=resume, clarification=clarification,
+                                             settling=settling, handoff=handoff))
+            drivers[run_id] = task
+            return task
+
+        def resume_driver(spec, ctx, *, acknowledge):
+            is_idle = getattr(ctx, "isIdle", None)
+            if callable(is_idle) and not is_idle():
+                raise ValueError("The current turn is still running. Resume Research after it finishes.")
+            run = _find_run(con, spec["run_id"], _workspace(ctx))
+            if not run:
+                raise ValueError("No research run to resume.")
+            if run["status"] == "done":
+                raise ValueError(f"Research run {run['id']} is done; start a new run.")
+            if not os.path.isdir(run["workspace"]):
+                raise ValueError(f"The project folder for research run {run['id']} is unavailable.")
+            saved = run["root_session"]
+            here = getattr(getattr(ctx, "sessionManager", None), "sessionFile", None)
+            if saved and not spec.get("here") and (not here or home.folded(saved) != home.folded(here)):
+                raise ValueError(
+                    f"Research run {run['id']} belongs to the Last Order conversation {saved}; open that "
+                    f"session and resume there. `/research resume {run['id']} --here` adopts this window "
+                    "instead, and its Last Order will not remember the run's earlier turns.")
+            rid = run["id"]
+            handoff = workflow.ResumeHandoff(saved, lambda: acknowledge(rid), adopt_here=spec.get("here") is True)
+            task = launch(rid, ctx, resume=True, clarification=spec["clarification"], handoff=handoff)
+            return rid, task
+
+        async def resume_request(spec, ctx):
+            rid = spec.get("run_id")
+            if not isinstance(rid, str) or not rid.startswith("r_") or spec.get("user_confirmed") is not True:
+                raise ValueError("A structured Research resume requires a run ID and explicit user confirmation.")
+            receipt = asyncio.get_running_loop().create_future()
+
+            def acknowledge(rid):
+                waiting = sum(node["status"] == "awaiting_approval" for node in runs.nodes(con, rid))
+                if not receipt.done():
+                    receipt.set_result({"resumed": True, "run_id": rid, "awaiting_approval_count": waiting})
+
+            _, task = resume_driver(
+                {"run_id": rid, "here": spec.get("adopt_here") is True,
+                 "clarification": str(spec.get("clarification") or "")}, ctx, acknowledge=acknowledge,
+            )
+            if task is None:
+                raise RuntimeError(f"Research run {rid} is already running in this session.")
+            try:
+                done, _pending = await asyncio.wait((task, receipt), timeout=10, return_when=asyncio.FIRST_COMPLETED)
+            except asyncio.CancelledError:
+                if not receipt.done():
+                    receipt.cancel()
+                    task.cancel()
+                raise
+            if not done:
+                receipt.cancel()
+                task.cancel()
+                raise RuntimeError(f"Research run {rid} did not confirm takeover in time. Check the original window and retry.")
+            if receipt.done():
+                return receipt.result()
+            if not task.cancelled() and (error := task.exception()) is not None:
+                raise error
+            raise RuntimeError(f"Research run {rid} did not confirm that its saved state was resumed.")
 
         def settle_orphans(ctx):
             """Finish the stop of this conversation's runs whose driver died stopping them. Closing a
@@ -408,9 +471,16 @@ class ResearchPart:
             crashed one gets none. The run stayed ``stopping`` under a dead holder's lease, and the
             workflow's rules stood in this conversation from then on (2026-10-26/27, R61)."""
             session_id = getattr(getattr(ctx, "sessionManager", None), "sessionId", None)
+            root_file = getattr(getattr(ctx, "sessionManager", None), "sessionFile", None)
+            pending = []
             for row in runs.for_session(con, session_id):
                 if row["status"] == "stopping" and runs.driverless(runs.get(con, row["id"])):
                     launch(row["id"], ctx, settling=True)
+                elif (row["status"] in {"active", "stopped"} and root_file and row.get("root_session")
+                      and home.folded(row["root_session"]) == home.folded(root_file)
+                      and runs.driverless(runs.get(con, row["id"]))):
+                    pending.append(row["id"])
+            return pending
 
         self._settle_orphans = settle_orphans
 
@@ -491,7 +561,11 @@ class ResearchPart:
                         ctx.ui.notify(f"Research mode is waiting for a question | {_limits_text(choice['limits'])} | "
                                       f"plan approval {'required' if choice['plan_approval'] else 'automatic'}.", "info")
                     else:
-                        ctx.ui.notify(_status(con, spec["target"], _workspace(ctx)), "info")
+                        workspace = _workspace(ctx)
+                        run = _find_run(con, spec["target"], workspace)
+                        status = _status(con, spec["target"], workspace, run=run)
+                        hint = await recovery.for_run(con, run["id"]) if run else None
+                        ctx.ui.notify(f"{status}\n{hint}" if hint else status, "info")
                     return
                 if spec["action"] == "stop":
                     run = _find_run(con, spec["run_id"], _workspace(ctx), active=True)
@@ -544,7 +618,7 @@ class ResearchPart:
                     here = getattr(getattr(ctx, "sessionManager", None), "sessionFile", None)
                     root = runs.root(con, run["id"])
                     if (not spec["node_id"] or spec["node_id"] == root["id"]) and here and run["root_session"] \
-                            and os.path.realpath(here) == os.path.realpath(run["root_session"]):
+                            and home.folded(here) == home.folded(run["root_session"]):
                         ctx.ui.notify("This window is the root's Last Order: say it here.", "info")
                         return
                     await window.tell(con, run, spec["text"], node_id=spec["node_id"])
@@ -559,22 +633,11 @@ class ResearchPart:
                     ctx.ui.notify(f"Research run {run['id']}: {runs.limits_changed(before, after)}", "info")
                     return
                 if spec["action"] == "resume":
-                    run = _find_run(con, spec["run_id"], _workspace(ctx))
-                    if not run:
-                        raise ValueError("No research run to resume.")
-                    if run["status"] == "done":
-                        raise ValueError(f"Research run {run['id']} is done; start a new run.")
-                    saved = run["root_session"]
-                    here = getattr(getattr(ctx, "sessionManager", None), "sessionFile", None)
-                    if saved and here and not spec.get("here") and os.path.realpath(saved) != os.path.realpath(here):
-                        raise ValueError(
-                            f"Research run {run['id']} belongs to the Last Order conversation {saved}; open that "
-                            f"session and resume there. `/research resume {run['id']} --here` adopts this window "
-                            "instead, and its Last Order will not remember the run's earlier turns.")
-                    if not launch(run["id"], ctx, resume=True, clarification=spec["clarification"]):
-                        ctx.ui.notify(f"Research run {run['id']} is already running in this session.", "info")
+                    rid, task = resume_driver(spec, ctx, acknowledge=lambda rid: ctx.ui.notify(f"已接管研究 {rid}。", "info"))
+                    if task is None:
+                        ctx.ui.notify(f"Research run {rid} is already running in this session.", "info")
                     else:
-                        ctx.ui.notify(f"Resumed research run {run['id']}.", "info")
+                        ctx.ui.notify(f"正在恢复研究 {rid}。", "info")
                     return
 
                 if not ctx.isIdle():
@@ -729,15 +792,15 @@ class ResearchPart:
                 ctx.ui.notify(str(error), "error")
 
         self.commands.append(CoreCommand(
-            "research", "Start a persistent Research Workflow run, or check, stop, close, or resume one.", command))
+            "research", "Start a persistent Research Workflow run, or check, stop, close, or resume one.", command,
+            request_handler=resume_request,
+        ))
 
         async def cleanup(_event, _ctx):
             startup_tasks = list(starts)
             for task in startup_tasks:
                 task.cancel()
             live = list(drivers.items())
-            for run_id, _task in live:
-                runs.request_stop(con, run_id)
             for _run_id, task in live:
                 if not task.done():
                     task.cancel()
@@ -748,7 +811,10 @@ class ResearchPart:
             for run_id, _task in live:
                 current = runs.get(con, run_id)
                 if current and current["status"] == "stopping" and not current["driver_lock"]:
-                    await workflow.run(con, dict(_cfg()), spawner, run_id=run_id)
+                    saved = current["root_session"]
+                    here = getattr(getattr(self.session, "sessionManager", None), "sessionFile", None)
+                    owner = self.session if not saved or (here and home.folded(saved) == home.folded(here)) else None
+                    await workflow.run(con, dict(_cfg()), spawner, run_id=run_id, session=owner)
 
         self._cleanup = cleanup
 
@@ -756,7 +822,23 @@ class ResearchPart:
         self.session = session
 
     async def session_start(self, event, ctx):
-        self._settle_orphans(ctx)
+        pending = self._settle_orphans(ctx)
+        if not pending:
+            return
+        get_tool = getattr(getattr(self.session, "extensionRunner", None), "getToolDefinition", None)
+        if callable(get_tool) and get_tool("misaka_research_resume_assistant") is not None:
+            # The extension owns the prompt. Hand it the runs instead of assuming it prompted:
+            # a refresh that fails there must not leave the user without any hint.
+            manager = getattr(self.session, "sessionManager", None)
+            if manager is not None:
+                manager.researchRecoveryPending = list(pending)
+            return
+        notify = getattr(getattr(ctx, "ui", None), "notify", None)
+        if callable(notify):
+            for run_id in pending:
+                hint = await recovery.for_run(_con(), run_id)
+                if hint:
+                    notify(hint, "info")
 
     async def input(self, event, ctx):
         return await self._capture_question(event, ctx)
@@ -861,6 +943,6 @@ ROLES = {"last_order"}
 
 def part(spec):
     from misaka.core.research.wiring.node import node_identity
-    if spec.workflow_context or node_identity():
+    if spec.workflow_context or getattr(spec, "node", None) or node_identity():
         return None
     return ResearchPart()

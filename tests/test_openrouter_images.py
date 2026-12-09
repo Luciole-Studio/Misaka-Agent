@@ -150,6 +150,24 @@ async def test_generate_images_resolves_the_final_assistant_images_result(fake):
     assert fake.params["modalities"] == ["image"]
 
 
+async def test_openrouter_post_response_callback_failure_is_recorded_once(fake):
+    from misaka.ai.utils.diagnostics import recentFailureReceipts
+
+    def broken_hook(info, model):
+        raise ValueError("local onResponse hook failed")
+
+    result = await generateImages(
+        _model("black-forest-labs/flux.2-pro", ["image"]), CONTEXT,
+        ProviderImagesOptions(apiKey="test", onResponse=broken_hook, maxRetries=3),
+    )
+    assert result.stopReason == "error"
+    assert "local onResponse hook failed" in result.errorMessage
+    receipt = recentFailureReceipts(limit=1, provider="openrouter")[-1]
+    assert receipt["category"] == "local_callback"
+    assert receipt["stage"] == "response_headers"
+    assert receipt["provider_attempts"] == 1
+
+
 async def test_the_bare_path_needs_the_api_key_passed_in(fake):
     output = await generateImages(_model("black-forest-labs/flux.2-pro", ["image"]), CONTEXT)
 

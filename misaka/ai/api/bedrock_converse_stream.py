@@ -74,6 +74,10 @@ from misaka.ai.utils._streaming_args import StreamingArgs
 from misaka.ai.utils.diagnostics import (
     AssistantMessageDiagnostic,
     appendAssistantMessageDiagnostic,
+    callProviderCallback,
+    recordProviderFailure,
+    recordProviderRetryEvent,
+    trackProviderRequest,
 )
 from misaka.ai.utils.error_body import normalizeProviderError
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
@@ -89,7 +93,7 @@ from misaka.ai.utils.transcript import (
     withoutInitialSystemMessage,
 )
 from misaka.utils.js import jsLength, jsTrim, nullishCoalesce
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 BedrockThinkingDisplay = Literal["summarized", "omitted"]
 
@@ -287,6 +291,9 @@ def stream(
         # exceptions delivered as stream events carry no HTTP metadata of their own.
         responseRequestId: str | None = None
         response: Any = None
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
 
         try:
             supportsStrictMode = nullishCoalesce(getattr(model.compat, "supportsStrictMode", None), False)
@@ -334,25 +341,32 @@ def stream(
                 ),
             }
             onPayload = _option(options, "onPayload")
-            nextCommandInput = await maybe_await(onPayload(commandInput, model)) if onPayload else None
+            nextCommandInput = await callProviderCallback("onPayload", onPayload, commandInput, model) if onPayload else None
             if nextCommandInput is not None:
                 commandInput = nextCommandInput
 
+            stage = "connect"
+            recordProviderRetryEvent(attempt=True)
             response = await client.send(commandInput, signal)
+            stage = "response_headers"
             responseRequestId = _normalizeDiagnosticValue(response.metadata["requestId"])
             if not observedRawResponse and response.metadata["httpStatusCode"] is not None:
                 responseHeaders: dict[str, str] = {}
                 if response.metadata["requestId"]:
                     responseHeaders["x-amzn-requestid"] = response.metadata["requestId"]
                 if onResponse:
-                    await maybe_await(
-                        onResponse({"status": response.metadata["httpStatusCode"], "headers": responseHeaders}, model)
+                    await callProviderCallback(
+                        "onResponse",
+                        onResponse,
+                        {"status": response.metadata["httpStatusCode"], "headers": responseHeaders},
+                        model,
                     )
 
+            stage = "stream_read"
             onProviderStreamEvent = _option(options, "onProviderStreamEvent")
             async for item in response.stream:
                 if onProviderStreamEvent:
-                    await maybe_await(onProviderStreamEvent(item, model))
+                    await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, item, model)
                 if signal_aborted(signal):
                     raise RuntimeError("Request was aborted")
                 if "messageStart" in item:
@@ -393,6 +407,7 @@ def stream(
                 raise RuntimeError(output.errorMessage or "An unknown error occurred")
 
             # A stream can settle without stopping every block, so finalize here too.
+            stage = "close"
             for index in range(len(output.content)):
                 _finalizeStreamingBlock(blocks, index)
             stream.push(DoneEvent(reason=output.stopReason, message=output))
@@ -405,9 +420,11 @@ def stream(
             output.errorMessage = _formatBedrockError(thrown)
             if output.stopReason == "error":
                 _appendBedrockFailureDiagnostic(output, thrown, responseRequestId)
+                recordProviderFailure(output, thrown, stage=stage, request_id=responseRequestId)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:
+            tracker.__exit__(None, None, None)
             await _close_stream(response)
 
     spawn_stream_task(run(), stream=stream)
@@ -572,7 +589,7 @@ def _addResponseHeadersMiddleware(
         providerResponse = _toProviderResponse(response)
         if providerResponse:
             onObserved()
-            await maybe_await(onResponse(providerResponse, model))
+            await callProviderCallback("onResponse", onResponse, providerResponse, model)
 
     client.middlewareStack.add(middleware, {"step": "deserialize", "name": "pi-ai-response-headers"})
 

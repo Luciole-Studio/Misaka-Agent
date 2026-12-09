@@ -47,6 +47,7 @@ from misaka.agent.types import ThinkingLevel
 from misaka.ai.auth.types import AuthCheck, AuthOperationOptions, LoginOptions
 from misaka.ai.models import ModelsRefreshOptions
 from misaka.ai.types import ImageContent, Model
+from misaka.ai.utils.diagnostics import explainFailure
 from misaka.ai.utils.retry import isRetryableAssistantError
 from misaka.config import (
     APP_NAME,
@@ -107,6 +108,7 @@ from misaka.core.session_manager import (
     session_entry_to_display_messages,
     sessions_root_of,
 )
+from misaka.core.session_write_lock import SessionWriteConflictError
 from misaka.core.settings_manager import ROLE_TYPES, MermaidRenderingMode
 from misaka.core.slash_commands import (
     _LOCAL_ALIAS_SLASH_COMMANDS,
@@ -172,7 +174,10 @@ from misaka.utils.shell import killTrackedDetachedChildren
 from misaka.utils.tools_manager import ToolStatus, ensureTool
 from misaka.utils.values import maybe_await, read_field, signal_aborted
 
-from .components.assistant_message import AssistantMessageComponent
+from .components.assistant_message import (
+    AssistantMessageComponent,
+    displayedRequestError,
+)
 from .components.bash_execution import BashExecutionComponent
 from .components.branch_summary_message import BranchSummaryMessageComponent
 from .components.compaction_summary_message import CompactionSummaryMessageComponent
@@ -812,6 +817,7 @@ class InteractiveMode:
         self.streamingComponent: AssistantMessageComponent | None = None
         self.entriesRenderedByBoundaryCompaction: set[str] = set()
         self.streamingMessage: Any = None
+        self._lastFailedAssistantMessage: Any | None = None
 
         # Tool execution tracking: toolCallId -> component
         self.pendingTools: dict[str, ToolExecutionComponent] = {}
@@ -2112,6 +2118,7 @@ class InteractiveMode:
         if options is None:
             options = {}
         session = self.session
+        self._lastFailedAssistantMessage = None
 
         if self.unsubscribe is not None:
             self.unsubscribe()
@@ -3306,6 +3313,7 @@ class InteractiveMode:
 
         match read_field(event, "type"):
             case "agent_start":
+                self._lastFailedAssistantMessage = None
                 self.pendingTools.clear()
                 # Restore main escape handler if retry handler is still active
                 # (retry success event fires later, but we need main handler now)
@@ -3352,7 +3360,11 @@ class InteractiveMode:
                     )
                     self.ui.requestRender()
                 elif entryType == "compaction":
-                    entries = self.sessionManager.buildContextEntries()
+                    from misaka.core.session_manager import (
+                        partitionCompactionDisplayEntries,
+                    )
+
+                    entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "id") != entryId:
                         return
                     self.chatContainer.clear()
@@ -3361,14 +3373,15 @@ class InteractiveMode:
                         (index for index, branchEntry in enumerate(branch) if read_field(branchEntry, "id") == entryId),
                         -1,
                     )
-                    entriesAfterCompaction = {read_field(branchEntry, "id") for branchEntry in branch[compactionIndex + 1 :]}
-                    retainedEntries = entries[1:]
+                    entriesAfterCompaction = (
+                        {read_field(branchEntry, "id") for branchEntry in branch[compactionIndex + 1 :]}
+                        if compactionIndex >= 0 else set()
+                    )
                     if read_field(entry, "contextMessages") is not None:
                         self.renderSessionEntries(entries)
                     else:
-                        self.renderSessionEntries(
-                            [retained for retained in retainedEntries if read_field(retained, "id") not in entriesAfterCompaction]
-                        )
+                        beforeSummary, afterSummary = partitionCompactionDisplayEntries(entries, branch)
+                        self.renderSessionEntries(beforeSummary)
                         self.addMessageToChat(
                             createCompactionSummaryMessage(
                                 read_field(entry, "summary"), read_field(entry, "tokensBefore"), read_field(entry, "timestamp")
@@ -3378,9 +3391,7 @@ class InteractiveMode:
                             self.addCompactionCostNotice(
                                 {"type": "compaction_cost", "kind": "compaction", "usage": read_field(entry, "usage")}
                             )
-                        self.renderSessionEntries(
-                            [retained for retained in retainedEntries if read_field(retained, "id") in entriesAfterCompaction]
-                        )
+                        self.renderSessionEntries(afterSummary)
                     for afterId in entriesAfterCompaction:
                         self.entriesRenderedByBoundaryCompaction.add(afterId)
                     self.footer.invalidate()
@@ -3456,6 +3467,8 @@ class InteractiveMode:
                 role = read_field(message, "role")
                 if role == "user":
                     return
+                if role == "assistant":
+                    self._lastFailedAssistantMessage = message if read_field(message, "stopReason") == "error" else None
                 if self.streamingComponent and role == "assistant":
                     self.streamingMessage = message
                     errorMessage: str | None = None
@@ -3471,7 +3484,7 @@ class InteractiveMode:
 
                     if read_field(self.streamingMessage, "stopReason") in ("aborted", "error"):
                         if not errorMessage:
-                            errorMessage = read_field(self.streamingMessage, "errorMessage") or "Error"
+                            errorMessage = displayedRequestError(self.streamingMessage)
                         for pendingComponent in self.pendingTools.values():
                             pendingComponent.updateResult(
                                 {"content": [{"type": "text", "text": errorMessage}], "isError": True}
@@ -3554,6 +3567,10 @@ class InteractiveMode:
                 self.ui.requestRender()
 
             case "agent_settled":
+                failed = read_field(self, "_lastFailedAssistantMessage")
+                self._lastFailedAssistantMessage = None
+                if failed is not None and not (read_field(event, "aborted") or read_field(event, "interrupted")):
+                    self.showFailureExplanation(failed)
                 await self.checkShutdownRequested()
 
             case "compaction_start":
@@ -3589,16 +3606,24 @@ class InteractiveMode:
                     else:
                         self.showStatus("Auto-compaction cancelled")
                 elif result:
-                    entries = self.sessionManager.buildContextEntries()
+                    from misaka.core.session_manager import (
+                        partitionCompactionDisplayEntries,
+                    )
+
+                    entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
                     if read_field(jsIndex(entries, 0), "type") != "compaction":
                         raise RuntimeError("Completed compaction is missing from the session context")
                     self.chatContainer.clear()
                     if read_field(entries[0], "contextMessages") is not None:
                         self.renderSessionEntries(entries)
                     else:
-                        # The latest compaction is prepended for model context; append it below at its chronological
-                        # position.
-                        self.renderSessionEntries(entries[1:])
+                        getBranch = getattr(self.sessionManager, "getBranch", None)
+                        beforeSummary, afterSummary = (
+                            partitionCompactionDisplayEntries(entries, getBranch())
+                            if callable(getBranch)
+                            else (entries[1:], [])
+                        )
+                        self.renderSessionEntries(beforeSummary)
                         self.addMessageToChat(
                             createCompactionSummaryMessage(
                                 read_field(result, "summary"),
@@ -3610,6 +3635,8 @@ class InteractiveMode:
                             self.addCompactionCostNotice(
                                 {"type": "compaction_cost", "kind": "compaction", "usage": read_field(result, "usage")}
                             )
+                        if afterSummary:
+                            self.renderSessionEntries(afterSummary)
                     self.footer.invalidate()
                 elif read_field(event, "errorMessage"):
                     if read_field(event, "reason") == "manual":
@@ -3941,7 +3968,7 @@ class InteractiveMode:
                                     else "Operation aborted"
                                 )
                             else:
-                                errorMessage = read_field(message, "errorMessage") or "Error"
+                                errorMessage = displayedRequestError(message)
                             toolComponent.updateResult(
                                 {"content": [{"type": "text", "text": errorMessage}], "isError": True}
                             )
@@ -4061,6 +4088,17 @@ class InteractiveMode:
             )
         )
 
+    def showFailureExplanation(self, message: Any) -> None:
+        failure = explainFailure(message, session_id=self.sessionManager.getSessionId())
+        label = failure["label"]
+        attempts = read_field(failure["receipt"], "attempts", 1)
+        if isinstance(attempts, int) and attempts > 1:
+            label += f"（已重试 {attempts - 1} 次）"
+        text = f"{label}。{failure['hint']}"
+        self.chatContainer.addChild(Spacer(1))
+        self.chatContainer.addChild(ThemedText(lambda: theme.fg("warning", text), self.outputPad, 0))
+        self.ui.requestRender()
+
     def maybeShowCacheMissNotice(self, message: Any) -> None:
         """Show a transcript notice when a completed assistant message paid for a
         significant cache miss. Only states observable facts: the miss itself,
@@ -4089,7 +4127,7 @@ class InteractiveMode:
         self.chatContainer.addChild(ThemedText(lambda: theme.fg("warning", f"{label}: {reBilled}"), 1, 0))
 
     def renderInitialMessages(self) -> None:
-        entries = self.sessionManager.buildContextEntries()
+        entries = getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
         self.renderSessionEntries(entries, {"updateFooter": True, "populateHistory": True})
         self.renderProjectTrustWarningIfNeeded()
 
@@ -4145,7 +4183,9 @@ class InteractiveMode:
 
     def rebuildChatFromMessages(self) -> None:
         self.chatContainer.clear()
-        self.renderSessionEntries(self.sessionManager.buildContextEntries())
+        self.renderSessionEntries(
+            getattr(self.sessionManager, "buildDisplayEntries", self.sessionManager.buildContextEntries)()
+        )
 
     # =========================================================================
     # Key handlers
@@ -5571,8 +5611,14 @@ class InteractiveMode:
                 next = jsTrim(nextName if nextName is not None else "")
                 if not next:
                     return
-                mgr = SessionManager.open(sessionFilePath)
-                mgr.appendSessionInfo(next)
+                if self.sessionManager.holdsWriter(sessionFilePath):
+                    self.sessionManager.appendSessionInfo(next)
+                    return
+                mgr = SessionManager.openWritable(sessionFilePath)
+                try:
+                    mgr.appendSessionInfo(next)
+                finally:
+                    mgr.closeWriter()
 
             def currentSessionsLoader(onProgress: Any = None, signal: Any = None) -> Any:
                 return SessionManager.list(
@@ -5605,35 +5651,27 @@ class InteractiveMode:
 
     async def handleResumeSession(self, sessionPath: str, options: Any = None) -> dict[str, bool]:
         self.clearStatusIndicator()
+        switchOptions = {
+            "withSession": read_field(options, "withSession"),
+            "projectTrustContextFactory": lambda cwd: self.createProjectTrustContext({"cwd": cwd}),
+        }
         try:
-            result = await self.runtimeHost.switchSession(
-                sessionPath,
-                {
-                    "withSession": read_field(options, "withSession"),
-                    "projectTrustContextFactory": lambda cwd: self.createProjectTrustContext({"cwd": cwd}),
-                },
-            )
-            if read_field(result, "cancelled"):
-                return result
-            self.showStatus("Resumed session")
+            try:
+                result = await self.runtimeHost.switchSession(sessionPath, switchOptions)
+                notice = "Resumed session"
+            except MissingSessionCwdError as error:
+                selectedCwd = await self.promptForMissingSessionCwd(error)
+                if not selectedCwd:
+                    self.showStatus("Resume cancelled")
+                    return {"cancelled": True}
+                result = await self.runtimeHost.switchSession(sessionPath, {**switchOptions, "cwdOverride": selectedCwd})
+                notice = "Resumed session in current cwd"
+            if not read_field(result, "cancelled"):
+                self.showStatus(notice)
             return result
-        except MissingSessionCwdError as error:
-            selectedCwd = await self.promptForMissingSessionCwd(error)
-            if not selectedCwd:
-                self.showStatus("Resume cancelled")
-                return {"cancelled": True}
-            result = await self.runtimeHost.switchSession(
-                sessionPath,
-                {
-                    "cwdOverride": selectedCwd,
-                    "withSession": read_field(options, "withSession"),
-                    "projectTrustContextFactory": lambda cwd: self.createProjectTrustContext({"cwd": cwd}),
-                },
-            )
-            if read_field(result, "cancelled"):
-                return result
-            self.showStatus("Resumed session in current cwd")
-            return result
+        except SessionWriteConflictError as error:
+            self.showError(str(error))
+            return {"cancelled": True}
         except Exception as error:  # noqa: BLE001 - fatal, as upstream
             return await self.handleFatalRuntimeError("Failed to resume session", error)
 
@@ -6756,12 +6794,14 @@ class InteractiveMode:
         self.chatContainer.addChild(DynamicBorder())
         self.ui.requestRender()
 
-    async def handleClearCommand(self, notice: str = "✓ New session started", *, carry: bool = False) -> bool:
-        """MISAKA fork: `notice` is the confirmation shown (`/clear` shows its own), `carry` hands the context to the
-        new session (`/new --carry`), and the result says whether a new session started."""
+    async def handleClearCommand(
+        self, notice: str = "✓ New session started", *, carry: bool = False, inPlace: bool = False,
+    ) -> bool:
+        """Reset the current conversation or open a fresh session, optionally carrying context forward."""
         self.clearStatusIndicator()
         try:
-            result = await self.runtimeHost.newSession({"carryOverContext": True} if carry else None)
+            result = (await self.runtimeHost.clearSession() if inPlace
+                      else await self.runtimeHost.newSession({"carryOverContext": True} if carry else None))
             if read_field(result, "cancelled"):
                 return False
             self.chatContainer.addChild(Spacer(1))
@@ -6775,29 +6815,7 @@ class InteractiveMode:
             await self.handleFatalRuntimeError("Failed to create session", error)
 
     async def handleTrueClearCommand(self) -> None:
-        """MISAKA fork: `/clear` wipes the current session in place. It runs the full `/new` reset for a clean state,
-        then adopts the old id and file (truncated to its header line) and deletes the freshly allocated empty session
-        file, so the conversation keeps writing into the cleared session under the same identity."""
-        oldId = self.sessionManager.getSessionId()
-        oldFile = self.sessionManager.getSessionFile()
-        if not await self.handleClearCommand("✓ Session cleared (same session, history wiped)"):
-            return
-        sm = self.sessionManager
-        if not oldId:
-            return
-        newFile = sm.getSessionFile()
-        if newFile and oldFile and newFile != oldFile:
-            with contextlib.suppress(OSError):
-                if os.path.exists(newFile):
-                    os.unlink(newFile)
-        sm.sessionId = oldId
-        entries = sm.fileEntries
-        if entries and isinstance(entries[0], dict) and entries[0].get("type") == "session":
-            entries[0]["id"] = oldId
-        if oldFile:
-            sm.sessionFile = oldFile
-            sm.rewrite_file()
-            sm.flushed = True
+        await self.handleClearCommand("✓ Session cleared (same session, history wiped)", inPlace=True)
 
     async def handleBoardCommand(self) -> None:
         """MISAKA fork: `/board` shows the team's task board (read-only)."""

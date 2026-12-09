@@ -25,11 +25,16 @@ from misaka.ai.types import (
     Usage,
     UsageCost,
 )
+from misaka.ai.utils.diagnostics import (
+    callProviderCallback,
+    recordProviderFailure,
+    trackProviderRequest,
+)
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.headers import headersToRecord, providerHeadersToRecord
 from misaka.ai.utils.provider_retry import retryProviderRequest
 from misaka.ai.utils.sanitize_unicode import sanitizeSurrogates
-from misaka.utils.values import maybe_await, read_field, signal_aborted
+from misaka.utils.values import read_field, signal_aborted
 
 
 async def generateImages(
@@ -47,6 +52,9 @@ async def generateImages(
         timestamp=time.time_ns() // 1_000_000,
     )
 
+    stage = "prepare_payload"
+    tracker = trackProviderRequest(model.provider)
+    tracker.__enter__()
     try:
         apiKey = _option(options, "apiKey")
         if not apiKey:
@@ -55,7 +63,7 @@ async def generateImages(
         try:
             params = _buildParams(model, context)
             onPayload = _option(options, "onPayload")
-            nextParams = await maybe_await(onPayload(params, model)) if onPayload else None
+            nextParams = await callProviderCallback("onPayload", onPayload, params, model)
             if nextParams is not None:
                 params = nextParams
             requestOptions = {
@@ -63,6 +71,7 @@ async def generateImages(
                 **({"timeout": _option(options, "timeoutMs")} if _option(options, "timeoutMs") is not None else {}),
                 "maxRetries": 0,
             }
+            stage = "connect"
             response, rawResponse = await retryProviderRequest(
                 lambda: _openai_sdk._create_with_response(
                     client, "chat.completions", params, requestOptions, requestHeaders
@@ -73,16 +82,19 @@ async def generateImages(
                     "signal": _option(options, "signal"),
                 },
             )
+            stage = "close"
         finally:
             await _openai_sdk._close_client(client)
+        stage = "response_headers"
+        output.responseId = getattr(response, "id", None)
         onResponse = _option(options, "onResponse")
         if onResponse:
-            await maybe_await(
-                onResponse({"status": rawResponse.status_code, "headers": headersToRecord(rawResponse.headers)}, model)
+            await callProviderCallback(
+                "onResponse", onResponse,
+                {"status": rawResponse.status_code, "headers": headersToRecord(rawResponse.headers)}, model,
             )
 
         imageResponse = response
-        output.responseId = getattr(imageResponse, "id", None)
         if getattr(imageResponse, "usage", None):
             output.usage = _parseUsage(imageResponse.usage, model)
 
@@ -116,7 +128,10 @@ async def generateImages(
     except Exception as error:  # noqa: BLE001 - the failure is the result
         output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
         output.errorMessage = formatProviderError(normalizeProviderError(error))
+        recordProviderFailure(output, error, stage=stage)
         return output
+    finally:
+        tracker.__exit__(None, None, None)
 
 
 def _createClient(

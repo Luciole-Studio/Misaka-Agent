@@ -90,11 +90,13 @@ def compacted(ctx, monkeypatch, *, count=10):
     return ids, ce.compact(ce.prepare({"reason": "manual", "messages": native}, ctx))
 
 
-def reopen(ctx):
+def reopen(ctx, *, writable=False):
     source = ctx.sessionManager.getSessionFile()
     ctx.sessionManager.rewrite_file()
+    ctx.sessionManager.closeWriter()
     ce.close_all()
-    manager = SessionManager.open(source, str(Path(source).parent))
+    opener = SessionManager.openWritable if writable else SessionManager.open
+    manager = opener(source, str(Path(source).parent))
     again = storage.context(SimpleNamespace(cwd=ctx.cwd, sessionManager=manager, model=None), ctx.lcm_project)
     ce.sync(again)
     return again
@@ -213,10 +215,13 @@ def test_nothing_is_stored_twice_through_a_reopen_and_a_session_end(tmp_path):
         read_image(ctx, index)
     ce.sync(ctx)
     before = rows(ctx)
-    again = reopen(ctx)
-    assert rows(again) == before
-    ce.end(again)
-    assert rows(reopen(again)) == before
+    again = reopen(ctx, writable=True)
+    try:
+        assert rows(again) == before
+        ce.end(again)
+        assert rows(reopen(again)) == before
+    finally:
+        again.sessionManager.closeWriter()
 
 
 def test_a_session_with_images_carries_over(tmp_path, monkeypatch):

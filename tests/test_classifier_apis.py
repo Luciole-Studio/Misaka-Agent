@@ -483,6 +483,24 @@ def _pick(criteria=None) -> ClassifierContext:
     }})
 
 
+async def test_llama_onresponse_hook_failure_does_not_issue_another_completion(monkeypatch):
+    from misaka.ai.utils.diagnostics import recentFailureReceipts
+
+    requests = _fakeServer(monkeypatch)
+
+    def broken_hook(info, model):
+        raise ValueError("local classifier response callback")
+
+    result = await llama_cpp_classify.classify(_llamaModel(), _pick(), {"onResponse": broken_hook, "maxRetries": 3})
+    assert result.stopReason == "error"
+    assert result.answers == {}
+    assert sum(urlsplit(request["url"]).path == "/completion" for request in requests) == 1
+    receipt = recentFailureReceipts(limit=1, provider="llama.cpp")[-1]
+    assert receipt["category"] == "local_callback"
+    assert receipt["stage"] == "response_headers"
+    assert receipt["provider_attempts"] == len(requests)
+
+
 async def test_llama_answers_choice_bool_and_score_questions_from_label_log_probabilities(monkeypatch):
     requests = _fakeServer(monkeypatch, next=answerByPrompt, tokenize=wordTokens)
     model = _llamaModel()

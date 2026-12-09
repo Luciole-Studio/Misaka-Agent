@@ -78,6 +78,11 @@ from misaka.ai.types import (
     UsageCost,
 )
 from misaka.ai.utils._streaming_args import StreamingArgs
+from misaka.ai.utils.diagnostics import (
+    callProviderCallback,
+    recordProviderFailure,
+    trackProviderRequest,
+)
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.hash import shortHash
 from misaka.ai.utils.headers import headersToRecord
@@ -100,7 +105,7 @@ from misaka.utils.js import (
     jsTrim,
     nullishCoalesce,
 )
-from misaka.utils.values import maybe_await, read_field, signal_aborted
+from misaka.utils.values import read_field, signal_aborted
 
 
 # Check if conversation messages contain tool calls or tool results.
@@ -387,6 +392,10 @@ def stream(
             if streamedReasoningDetails is not None:
                 block.thinkingSignature = jsonStringify(streamedReasoningDetails)
 
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
+
         try:
             apiKey = _getClientApiKey(model.provider, _option(options, "apiKey"), _option(options, "headers"))
             compat = _getCompat(model)
@@ -415,7 +424,7 @@ def stream(
                 grammarToolInputProperties,
             )
             onPayload = _option(options, "onPayload")
-            nextParams = await maybe_await(onPayload(params, model)) if onPayload else None
+            nextParams = await callProviderCallback("onPayload", onPayload, params, model) if onPayload else None
             if nextParams is not None:
                 params = nextParams
             requestOptions = {
@@ -423,6 +432,7 @@ def stream(
                 **({"timeout": _option(options, "timeoutMs")} if _option(options, "timeoutMs") is not None else {}),
                 "maxRetries": 0,
             }
+            stage = "connect"
             openaiStream, response = await retryProviderRequest(
                 lambda: _openai_sdk._create_with_response(client, "chat.completions", params, requestOptions, requestHeaders),
                 {
@@ -431,10 +441,14 @@ def stream(
                     "signal": _option(options, "signal"),
                 },
             )
+            stage = "response_headers"
             onResponse = _option(options, "onResponse")
             if onResponse:
-                await maybe_await(
-                    onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model)
+                await callProviderCallback(
+                    "onResponse",
+                    onResponse,
+                    {"status": response.status_code, "headers": headersToRecord(response.headers)},
+                    model,
                 )
             stream.push(StartEvent(partial=output))
 
@@ -603,11 +617,12 @@ def stream(
                     scratch.partialArgs = None
                 return block
 
+            stage = "stream_read"
             onProviderStreamEvent = _option(options, "onProviderStreamEvent")
             async with contextlib.aclosing(_openai_sdk._iterate_stream(openaiStream, _option(options, "signal"))) as chunks:
                 async for chunk in chunks:
                     if onProviderStreamEvent:
-                        await maybe_await(onProviderStreamEvent(chunk, model))
+                        await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, chunk, model)
                     if not chunk or not isinstance(chunk, Mapping):
                         continue
 
@@ -740,6 +755,7 @@ def stream(
             if (compat["supportsFinishReason"] and not hasFinishReason) or output.stopReason == "pending":
                 raise RuntimeError("Stream ended without finish_reason")
 
+            stage = "close"
             stream.push(DoneEvent(reason=output.stopReason, message=output))
             stream.end()
         except Exception as error:  # noqa: BLE001 - every failure becomes the stream's error event
@@ -757,9 +773,11 @@ def stream(
             rawMetadata = read_field(read_field(getattr(error, "body", None), "metadata"), "raw")
             if rawMetadata and jsString(rawMetadata) not in output.errorMessage:
                 output.errorMessage += f"\n{jsString(rawMetadata)}"
+            recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:
+            tracker.__exit__(None, None, None)
             if observing:
                 observe("provider_usage", **usageObservation)
             await _openai_sdk._close_client(client)

@@ -46,6 +46,11 @@ from misaka.ai.types import (
     ClassifierResult,
     ClassifierScoreAnswer,
 )
+from misaka.ai.utils.diagnostics import (
+    callProviderCallback,
+    recordProviderFailure,
+    trackProviderRequest,
+)
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.ai.utils.headers import headersToRecord, providerHeadersToRecord
 from misaka.ai.utils.provider_retry import retryProviderRequest
@@ -61,7 +66,7 @@ from misaka.utils.js import (
     jsString,
     nullishCoalesce,
 )
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 _LABEL = "llama.cpp"
 
@@ -254,14 +259,16 @@ class _RequestContext:
     model: ClassifierModel
     root: str
     options: Any
+    stage: str = "prepare_payload"
 
 
 async def _post(request: _RequestContext, path: str, body: Any, observe: bool) -> Any:
     model, root, options = request.model, request.root, request.options
     payload = body
     if observe:
+        request.stage = "prepare_payload"
         onPayload = _option(options, "onPayload")
-        transformed = await maybe_await(onPayload(payload, model)) if onPayload else None
+        transformed = await callProviderCallback("onPayload", onPayload, payload, model)
         if transformed is not None:
             payload = transformed
     headers = (
@@ -288,11 +295,14 @@ async def _post(request: _RequestContext, path: str, body: Any, observe: bool) -
         try:
             async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(None)) as client:
                 try:
+                    request.stage = "connect"
                     next = await cancel_on_abort(
                         client.post(f"{root}{path}", headers=headers, content=jsonStringify(payload)), signal
                     )
                 except httpx.TransportError as error:
                     raise RuntimeError("fetch failed") from error
+                if observe or not next.is_success:
+                    request.stage = "response_headers"
                 if not next.is_success:
                     raise _httpError(next, next.text)
                 return next, jsonParse(next.text)
@@ -312,8 +322,8 @@ async def _post(request: _RequestContext, path: str, body: Any, observe: bool) -
     if observe:
         onResponse = _option(options, "onResponse")
         if onResponse:
-            await maybe_await(
-                onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model)
+            await callProviderCallback(
+                "onResponse", onResponse, {"status": response.status_code, "headers": headersToRecord(response.headers)}, model,
             )
     return json
 
@@ -484,6 +494,9 @@ async def classify(model: ClassifierModel, context: ClassifierContext, options: 
         timestamp=time.time_ns() // 1_000_000,
     )
 
+    request = None
+    tracker = trackProviderRequest(model.provider)
+    tracker.__enter__()
     try:
         context = context if isinstance(context, ClassifierContext) else ClassifierContext.model_validate(context)
         if model.api != "llama-cpp-classify":
@@ -508,7 +521,10 @@ async def classify(model: ClassifierModel, context: ClassifierContext, options: 
         output.answers = {}
         output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
         output.errorMessage = formatProviderError(normalizeProviderError(error), f"{_LABEL} error")
+        recordProviderFailure(output, error, stage=request.stage if request else "prepare_payload")
         return output
+    finally:
+        tracker.__exit__(None, None, None)
 
 
 __all__ = [

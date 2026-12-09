@@ -361,7 +361,7 @@ def tool(con, run, node, *, key, name, description, model, validate, session_dir
                           parameters=model, execute=execute, promptSnippet=description)
 
 
-def review_tools(con, run, node, *, validate, session_file, round=1, forks=False):
+def review_tools(con, run, node, *, validate, session_file, round=1, forks=False, active=None):
     """What a Last Order can do while her plan waits for the user's go-ahead: revise it (each
     call replaces the recorded plan and the run keeps waiting), start it (once the user has
     agreed in conversation), withdraw a follow-up round, or -- a non-root node's first plan only --
@@ -369,6 +369,8 @@ def review_tools(con, run, node, *, validate, session_file, round=1, forks=False
     conversation and to this waiting state only; the driver decides nothing from prose."""
     @contextmanager
     def owner(ctx):
+        if active is not None and not active():
+            raise ValueError("This approval window has closed. Open the current node to review its plan.")
         manager = getattr(ctx, "sessionManager", None)
         path = getattr(manager, "sessionFile", None)
         if not path or os.path.realpath(path) != os.path.realpath(session_file):
@@ -402,10 +404,14 @@ def review_tools(con, run, node, *, validate, session_file, round=1, forks=False
             plan = runs.action(con, run["id"], node["id"], runs.plan_key(round))
             if plan is None:
                 raise ValueError("There is no recorded plan to start; record one with misaka_research_assign first.")
-            runs.replace_action(con, run, node, runs.start_key(round),
-                                {"plan_tool_call_id": plan["tool_call_id"], "summary": payload["summary"]},
-                                session_file=path, tool_call_id=call_id)
-        return {"content": [{"type": "text", "text": "Started: the plan's research cards are being created now."}],
+            key = runs.start_key(round)
+            receipt = runs.action(con, run["id"], node["id"], key)
+            approved = receipt is not None and receipt["payload"].get("plan_tool_call_id") == plan["tool_call_id"]
+            if not (approved and receipt["tool_call_id"] == call_id):
+                runs.record_start_delivery(con, run, node, key, plan, payload["summary"], approved=approved,
+                                           session_file=path, tool_call_id=call_id)
+        text = "The recorded plan already has approval." if approved else "Started: the plan's research cards are being created now."
+        return {"content": [{"type": "text", "text": text}],
                 "details": {"run_id": run["id"], "node_id": node["id"], "action_key": runs.start_key(round)}}
 
     async def withdraw(call_id, raw, _signal, _on_update, ctx):

@@ -1046,8 +1046,9 @@ class SisterRuntime:
                         return
                     if handle.agent.status != "completed":
                         reason = handle.agent.error or "Sister runtime failed"
+                        policy_reason = handle.agent.policy_error or reason
                         retry_stop = handle.agent.retry_stop
-                        if worker.stopped_at_cap(reason, retry_stop=retry_stop):
+                        if worker.stopped_at_cap(policy_reason, retry_stop=retry_stop):
                             if db.back_to_ready(
                                 self.con,
                                 handle.board_id,
@@ -1068,6 +1069,7 @@ class SisterRuntime:
                             generation=handle.generation,
                             claim_lock=handle.claim_lock,
                             retry_stop=retry_stop,
+                            policy_reason=policy_reason,
                         )
                         if changed:
                             await self._notify(handle, token)

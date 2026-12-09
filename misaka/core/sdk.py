@@ -188,6 +188,20 @@ async def createAgentSession(options: CreateAgentSessionOptions | None = None) -
         else explicitSessionManager.getCwd() if explicitSessionManager else os.getcwd()
     )
     agentDir = resolvePath(options["agentDir"]) if options.get("agentDir") else getDefaultAgentDir()
+    sessionManager = explicitSessionManager or SessionManager.create(
+        cwd, getDefaultSessionDir(cwd, options.get("agentDir") and agentDir)
+    )
+    sessionManager.attachWriter()
+    try:
+        return await _buildAgentSession(options, cwd, agentDir, sessionManager)
+    except BaseException:
+        sessionManager.closeWriter()
+        raise
+
+
+async def _buildAgentSession(
+    options: CreateAgentSessionOptions, cwd: str, agentDir: str, sessionManager: SessionManager,
+) -> CreateAgentSessionResult:
     resourceLoader = options.get("resourceLoader")
 
     from misaka.config import home
@@ -199,10 +213,6 @@ async def createAgentSession(options: CreateAgentSessionOptions | None = None) -
     settingsManager = options.get("settingsManager") or SettingsManager.create(cwd, agentDir)
     if options.get("modelProfile"):
         settingsManager.bindModelProfile(options["modelProfile"], modelRuntime)
-    sessionManager = explicitSessionManager or SessionManager.create(
-        cwd, getDefaultSessionDir(cwd, options.get("agentDir") and agentDir)
-    )
-
     if resourceLoader is None:
         resourceLoader = DefaultResourceLoader({"cwd": cwd, "agentDir": agentDir, "settingsManager": settingsManager})
         await resourceLoader.reload()

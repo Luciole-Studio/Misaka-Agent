@@ -48,6 +48,26 @@ async def test_a_full_plan_sent_again_in_the_turn_replaces_the_first(state):
     assert [t["local_id"] for t in runs.action(con, run["id"], root["id"], "plan")["payload"]["tasks"]] == ["a", "b"]
 
 
+@pytest.mark.parametrize("replay", ["approve-1", "duplicate-1"])
+async def test_a_delayed_start_delivery_cannot_approve_the_revised_plan(state, replay):
+    con, run, root = state
+    sf = str(Path(run["workspace"]) / "s.jsonl")
+    runs.set_node(con, root["id"], status="awaiting_approval", session_file=sf)
+    tools = {t.name: t for t in commands.review_tools(con, run, root, session_file=sf, validate=validate)}
+    assign = tools["misaka_research_assign"].execute
+    start = tools["misaka_research_start"].execute
+    await assign("plan-1", first_plan(), None, None, ctx(sf))
+    await start("approve-1", {"summary": "User approved the first plan"}, None, None, ctx(sf))
+    await start("duplicate-1", {"summary": "User approved the first plan"}, None, None, ctx(sf))
+    await assign("plan-2", {**first_plan(), "tasks": [task("a"), task("b")]}, None, None, ctx(sf))
+    assert not runs.plan_started(con, run["id"], root["id"])
+    with pytest.raises(ValueError, match="earlier plan"):
+        await start(replay, {"summary": "User approved the first plan"}, None, None, ctx(sf))
+    assert not runs.plan_started(con, run["id"], root["id"])
+    await start("approve-2", {"summary": "User approved the second plan"}, None, None, ctx(sf))
+    assert runs.action(con, run["id"], root["id"], "start")["payload"]["plan_tool_call_id"] == "plan-2"
+
+
 async def test_a_fork_appended_twice_is_one_fork(state):
     con, run, root = state
     sf = str(Path(run["workspace"]) / "s.jsonl")

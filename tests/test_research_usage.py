@@ -151,10 +151,13 @@ def test_usage_cli_counts_native_fork_seed_only_once(tmp_path, monkeypatch, caps
                 "forked": True, "agentId": task.id, "parentSessionId": task.parent_session_id,
                 "toolUseId": "wrong" if seed_format == "unproven" else task.tool_call_id,
             }), encoding="utf-8")
-        child = SessionManager.open(str(transcript))
-        child.appendMessage({"role": "user", "content": fork.child_message("work"), "timestamp": at_ms})
-        with trace_scope(run["id"], False):
-            child.appendMessage(_call("big", 50, 0.5, at_ms)["message"])
+        child = SessionManager.openWritable(str(transcript))
+        try:
+            child.appendMessage({"role": "user", "content": fork.child_message("work"), "timestamp": at_ms})
+            with trace_scope(run["id"], False):
+                child.appendMessage(_call("big", 50, 0.5, at_ms)["message"])
+        finally:
+            child.closeWriter()
 
         monkeypatch.setattr(app.db, "connect", lambda path: con)
         app._cmd_usage(SimpleNamespace(run=run["id"], limit=10))
@@ -215,9 +218,12 @@ def test_usage_cli_counts_only_the_panel_windows_children_in_each_run(
                     "forked": True, "agentId": task.id, "parentSessionId": task.parent_session_id,
                     "toolUseId": task.tool_call_id,
                 }), encoding="utf-8")
-            child = SessionManager.open(str(transcript))
-            child.appendMessage({"role": "user", "content": fork.child_message("work"), "timestamp": started})
-            child.appendMessage(_call("big", child_cost, child_cost / 100, started)["message"])
+            child = SessionManager.openWritable(str(transcript))
+            try:
+                child.appendMessage({"role": "user", "content": fork.child_message("work"), "timestamp": started})
+                child.appendMessage(_call("big", child_cost, child_cost / 100, started)["message"])
+            finally:
+                child.closeWriter()
             use_legacy_entries(transcript)
 
         add_fork(window, "first", 1_001_500, 100, 50, legacy=True)
@@ -364,14 +370,18 @@ async def test_resume_here_preserves_usage_across_windows(tmp_path, monkeypatch,
             ctx = SimpleNamespace(cwd=str(tmp_path), isIdle=lambda: True, sessionManager=manager,
                                   ui=SimpleNamespace(notify=lambda message, kind: notices.append((message, kind))))
             suffix = " --here" if here else ""
-            await part.commands[0].handler(f"resume {run_id}{suffix}", ctx)
+            manager.attachWriter()
             try:
+                await part.commands[0].handler(f"resume {run_id}{suffix}", ctx)
                 assert notices[-1][1] == "info", notices
                 await asyncio.wait_for(settled.wait(), 5)
                 assert outcomes[-1]["customType"] == "research-clarification", outcomes
                 assert runs.get(con, run_id)["root_session"] == manager.sessionFile
             finally:
-                await part._cleanup({}, ctx)
+                try:
+                    await part._cleanup({}, ctx)
+                finally:
+                    manager.closeWriter()
 
         await resume(b, here=True)
         with closing(tasks.connect(str(board))) as reopened:
@@ -771,10 +781,13 @@ def test_reopened_dedicated_session_does_not_charge_other_usage(tmp_path, monkey
             session.appendMessage(_call("big", 100, 1, stamp)["message"])
         runs.set_state(con, run["id"], root_session=session.getSessionFile())
 
-        reopened = SessionManager.open(session.getSessionFile())
-        reopened.appendMessage(_call("big", 200, 2, stamp)["message"])
-        with trace_scope("other-run", False):
-            reopened.appendMessage(_call("big", 300, 3, stamp)["message"])
+        reopened = SessionManager.openWritable(session.getSessionFile())
+        try:
+            reopened.appendMessage(_call("big", 200, 2, stamp)["message"])
+            with trace_scope("other-run", False):
+                reopened.appendMessage(_call("big", 300, 3, stamp)["message"])
+        finally:
+            reopened.closeWriter()
 
         run = runs.get(con, run["id"])
         assert usage.run_usage(con, run)["total"]["tokens"] == 100

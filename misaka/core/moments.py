@@ -20,7 +20,7 @@ between events it calls the session directly -- ``sendCustomMessage`` through
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -91,6 +91,7 @@ class CoreCommand:
     handler: Callable[..., Any]
     argument_hint: str | None = None
     is_prompt: bool = False
+    request_handler: Callable[[dict[str, Any], Any], Awaitable[Any]] | None = None
 
 
 class Moments:

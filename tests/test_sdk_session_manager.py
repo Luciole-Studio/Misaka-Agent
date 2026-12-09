@@ -72,6 +72,27 @@ async def test_keeps_an_explicit_session_manager_override(dirs: SimpleNamespace)
         session.dispose()
 
 
+async def test_resuming_from_a_snapshot_reloads_under_the_writer_lock(dirs: SimpleNamespace):
+    builder = SessionManager.create(dirs.cwd, dirs.agentDir)
+    builder.appendMessage({"role": "user", "content": "first", "timestamp": 1})
+    path = builder.getSessionFile()
+    snapshot = SessionManager.open(path)
+    builder.appendMessage({"role": "user", "content": "saved after snapshot", "timestamp": 2})
+    options = {"agentDir": dirs.agentDir, "sessionManager": snapshot, "model": getModel("anthropic", "claude-sonnet-4-5")}
+    session = (await createAgentSession(options))["session"]
+    try:
+        assert session.sessionManager is snapshot and snapshot.holdsWriter(path)
+        assert any(read_field(message, "content") == "saved after snapshot" for message in session.messages)
+        with pytest.raises(RuntimeError, match="already open for writing"):
+            await createAgentSession(options)
+        assert snapshot.holdsWriter(path)
+    finally:
+        session.dispose()
+
+    reopened = SessionManager.openWritable(path)
+    reopened.closeWriter()
+
+
 async def test_derives_cwd_from_an_explicit_session_manager_when_cwd_is_omitted(dirs: SimpleNamespace):
     model = getModel("anthropic", "claude-sonnet-4-5")
     assert model

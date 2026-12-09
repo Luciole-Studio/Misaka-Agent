@@ -12,6 +12,7 @@ import os
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,7 @@ from misaka.core.messages import (
     createCompactionSummaryMessage,
     createCustomMessage,
 )
+from misaka.core.session_write_lock import SessionWriteConflictError, SessionWriteLock
 from misaka.utils import atomic
 from misaka.utils.collation import localeCompare
 from misaka.utils.js import jsCall, jsTrim, throwIfAborted
@@ -421,6 +423,164 @@ def buildContextEntries(
     return _context_entries_from_path(buildSessionPath(entries, leaf_id, by_id))
 
 
+def _normalized_diagnostics(value: Any) -> tuple[tuple[Any, ...], ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out = []
+    for item in value:
+        err = read_field(item, "error")
+        details = read_field(item, "details")
+        normalized_details = (
+            tuple(sorted((k, v) for k, v in details.items() if v is not None))
+            if isinstance(details, Mapping)
+            else details
+        )
+        out.append((
+            read_field(item, "type"),
+            read_field(item, "timestamp"),
+            read_field(err, "name") if err is not None else None,
+            read_field(err, "message") if err is not None else None,
+            normalized_details,
+        ))
+    return tuple(out)
+
+
+def _message_identifier(message: Any, field: str, diag_key: str) -> str | None:
+    direct = read_field(message, field)
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    diagnostics = read_field(message, "diagnostics")
+    if isinstance(diagnostics, (list, tuple)):
+        for item in diagnostics:
+            val = read_field(read_field(item, "details"), diag_key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
+def _normalized_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _normalized_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return tuple(_normalized_value(item) for item in value)
+    return value
+
+
+def _normalized_content(value: Any) -> Any:
+    if not isinstance(value, (list, tuple)):
+        return _normalized_value(value)
+    blocks = []
+    for block in value:
+        if hasattr(block, "model_dump"):
+            block = block.model_dump(mode="json", exclude_none=True)
+        if isinstance(block, Mapping):
+            # A missing optional block field is serialized as null by some older clients.
+            # Nested nulls in tool arguments are part of what the assistant actually sent.
+            block = {key: item for key, item in block.items() if item is not None}
+        blocks.append(_normalized_value(block))
+    return tuple(blocks)
+
+
+def _same_failed_assistant_message(candidate: Any, target: Any) -> bool:
+    if _message_role(candidate) != "assistant" or read_field(candidate, "stopReason") != "error":
+        return False
+    # Priority 1: request ID; Priority 2: response ID.
+    # If one side lacks requestId, fall through to check responseId; if no shared ID exists
+    # while either side carried an ID, conservatively return False so distinct turns never merge.
+    saw_one_sided_id = False
+    for id_field, diag_key in (("requestId", "request_id"), ("responseId", "response_id")):
+        c_id = _message_identifier(candidate, id_field, diag_key)
+        t_id = _message_identifier(target, id_field, diag_key)
+        if c_id is not None and t_id is not None:
+            return c_id == t_id
+        if c_id is not None or t_id is not None:
+            saw_one_sided_id = True
+    if saw_one_sided_id:
+        return False
+    # Fallback for legacy records without IDs: require full visible content, timestamp, error, and diagnostics to match.
+    target_ts = read_field(target, "timestamp")
+    if target_ts is None or read_field(candidate, "timestamp") != target_ts:
+        return False
+    return (
+        read_field(candidate, "errorMessage") == read_field(target, "errorMessage")
+        and _normalized_diagnostics(read_field(candidate, "diagnostics"))
+        == _normalized_diagnostics(read_field(target, "diagnostics"))
+        and _normalized_content(read_field(candidate, "content"))
+        == _normalized_content(read_field(target, "content"))
+    )
+
+
+def _message_in_compaction_context(context: list[SessionEntry], target_message: Any) -> bool:
+    for entry in context:
+        if entry.get("type") != "compaction":
+            continue
+        for message in entry.get("contextMessages") or ():
+            if _same_failed_assistant_message(message, target_message):
+                return True
+    return False
+
+
+def buildDisplayEntries(
+    entries: list[SessionEntry],
+    leaf_id: str | None | object = _LEAF_UNSET,
+    by_id: Mapping[str, SessionEntry] | None = None,
+) -> list[SessionEntry]:
+    """Return entries to display in conversation viewers without altering model context."""
+    branch = buildSessionPath(entries, leaf_id, by_id)
+    context = list(_context_entries_from_path(branch))
+    if len(context) < len(branch):
+        # Compaction can prune a failed request from model context while it is still
+        # the final reply the user needs to see in the conversation.
+        last_turn = next(
+            (
+                entry
+                for entry in reversed(branch)
+                if entry.get("type") == "message" and _message_role(entry.get("message")) in {"user", "assistant"}
+            ),
+            None,
+        )
+        last_message = None if last_turn is None else last_turn.get("message")
+        if (
+            last_turn is not None
+            and _message_role(last_message) == "assistant"
+            and read_field(last_message, "stopReason") == "error"
+            and all(entry is not last_turn for entry in context)
+            and not _message_in_compaction_context(context, last_message)
+        ):
+            context.append(last_turn)
+    return context
+
+
+def partitionCompactionDisplayEntries(
+    display_entries: list[SessionEntry],
+    branch: list[SessionEntry],
+) -> tuple[list[SessionEntry], list[SessionEntry]]:
+    """Split non-contextMessages compaction display entries into (before_summary, after_summary).
+
+    Kept messages from before compaction remain before the summary in original order; entries after
+    compaction and any pruned final error restored by ``buildDisplayEntries`` render after the summary.
+    """
+    if not display_entries or read_field(display_entries[0], "type") != "compaction":
+        return display_entries, []
+    compaction_id = read_field(display_entries[0], "id")
+    compaction_index = next(
+        (i for i, entry in enumerate(branch) if read_field(entry, "id") == compaction_id),
+        -1,
+    )
+    if compaction_index < 0:
+        return list(display_entries[1:]), []
+    after_ids = {read_field(entry, "id") for entry in branch[compaction_index + 1 :]}
+    context_ids = {read_field(entry, "id") for entry in _context_entries_from_path(branch)}
+    before, after = [], []
+    for entry in display_entries[1:]:
+        entry_id = read_field(entry, "id")
+        if entry_id in after_ids or entry_id not in context_ids:
+            after.append(entry)
+        else:
+            before.append(entry)
+    return before, after
+
+
 def projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | None) -> list[AgentMessage]:
     messages = sessionEntryToContextMessages(entry)
     if not edit:
@@ -603,9 +763,12 @@ def loadEntriesFromFile(
     *,
     strict: bool = False,
     repair_unterminated: bool = False,
+    writer_lock: SessionWriteLock | None = None,
 ) -> list[FileEntry]:
     """Load a session, optionally terminating a fully validated writable JSONL file."""
     resolved_file_path = normalizePath(file_path)
+    if repair_unterminated and (not strict or writer_lock is None or not writer_lock.holds(resolved_file_path)):
+        raise ValueError("Session tail repair requires its write lock and strict validation.")
     path = Path(resolved_file_path)
     if not path.exists():
         return []
@@ -626,6 +789,7 @@ def loadEntriesFromFile(
             raise InvalidSessionFileError(resolved_file_path, "missing session header")
         return []
     if strict and repair_unterminated and not content.endswith("\n"):
+        require_current_version(entries, resolved_file_path)
         with path.open("ab") as handle:
             handle.write(b"\n")
     return entries
@@ -649,6 +813,14 @@ def findMostRecentSession(session_dir: str, cwd: str | None = None) -> str | Non
     return None
 
 
+def _file_stamp(path: str) -> tuple[int, int, int] | None:
+    try:
+        info = os.stat(path)
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
 class SessionManager:
     def __init__(
         self,
@@ -658,6 +830,10 @@ class SessionManager:
         persist: bool = True,
         newSessionOptions: NewSessionOptions | None = None,
         preloadedFileEntries: list[FileEntry] | None = None,
+        *,
+        readOnly: bool = False,
+        writer_lock: SessionWriteLock | None = None,
+        owns_writer: bool = False,
     ) -> None:
         self.cwd = resolvePath(cwd)
         self.sessionDir = normalizePath(sessionDir)
@@ -670,8 +846,13 @@ class SessionManager:
         self.labelsById: dict[str, str] = {}
         self.labelTimestampsById: dict[str, str] = {}
         self.leafId: str | None = None
+        self._readOnly = readOnly
+        self._writer = writer_lock
+        self._ownsWriter = owns_writer
+        self._controllerAttached = False
+        self._standaloneStamp: tuple[int, int, int] | None = None
 
-        if self.persist and self.sessionDir and not os.path.exists(self.sessionDir):
+        if self.persist and not readOnly and self.sessionDir and not os.path.exists(self.sessionDir):
             os.makedirs(self.sessionDir, mode=0o700, exist_ok=True)
 
         if sessionFile:
@@ -696,60 +877,176 @@ class SessionManager:
 
     def setSessionFile(self, sessionFile: str) -> None:
         """Switch to a different session file (used for resume and branching)"""
-        self._setSessionFile(sessionFile)
+        path = os.path.realpath(resolvePath(sessionFile))
+        if not os.path.exists(path):
+            self._resetSession(None, path)
+            return
+        if self._writer is None or self.holdsWriter(path):
+            self._setSessionFile(path)
+            return
+        writer = SessionWriteLock.acquire(path)
+        try:
+            self._setSessionFile(path, writer_lock=writer)
+        except BaseException:
+            writer.close()
+            raise
+        self._replaceWriter(writer, owns=True)
 
-    def _setSessionFile(self, sessionFile: str, preloadedFileEntries: list[FileEntry] | None = None) -> None:
-        self.sessionFile = resolvePath(sessionFile)
-        if os.path.exists(self.sessionFile):
-            self.fileEntries = (
+    def _setSessionFile(
+        self, sessionFile: str, preloadedFileEntries: list[FileEntry] | None = None, *,
+        writer_lock: SessionWriteLock | None = None,
+    ) -> None:
+        path = resolvePath(sessionFile)
+        if preloadedFileEntries is not None or os.path.exists(path):
+            writer = writer_lock or self.writerFor(path)
+            entries = (
                 preloadedFileEntries
                 if preloadedFileEntries is not None
-                else loadEntriesFromFile(self.sessionFile, strict=True, repair_unterminated=True)
+                else loadEntriesFromFile(path, strict=True, repair_unterminated=writer is not None, writer_lock=writer)
             )
-            if not self.fileEntries:
-                raise InvalidSessionFileError(self.sessionFile)
+            if not entries:
+                raise InvalidSessionFileError(path)
 
-            header = next((entry for entry in self.fileEntries if entry.get("type") == "session"), None)
+            require_current_version(entries, path)
+            self.sessionFile = path
+            self.fileEntries = entries
+            header = entries[0]
             self.sessionId = (
                 str(header.get("id"))
                 if isinstance(header, dict) and header.get("id")
                 else createSessionId()
             )
-            require_current_version(self.fileEntries, self.sessionFile)
             self._buildIndex()
             self.flushed = True
+            self._standaloneStamp = _file_stamp(path) if self.persist and not self._readOnly and writer is None else None
             return
 
-        explicit_path = self.sessionFile
-        self.newSession()
-        self.sessionFile = explicit_path
+        if writer_lock is not None or self.holdsWriter(path):
+            raise FileNotFoundError(path)
+        self._resetSession(None, path)
 
     def newSession(self, options: NewSessionOptions | None = None) -> str | None:
+        return self._resetSession(options)
+
+    def _resetSession(self, options: NewSessionOptions | None, explicit_path: str | None = None) -> str | None:
         if options is not None and options.id is not None:
             assertValidSessionId(options.id)
-        self.sessionId = options.id if options is not None and options.id is not None else createSessionId()
+        session_id = options.id if options is not None and options.id is not None else createSessionId()
         timestamp = _iso_now()
         header: SessionHeader = {
             "type": "session",
             "version": CURRENT_SESSION_VERSION,
-            "id": self.sessionId,
+            "id": session_id,
             "timestamp": timestamp,
             "cwd": self.cwd,
         }
         if options is not None and options.parentSession is not None:
             header["parentSession"] = options.parentSession
 
-        self.fileEntries = [header]
-        self.byId.clear()
-        self.labelsById.clear()
-        self.labelTimestampsById.clear()
-        self.leafId = None
-        self.flushed = False
-
+        path = explicit_path
         if self.persist:
             file_timestamp = timestamp.replace(":", "-").replace(".", "-")
-            self.sessionFile = os.path.join(self.getSessionDir(), f"{file_timestamp}_{self.sessionId}.jsonl")
+            path = path or os.path.join(self.getSessionDir(), f"{file_timestamp}_{session_id}.jsonl")
+        # For an unpublished session, the first disk write takes a short lock.
+        # A running controller reserves its next path before leaving the old one.
+        writer = SessionWriteLock.acquire(path) if path and self._writer and not self.holdsWriter(path) else None
+        self.sessionId = session_id
+        self.sessionFile = path
+        self.fileEntries = [header]
+        self._buildIndex()
+        self.flushed = False
+        self._readOnly = False
+        self._standaloneStamp = None
+        if writer is not None:
+            self._replaceWriter(writer, owns=True)
         return self.sessionFile
+
+    def writerFor(self, path: str) -> SessionWriteLock | None:
+        return self._writer if self._writer is not None and self._writer.holds(resolvePath(path)) else None
+
+    def holdsWriter(self, path: str) -> bool:
+        return self.writerFor(path) is not None
+
+    def _replaceWriter(self, writer: SessionWriteLock, *, owns: bool) -> None:
+        if self._ownsWriter and self._writer is not None and self._writer is not writer:
+            self._writer.close()
+        self._writer, self._ownsWriter, self._readOnly = writer, owns, False
+
+    def reserveWriter(self) -> None:
+        """Prepare a writable session before its controller reads or publishes it."""
+        path = self.sessionFile
+        if not self.persist or path is None:
+            return
+        if self._controllerAttached:
+            raise SessionWriteConflictError(path)
+        if self._writer is not None:
+            if not self.holdsWriter(path):
+                raise SessionWriteConflictError(path, "Session write lock was closed or no longer matches")
+            return
+        path = os.path.realpath(path)
+        writer = SessionWriteLock.acquire(path)
+        try:
+            if self.flushed:
+                if not os.path.isfile(path):
+                    raise FileNotFoundError(path)
+                self._setSessionFile(path, writer_lock=writer)
+            elif os.path.exists(path):
+                raise SessionWriteConflictError(path, "Session file was created by another writer")
+            self._replaceWriter(writer, owns=True)
+        except BaseException:
+            writer.close()
+            raise
+
+    def attachWriter(self) -> None:
+        self.reserveWriter()
+        self._controllerAttached = self.persist
+
+    def transferWriter(self, replacement: SessionManager) -> bool:
+        """Hand the original window's lock to an already validated reload of it."""
+        if self._writer is None or self._writer is not replacement._writer:
+            return False
+        replacement._ownsWriter, self._ownsWriter = self._ownsWriter, False
+        return True
+
+    def reloadWriter(self) -> None:
+        if self.sessionFile is not None and self.holdsWriter(self.sessionFile):
+            self._setSessionFile(self.sessionFile)
+
+    def clearedCopy(self) -> SessionManager:
+        """Build a fresh controller snapshot for the same transcript and session ID."""
+        manager = SessionManager.inMemory(self.cwd)
+        manager.sessionId = self.sessionId
+        manager.fileEntries[0]["id"] = self.sessionId
+        manager.persist = self.persist
+        manager.sessionDir = self.sessionDir
+        manager.sessionFile = self.sessionFile
+        manager._writer = self._writer
+        return manager
+
+    def closeWriter(self) -> None:
+        try:
+            if self._ownsWriter and self._writer is not None:
+                self._writer.close()
+        finally:
+            self._writer, self._ownsWriter, self._controllerAttached = None, False, False
+            self._readOnly = self.persist
+
+    @contextmanager
+    def _writeAccess(self, path: str) -> Iterator[None]:
+        if self._readOnly:
+            raise ValueError(f"Session is open read-only: {path}. Use the writable session opener.")
+        if self._writer is not None:
+            if not self._writer.holds(path):
+                raise SessionWriteConflictError(path, "Session write lock was closed or no longer matches")
+            yield
+            return
+        # Standalone builders have no controller. Serialize the disk write and
+        # refuse a stale builder if a controller has since changed its file.
+        with SessionWriteLock.acquire(path):
+            if _file_stamp(path) != self._standaloneStamp:
+                raise SessionWriteConflictError(path, "Session changed since it was read")
+            yield
+            self._standaloneStamp = _file_stamp(path)
 
     def _buildIndex(self) -> None:
         self.byId.clear()
@@ -780,7 +1077,8 @@ class SessionManager:
     def _rewriteFile(self) -> None:
         if not self.persist or not self.sessionFile:
             return
-        atomic.write_text(self.sessionFile, _dump_jsonl(self.fileEntries), mode=0o600)
+        with self._writeAccess(self.sessionFile):
+            atomic.write_text(self.sessionFile, _dump_jsonl(self.fileEntries), mode=0o600)
 
     def isPersisted(self) -> bool:
         return self.persist
@@ -811,20 +1109,15 @@ class SessionManager:
         if not self.persist or not self.sessionFile:
             return self.flushed
 
+        if not self.flushed and not self._hasConversation() and not _entry_starts_transcript(entry):
+            return False
         serialized_entry = _dump_json(entry)
-
-        if not self.flushed:
-            if not self._hasConversation() and not _entry_starts_transcript(entry):
-                return False
-            payload = f"{_dump_jsonl(self.fileEntries)}{serialized_entry}\n"
-            atomic.write_text(self.sessionFile, payload, mode=0o600)
-            return True
-
-        if not os.path.exists(self.sessionFile):
-            atomic.write_text(self.sessionFile, f"{serialized_entry}\n", mode=0o600)
-        else:
-            with Path(self.sessionFile).open("a", encoding="utf-8") as handle:
-                handle.write(f"{serialized_entry}\n")
+        with self._writeAccess(self.sessionFile):
+            if not self.flushed or not os.path.exists(self.sessionFile):
+                atomic.write_text(self.sessionFile, f"{_dump_jsonl(self.fileEntries)}{serialized_entry}\n", mode=0o600)
+            else:
+                with Path(self.sessionFile).open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(f"{serialized_entry}\n")
         return True
 
     def _appendEntry(self, entry: SessionEntry) -> None:
@@ -1091,6 +1384,9 @@ class SessionManager:
     def buildContextEntries(self) -> list[SessionEntry]:
         return buildContextEntries(self.getEntries(), self.leafId, self.byId)
 
+    def buildDisplayEntries(self) -> list[SessionEntry]:
+        return buildDisplayEntries(self.getEntries(), self.leafId, self.byId)
+
     def buildSessionProjection(self) -> SessionProjection:
         return buildSessionProjection(self.getEntries(), self.leafId, self.byId)
 
@@ -1258,9 +1554,24 @@ class SessionManager:
 
         candidate = [header, *path_without_labels, *label_entries]
         flush = self.persist and any(_entry_starts_transcript(entry) for entry in candidate)
-        if flush:
-            # Do the fallible work before replacing the original session owner/state.
-            atomic.write_text(new_session_file, _dump_jsonl(candidate), mode=0o600)
+        if self.persist:
+            if flush:
+                os.makedirs(self.getSessionDir(), mode=0o700, exist_ok=True)
+            if flush or self._writer is not None:
+                writer = SessionWriteLock.acquire(new_session_file)
+                try:
+                    if os.path.exists(new_session_file):
+                        raise FileExistsError(new_session_file)
+                    if flush:
+                        atomic.write_text(new_session_file, _dump_jsonl(candidate), mode=0o600)
+                        self._standaloneStamp = _file_stamp(new_session_file)
+                    if self._writer is not None:
+                        self._replaceWriter(writer, owns=True)
+                finally:
+                    if self._writer is not writer:
+                        writer.close()
+            if not flush:
+                self._standaloneStamp = None
 
         self.fileEntries = candidate
         self.sessionId = new_session_id
@@ -1268,6 +1579,7 @@ class SessionManager:
             self.sessionFile = new_session_file
         self._buildIndex()
         self.flushed = flush
+        self._readOnly = False
         return new_session_file if self.persist else None
 
     @classmethod
@@ -1282,18 +1594,44 @@ class SessionManager:
         sessionDir: str | None = None,
         cwdOverride: str | None = None,
     ) -> SessionManager:
-        resolved_path = resolvePath(path)
+        """Read a persisted session without reserving its writer or repairing its tail."""
+        return cls._openFile(resolvePath(path), sessionDir, cwdOverride)
+
+    @classmethod
+    def openWritable(
+        cls, path: str, sessionDir: str | None = None, cwdOverride: str | None = None, *,
+        writer_lock: SessionWriteLock | None = None, take_lock: bool = False,
+    ) -> SessionManager:
+        """Open as the sole writer, or use the caller's reserved lock for this path."""
+        resolved = os.path.realpath(resolvePath(path))
+        if not os.path.isfile(resolved):
+            raise FileNotFoundError(f"Session file not found: {resolved}")
+        owns = writer_lock is None or take_lock
+        writer = SessionWriteLock.acquire(resolved) if writer_lock is None else writer_lock
+        try:
+            return cls._openFile(resolved, sessionDir, cwdOverride, writer=writer, owns_writer=owns)
+        except BaseException:
+            if writer_lock is None:
+                writer.close()
+            raise
+
+    @classmethod
+    def _openFile(
+        cls, resolved_path: str, sessionDir: str | None, cwdOverride: str | None, *,
+        writer: SessionWriteLock | None = None, owns_writer: bool = False,
+    ) -> SessionManager:
         if not os.path.isfile(resolved_path):
             raise FileNotFoundError(f"Session file not found: {resolved_path}")
-        entries = loadEntriesFromFile(resolved_path, strict=True)
-        header = next((entry for entry in entries if entry.get("type") == "session"), None)
-        cwd = (
-            cwdOverride
-            if cwdOverride is not None
-            else (str(header.get("cwd")) if isinstance(header, dict) and isinstance(header.get("cwd"), str) else os.getcwd())
+        entries = loadEntriesFromFile(
+            resolved_path, strict=True, repair_unterminated=writer is not None, writer_lock=writer,
         )
+        if not entries:
+            raise FileNotFoundError(f"Session file not found: {resolved_path}")
+        saved_cwd = entries[0].get("cwd")
+        cwd = cwdOverride if cwdOverride is not None else saved_cwd if isinstance(saved_cwd, str) else os.getcwd()
         directory = normalizePath(sessionDir) if sessionDir else str(Path(resolved_path).parent)
-        return cls(cwd, directory, resolved_path, True)
+        return cls(cwd, directory, resolved_path, preloadedFileEntries=entries,
+                   readOnly=writer is None, writer_lock=writer, owns_writer=owns_writer)
 
     @classmethod
     def openInMemory(
@@ -1350,7 +1688,7 @@ class SessionManager:
         directory = normalizePath(sessionDir) if sessionDir else getDefaultSessionDir(cwd)
         most_recent = findMostRecentSession(directory, cwd=cwd)
         if most_recent:
-            return cls(cwd, directory, most_recent, True)
+            return cls.openWritable(most_recent, directory, cwd)
         return cls(cwd, directory, None, True)
 
     @classmethod
@@ -1406,8 +1744,12 @@ class SessionManager:
         # interrupted halfway (Ctrl-C, crash, disk full) leaves a truncated JSONL under the
         # real name that loads as a valid session next time. Write a temp file in the same
         # directory, then os.replace, which is atomic on one filesystem.
-        atomic.write_text(new_session_file, _dump_jsonl([header, *copied_entries]), mode=0o600)
-        return cls(resolved_target_cwd, directory, new_session_file, True)
+        entries = [header, *copied_entries]
+        with SessionWriteLock.acquire(new_session_file):
+            if os.path.exists(new_session_file):
+                raise FileExistsError(new_session_file)
+            atomic.write_text(new_session_file, _dump_jsonl(entries), mode=0o600)
+            return cls(resolved_target_cwd, directory, new_session_file, preloadedFileEntries=entries)
 
     @classmethod
     async def list(
@@ -1821,7 +2163,9 @@ __all__ = [
     "ThinkingLevelChangeEntry",
     "assertValidSessionId",
     "buildContextEntries",
+    "buildDisplayEntries",
     "buildSessionContext",
+    "partitionCompactionDisplayEntries",
     "sessionEntryToContextMessages",
     "sessions_root_of",
 ]

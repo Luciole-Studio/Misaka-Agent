@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import errno
 import logging
+import math
 import os
 import signal
 import socket
 import subprocess
 import time
 from dataclasses import dataclass
+from typing import Literal, NamedTuple
 
 import psutil
 
@@ -24,6 +26,13 @@ _SELF_IDENTITY: str | None = None
 class ProcessToken:
     pid: int
     created: float
+
+
+class ProcessLiveness(NamedTuple):
+    alive: bool
+    reason: str
+    exit_kind: Literal["gone", "reused"] | None = None
+    reuse_times: tuple[float, float] | None = None
 
 
 def identity(pid: int | None) -> str | None:
@@ -53,7 +62,7 @@ def identity(pid: int | None) -> str | None:
 def _identity_parts(value: str | None) -> tuple[str, str, float | None] | None:
     """``(host, pid, start)`` of an identity string; ``start`` is None when it is not a number
     (the ``ps lstart`` fallback), in which case only exact equality counts."""
-    if not value:
+    if not isinstance(value, str):
         return None
     host, sep, rest = value.partition(":")
     pid, sep2, started = rest.partition(":")
@@ -78,35 +87,49 @@ def same_identity(a: str | None, b: str | None, tolerance: float = IDENTITY_TOLE
     return abs(left[2] - right[2]) <= tolerance
 
 
-def explain_liveness(pid: int | None, expected: str | None) -> tuple[bool, str]:
-    """``identity_is_alive`` with its reason: what the check saw, in words a log can carry.
-
-    2026-09-18 (B20/B33): a three-hour-old daemon judged every session dead and a same-age
-    driver's node processes found their own claims "superseded", while fresh processes
-    computing the same identities agreed with each other. The verdicts left no trace of
-    *why*, so the mechanism could not be pinned before the restart cleared it. Every
-    verdict that is not "the PID is gone" now says what it compared.
-    """
+def observe_liveness(pid: int | None, expected: str | None) -> ProcessLiveness:
+    """Distinguish a confirmed local exit or a reused PID from uncertain evidence."""
     if not pid or not expected:
-        return False, "no pid or no recorded identity"
+        return ProcessLiveness(False, "no pid or no recorded identity")
+    recorded = _identity_parts(expected)
+    local_pid = (socket.gethostname(), str(pid))
+    # A caller can record only host:PID when the process start time is unreadable.
+    local = type(pid) is int and pid > 0 and (
+        recorded[:2] == local_pid if recorded else expected == ":".join(local_pid)
+    )
     current = identity(pid)
     if current is None:
         try:
             exists = psutil.pid_exists(int(pid))
         except ValueError:
-            return False, f"pid {pid!r} is not a number"
-        return exists, ("identity unreadable, pid exists" if exists else "pid gone")
+            return ProcessLiveness(False, f"pid {pid!r} is not a number")
+        if exists:
+            return ProcessLiveness(True, "identity unreadable, pid exists")
+        return ProcessLiveness(False, "pid gone", "gone" if local else None)
     if not same_identity(current, expected):
-        return False, f"identity mismatch: recorded {expected!r}, now {current!r}"
+        actual = _identity_parts(current)
+        reused = (
+            local and recorded and actual and actual[:2] == local_pid
+            and recorded[2] is not None and actual[2] is not None and math.isfinite(actual[2])
+            and 0 < recorded[2] < actual[2] - IDENTITY_TOLERANCE_SECONDS
+        )
+        return ProcessLiveness(False, f"identity mismatch: recorded {expected!r}, now {current!r}",
+                               "reused" if reused else None, (recorded[2], actual[2]) if reused else None)
     try:
         status = psutil.Process(int(pid)).status()
     except psutil.NoSuchProcess:
-        return False, "pid gone"
+        return ProcessLiveness(False, "pid gone", "gone" if local else None)
     except (psutil.AccessDenied, ValueError) as error:
-        return False, f"status unreadable ({type(error).__name__}: {error})"
+        return ProcessLiveness(False, f"status unreadable ({type(error).__name__}: {error})")
     if status in {psutil.STATUS_DEAD, psutil.STATUS_ZOMBIE}:
-        return False, f"status {status}"
-    return True, "alive"
+        return ProcessLiveness(False, f"status {status}", "gone" if local else None)
+    return ProcessLiveness(True, "alive")
+
+
+def explain_liveness(pid: int | None, expected: str | None) -> tuple[bool, str]:
+    """Return the liveness verdict and the evidence used in runtime logs."""
+    observed = observe_liveness(pid, expected)
+    return observed.alive, observed.reason
 
 
 def _self_check() -> None:
