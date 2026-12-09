@@ -163,6 +163,25 @@ def test_displayed_request_error_reaches_tree_selector_and_subagent():
     assert tree.getEntryCopyText(node) == expected
 
 
+def test_displayed_request_error_reaches_the_reading_engine():
+    from types import SimpleNamespace
+
+    from misaka.ai.utils.diagnostics import (
+        displayedRequestError,
+        recordEmptyProviderFailureDiagnostic,
+    )
+    from misaka.extensions.reading.engine import _stop_reason
+
+    message = createAssistantMessage([], stopReason="error")
+    message.errorMessage = ""
+    recordEmptyProviderFailureDiagnostic(message, TimeoutError(""))
+    expected = "TimeoutError"
+    assert displayedRequestError(message) == expected
+
+    dumped = message.model_dump()
+    assert _stop_reason(SimpleNamespace(messages=[dumped])) == f"the provider reported: {expected}"
+
+
 async def test_agent_run_failure_and_turn_end_preserve_empty_exception_name():
     from misaka.agent.agent import Agent
     from misaka.ai.types import Model
