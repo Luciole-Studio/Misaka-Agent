@@ -345,6 +345,10 @@ def test_core_tool_schemas_unchanged_and_product_guidance(tmp_path):
         definition = tools._definition(schema, str(tmp_path))
         contract = _contract(schema["parameters"])
         contract.get("properties", {}).get("role", {}).pop("enum", None)
+        if schema["name"] in tools._ROOT_COMBINATOR_TOOLS:
+            # OpenAI rejects root combinators, so these tools drop them on purpose.
+            for key in tools._TOP_LEVEL_FORBIDDEN_SCHEMA_KEYS:
+                contract.pop(key, None)
         assert _contract(definition.parameters) == contract
         for key, spec in schema["parameters"].get("properties", {}).items():
             if "description" in spec:
