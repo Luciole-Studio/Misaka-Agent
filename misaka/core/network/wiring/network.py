@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import secrets
+import sys
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -1215,11 +1216,19 @@ def _convert_profile_files(root: str, sid: str, targets: tuple[str, ...]) -> str
 def _convert_profile_file_utf8(fpath: str, filename: str, original: bytes, text: str) -> str | None:
     from misaka.utils import atomic
 
-    # Do not overwrite an edit observed between preflight and this replacement.
+    changed = f"Refused to convert {filename}: it changed after validation. Read it again before converting."
     try:
-        if _read_conversion_source(fpath) != original:
-            return f"Refused to convert {filename}: it changed after validation. Read it again before converting."
-        atomic.write_text(fpath, text)
+        if sys.platform == "win32":
+            from misaka.utils.windows_security import rewrite_profile_file
+
+            written, reason = rewrite_profile_file(fpath, original, text)
+            if not written:
+                return changed if reason == "changed" else f"Could not convert {filename}: {reason}"
+        else:
+            # Do not overwrite an edit observed between preflight and this replacement.
+            if _read_conversion_source(fpath) != original:
+                return changed
+            atomic.write_text(fpath, text)
     except PermissionError:
         return f"Permission denied converting {filename}."
     except (OSError, ValueError):

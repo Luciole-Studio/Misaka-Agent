@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import locale
 import os
 import re
 import stat
-import subprocess
 import sys
 from pathlib import Path
 
@@ -15,6 +13,7 @@ _FILE_READ_DATA = 0x1
 _FILE_WRITE_DATA = 0x2
 _DELETE = 0x10000
 _PROFILE_SAVE_ACCESS = _FILE_READ_DATA | _FILE_WRITE_DATA | _DELETE
+_FILE_SHARE_READ = 0x1
 _FILE_SHARE_ALL = 0x1 | 0x2 | 0x4  # READ, WRITE, DELETE
 _OPEN_EXISTING = 3
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
@@ -211,7 +210,7 @@ def _windows_has_explicit_deny(path: Path, sid: str) -> bool | None:
 
 
 def windows_acl_grant_blocker(path: Path, sid: str, *, directory: bool) -> str | None:
-    """Require a readable ACL because icacls /grant can remove deny entries for the same SID."""
+    """Require a readable ACL because a grant can remove deny entries for the same SID."""
     kind = "dir" if directory else "file"
     if acl_target_state(path)[0] != kind:
         return "无法核实 Windows 权限修复目标，请检查路径后重试。"
@@ -289,41 +288,71 @@ def acl_target_state(path: str | os.PathLike[str]) -> tuple[str, str]:
     return state, str(error) if error else ""
 
 
-def resolve_icacls() -> str | None:
-    """Resolve the system utility once so direct repair and UAC launch the same executable.
+def elevated_grant_command(
+    path: str | os.PathLike[str], sid: str, real_home: str | os.PathLike[str], *, directory: bool,
+) -> list[str] | None:
+    """Argv for the elevated step: our own helper, which grants by handle instead of by path.
 
-    Only the Windows system directory is accepted: the elevated launch runs whatever this returns,
-    so an ``icacls.exe`` planted earlier on PATH must never be picked up.
+    Nothing here is resolved from PATH or ``SystemRoot``; the helper is the file next to this
+    module and runs under the interpreter that is already executing Misaka.
     """
-    directory = _windows_system_directory()
-    if not directory:
+    if sys.platform != "win32" or not is_valid_windows_sid(sid):
         return None
-    candidate = Path(directory, "icacls.exe")
-    return str(candidate) if probe_path_state(candidate)[0] == "file" else None
+    helper = Path(__file__).resolve().with_name("windows_acl_apply.py")
+    executable = sys.executable
+    if not executable or probe_path_state(executable)[0] != "file" or probe_path_state(helper)[0] != "file":
+        return None
+    return [
+        executable, str(helper), os.path.normpath(path), sid, os.path.normpath(real_home),
+        "dir" if directory else "file",
+    ]
 
 
-def _windows_system_directory() -> str | None:
-    """The real system directory, read from the OS rather than from ``SystemRoot`` or PATH."""
-    if sys.platform != "win32":
-        return None
+def _query_session_text(query, free_memory, session: int, info_class: int) -> str | None:
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    system_directory = kernel32.GetSystemDirectoryW
-    system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
-    system_directory.restype = wintypes.UINT
-    buffer = ctypes.create_unicode_buffer(260)
-    length = system_directory(buffer, len(buffer))
-    if not length or length >= len(buffer):
+    pointer, returned = wintypes.LPWSTR(), wintypes.DWORD(0)
+    if not query(None, session, info_class, ctypes.byref(pointer), ctypes.byref(returned)):
         return None
-    return buffer.value or None
+    try:
+        return pointer.value
+    finally:
+        free_memory(ctypes.cast(pointer, wintypes.LPVOID))
 
 
-def interactive_windows_user_sid() -> str | None:
-    """The SID of the account signed in at the console session, or None when there is none."""
+def _lookup_account_sid(advapi32, kernel32, account: str) -> str | None:
+    import ctypes
+    from ctypes import wintypes
+
+    lookup = advapi32.LookupAccountNameW
+    lookup.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPVOID, ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+    ]
+    lookup.restype = wintypes.BOOL
+    sid_size, domain_size, sid_use = wintypes.DWORD(0), wintypes.DWORD(0), wintypes.DWORD(0)
+    lookup(None, account, None, ctypes.byref(sid_size), None, ctypes.byref(domain_size), ctypes.byref(sid_use))
+    if not sid_size.value:
+        return None
+    sid_buffer = ctypes.create_string_buffer(sid_size.value)
+    domain = ctypes.create_unicode_buffer(domain_size.value or 1)
+    if not lookup(
+        None, account, sid_buffer, ctypes.byref(sid_size), domain, ctypes.byref(domain_size), ctypes.byref(sid_use),
+    ):
+        return None
+    return _windows_sid_text(advapi32, kernel32, ctypes.cast(sid_buffer, ctypes.c_void_p).value)
+
+
+def console_windows_user_sid() -> tuple[str | None, str]:
+    """The SID of the account signed in at the console session, and why it may be missing.
+
+    ``no-session`` means Windows reports no console session at all. ``unverified`` means a session
+    exists but its account could not be resolved, which must not be read as "nobody is signed
+    in": an elevated process would then grant rights to whichever account it happens to run as.
+    """
     if sys.platform != "win32":
-        return None
+        return None, "no-session"
     import ctypes
     from ctypes import wintypes
 
@@ -335,11 +364,11 @@ def interactive_windows_user_sid() -> str | None:
         query = wtsapi32.WTSQuerySessionInformationW
         free_memory = wtsapi32.WTSFreeMemory
     except (AttributeError, OSError):
-        return None
+        return None, "unverified"
 
     session = kernel32.WTSGetActiveConsoleSessionId()
     if session == 0xFFFFFFFF:  # no console session is attached
-        return None
+        return None, "no-session"
 
     query.argtypes = [
         wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
@@ -349,33 +378,20 @@ def interactive_windows_user_sid() -> str | None:
     free_memory.argtypes = [wintypes.LPVOID]
     free_memory.restype = None
 
-    name_pointer, returned = wintypes.LPWSTR(), wintypes.DWORD(0)
-    if not query(None, session, 5, ctypes.byref(name_pointer), ctypes.byref(returned)):  # WTSUserName
-        return None
-    try:
-        name = name_pointer.value
-    finally:
-        free_memory(ctypes.cast(name_pointer, wintypes.LPVOID))
+    name = _query_session_text(query, free_memory, session, 5)  # WTSUserName
+    domain = _query_session_text(query, free_memory, session, 7)  # WTSDomainName
     if not name:
-        return None
+        return None, "unverified"
+    # WTSUserName alone cannot tell CORP\alice from a local alice, and LookupAccountNameW
+    # resolves local accounts first.
+    account = f"{domain}\\{name}" if domain else name
+    sid = _lookup_account_sid(advapi32, kernel32, account)
+    return (sid, "ok") if sid else (None, "unverified")
 
-    lookup = advapi32.LookupAccountNameW
-    lookup.argtypes = [
-        wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPVOID, ctypes.POINTER(wintypes.DWORD),
-        wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
-    ]
-    lookup.restype = wintypes.BOOL
-    sid_size, domain_size, sid_use = wintypes.DWORD(0), wintypes.DWORD(0), wintypes.DWORD(0)
-    lookup(None, name, None, ctypes.byref(sid_size), None, ctypes.byref(domain_size), ctypes.byref(sid_use))
-    if not sid_size.value:
-        return None
-    sid_buffer = ctypes.create_string_buffer(sid_size.value)
-    domain = ctypes.create_unicode_buffer(domain_size.value or 1)
-    if not lookup(
-        None, name, sid_buffer, ctypes.byref(sid_size), domain, ctypes.byref(domain_size), ctypes.byref(sid_use),
-    ):
-        return None
-    return _windows_sid_text(advapi32, kernel32, ctypes.cast(sid_buffer, ctypes.c_void_p).value)
+
+def interactive_windows_user_sid() -> str | None:
+    """The SID of the account signed in at the console session, or None when there is none."""
+    return console_windows_user_sid()[0]
 
 
 def repair_target_sid() -> tuple[str | None, str]:
@@ -388,8 +404,13 @@ def repair_target_sid() -> tuple[str | None, str]:
     token_sid = current_windows_user_sid()
     if not is_valid_windows_sid(token_sid):
         return None, "Could not determine a valid Windows user SID."
-    interactive_sid = interactive_windows_user_sid()
-    if interactive_sid is not None and interactive_sid != token_sid:
+    console_sid, status = console_windows_user_sid()
+    if status == "unverified":
+        return None, (
+            "无法核实当前登录的 Windows 账号，已拒绝修改权限。"
+            "请在普通终端中用自己的账号重新打开 Misaka 后重试。"
+        )
+    if status == "ok" and console_sid != token_sid:
         return None, (
             "当前进程以另一个 Windows 账号运行，权限会授给错误的账号。请用你自己的账号重新打开 Misaka，"
             "或用自己的凭据通过管理员确认框，再运行权限修复。"
@@ -397,26 +418,12 @@ def repair_target_sid() -> tuple[str | None, str]:
     return token_sid, ""
 
 
-def build_icacls_grant_args(path: str | os.PathLike[str], sid: str, *, directory: bool = True) -> list[str]:
-    """Grant this object Modify, inheritable only for directories."""
-    if not is_valid_windows_sid(sid):
-        raise ValueError(f"Invalid Windows SID: {sid!r}")
-    rights = "(OI)(CI)M" if directory else "M"
-    # A single-object grant must surface its exit code. /C can return 0 after access denied.
-    return [os.path.normpath(path), "/grant", f"*{sid}:{rights}", "/Q", "/L"]
+def heal_windows_acl(path: str | os.PathLike[str], *, real_home: str | None = None) -> tuple[bool, str]:
+    """Grant the current Windows user modify rights on one verified path.
 
-
-def _decode_icacls_output(data: bytes) -> str:
-    for encoding in dict.fromkeys(("utf-8", "mbcs", locale.getpreferredencoding(False))):
-        try:
-            return data.decode(encoding).strip()
-        except (UnicodeError, LookupError):
-            continue
-    return data.decode("utf-8", errors="replace").strip()
-
-
-def heal_windows_acl(path: str | os.PathLike[str]) -> tuple[bool, str]:
-    """Grant the current Windows user modify rights on one verified path."""
+    ``real_home`` makes the grant refuse an object that resolves outside MISAKA home; pass it
+    whenever the path was not validated by the caller in this very process.
+    """
     if sys.platform != "win32" or not path:
         return True, ""
     state, reason = acl_target_state(path)
@@ -429,31 +436,98 @@ def heal_windows_acl(path: str | os.PathLike[str]) -> tuple[bool, str]:
         return False, sid_error
     if blocker := windows_acl_grant_blocker(Path(path), sid, directory=state == "dir"):
         return False, blocker
-    executable = resolve_icacls()
-    if executable is None:
-        return False, "Could not locate the Windows icacls.exe utility."
-    cmd = [executable, *build_icacls_grant_args(path, sid, directory=state == "dir")]
+    from misaka.utils.windows_acl_apply import apply_grant
+
+    code, message = apply_grant(str(path), sid, real_home, directory=state == "dir")
+    return (True, "") if code == 0 else (False, message or f"权限写入失败（代码 {code}）。")
+
+
+def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: str) -> tuple[bool, str]:
+    """Replace a profile file's content unless it changed, without letting an edit slip in.
+
+    Reading, comparing and replacing by path leaves a window in which an editor saves a newer
+    version and the replacement overwrites it; reading the file back afterwards only shows what
+    was just written. Holding the file open without write sharing closes that window: an editor
+    saving meanwhile gets a sharing violation instead of losing its edit, and the content is
+    checked through the very handle that performs the rewrite.
+    """
+    if sys.platform != "win32":
+        return False, "rewrite_profile_file is only available on Windows."
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    read_file = kernel32.ReadFile
+    read_file.argtypes = [
+        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+    ]
+    read_file.restype = wintypes.BOOL
+    write_file = kernel32.WriteFile
+    write_file.argtypes = [
+        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+    ]
+    write_file.restype = wintypes.BOOL
+    seek = kernel32.SetFilePointerEx
+    seek.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.POINTER(ctypes.c_longlong), wintypes.DWORD]
+    seek.restype = wintypes.BOOL
+    truncate = kernel32.SetEndOfFile
+    truncate.argtypes = [wintypes.HANDLE]
+    truncate.restype = wintypes.BOOL
+    flush = kernel32.FlushFileBuffers
+    flush.argtypes = [wintypes.HANDLE]
+    flush.restype = wintypes.BOOL
+    close = kernel32.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+
+    generic_read, generic_write = 0x80000000, 0x40000000
+    handle = create(
+        os.path.normpath(path), generic_read | generic_write, _FILE_SHARE_READ, None,
+        _OPEN_EXISTING, 0, None,
+    )
+    if handle in (0, wintypes.HANDLE(-1).value):
+        return False, f"无法以独占方式打开文件（错误 {ctypes.get_last_error()}）。"
     try:
-        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=20)
-    except (OSError, subprocess.SubprocessError) as error:
-        return False, str(error)
-    if proc.returncode != 0:
-        detail = _decode_icacls_output(proc.stderr or proc.stdout) or f"icacls exited {proc.returncode}"
-        return False, detail
-    return True, ""
+        size = os.path.getsize(path)
+        buffer = ctypes.create_string_buffer(size + 1)
+        read_count = wintypes.DWORD(0)
+        if not read_file(handle, buffer, size, ctypes.byref(read_count), None):
+            return False, f"无法读取文件内容（错误 {ctypes.get_last_error()}）。"
+        if buffer.raw[: read_count.value] != expected:
+            return False, "changed"
+        data = text.encode("utf-8")
+        seek(handle, 0, None, 0)  # FILE_BEGIN
+        if not truncate(handle):
+            return False, f"无法清空文件（错误 {ctypes.get_last_error()}）。"
+        written = wintypes.DWORD(0)
+        if not write_file(handle, data, len(data), ctypes.byref(written), None) or written.value != len(data):
+            return False, f"无法写入转换后的内容（错误 {ctypes.get_last_error()}）。"
+        flush(handle)
+        return True, ""
+    finally:
+        close(wintypes.HANDLE(handle))
 
 
 __all__ = [
     "acl_target_state",
-    "build_icacls_grant_args",
+    "console_windows_user_sid",
     "current_windows_user_sid",
+    "elevated_grant_command",
     "heal_windows_acl",
     "interactive_windows_user_sid",
     "is_valid_windows_sid",
     "is_windows_elevated",
     "probe_path_state",
     "repair_target_sid",
-    "resolve_icacls",
+    "rewrite_profile_file",
     "verify_windows_profile_save",
     "windows_acl_grant_blocker",
 ]

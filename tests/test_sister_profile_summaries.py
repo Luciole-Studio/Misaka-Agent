@@ -392,7 +392,8 @@ async def test_refresh_summary_now_uses_real_model_runtime_contract(tmp_path, mo
         soul_body=soul,
         runtime=_StubRuntime(),
     )
-    assert summary == "体育社会学导师，专攻足球球迷民族志与媒介话语分析，风格细致耐心且重田野证据。"
+    expected = None if case == "edited-during-request" else "体育社会学导师，专攻足球球迷民族志与媒介话语分析，风格细致耐心且重田野证据。"
+    assert summary == expected
     assert ("getModel", "openai/gpt-4o-mini", None) in calls
     assert ("completeSimple", "gpt-4o-mini", 260) in calls
 
@@ -536,19 +537,28 @@ async def test_convert_refuses_a_linked_sister_directory(tmp_path, monkeypatch, 
 
 
 async def test_convert_reports_a_partial_write_without_exposing_local_paths(sister_folder, monkeypatch):
+    from misaka.utils import windows_security
+
     describe = sister_folder / "DESCRIBE.md"
     soul = sister_folder / "SOUL.md"
     describe.write_bytes("旧版简介".encode("gbk"))
     original = "旧版风格".encode("gbk")
     soul.write_bytes(original)
     write_text = atomic.write_text
+    rewrite = windows_security.rewrite_profile_file
 
     def blocked_soul_write(path, *args, **kwargs):
         if Path(path) == soul:
             raise PermissionError(13, "Access denied", str(soul))
         return write_text(path, *args, **kwargs)
 
+    def blocked_soul_rewrite(path, expected, text):
+        if Path(path) == soul:
+            raise PermissionError(13, "Access denied", str(soul))
+        return rewrite(path, expected, text)
+
     monkeypatch.setattr(atomic, "write_text", blocked_soul_write)
+    monkeypatch.setattr(windows_security, "rewrite_profile_file", blocked_soul_rewrite)
     result = await _profile_tool("misaka_convert_profile_utf8", user_confirmed=True, file="both")
     assert "Converted" in result and "DESCRIBE.md" in result and "SOUL.md" in result
     assert sister_folder.parent.parent.parent.name not in result
@@ -557,15 +567,22 @@ async def test_convert_reports_a_partial_write_without_exposing_local_paths(sist
 
 
 async def test_convert_verifies_the_entire_file_and_preserves_endings(sister_folder, monkeypatch):
+    from misaka.utils import windows_security
+
     describe = sister_folder / "DESCRIBE.md"
     text = "首行说明\r\n" + ("中文正文。" * 30) + "\r\n最后一句。"
     describe.write_bytes(text.encode("gbk"))
     write_text = atomic.write_text
+    rewrite = windows_security.rewrite_profile_file
 
     def truncate_write(path, value, **kwargs):
         return write_text(path, value[:-4], **kwargs)
 
+    def truncate_rewrite(path, expected, value):
+        return rewrite(path, expected, value[:-4])
+
     monkeypatch.setattr(atomic, "write_text", truncate_write)
+    monkeypatch.setattr(windows_security, "rewrite_profile_file", truncate_rewrite)
     result = await _profile_tool("misaka_convert_profile_utf8", user_confirmed=True, file="describe")
     assert "verification failed" in result.lower()
     assert "DESCRIBE.md" in result

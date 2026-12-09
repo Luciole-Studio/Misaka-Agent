@@ -3,12 +3,24 @@ import json
 from contextlib import contextmanager
 
 from misaka.config.product import ProfilePermissionError
-from misaka.core.network.roster import coordinator_profile, routing_catalog
+from misaka.core.network.roster import (
+    coordinator_profile,
+    read_catalog_profile,
+    routing_catalog,
+)
 from misaka.core.platform import owners, prompt_guard
 from misaka.core.platform.vocabulary import DRIVER_OWNED_TOOLS
 from misaka.utils.values import read_field
 
 WORKFLOW_TOOLS_ENTRY = "workflow-tools"
+
+
+def _snapshot_is_current(entry) -> bool:
+    """A frozen catalog may start a model refresh only while its fingerprint still matches the files on disk."""
+    fingerprint, root = entry.get("profile_fingerprint"), entry.get("profile_root")
+    if not fingerprint or not root:
+        return False
+    return read_catalog_profile(entry["id"], root)[0].get("profile_fingerprint") == fingerprint
 
 
 class SisterCapabilitiesPart:
@@ -92,7 +104,7 @@ class SisterCapabilitiesPart:
             sections.pop("workflow", None)
         try:
             compact = (
-                [coordinator_profile(entry, allow_background=True) for entry in self.catalog]
+                [coordinator_profile(entry, allow_background=_snapshot_is_current(entry)) for entry in self.catalog]
                 if self.catalog is not None
                 else routing_catalog()
             )
@@ -101,13 +113,15 @@ class SisterCapabilitiesPart:
             return
         if self.sister_id is not None:
             compact = [entry for entry in compact if entry["id"] != self.sister_id]
+        view_tool = self.session is not None and "misaka_sister_view" in self.session.getActiveToolNames()
         sections["sister_capabilities"] = (
             "## Sister capability profiles\n"
             "Choose collaborators by fit. `summary` is an automatically maintained routing card for quick delegation only. "
-            "Whenever assignment is uncertain, or the user asks you to inspect, evaluate, or verify edits to a Sister's "
-            "`DESCRIBE.md` or `SOUL.md`, always call `misaka_sister_view` to read her current files from the registered "
-            "profile directory — never guess from the summary and never read same-named files from the workspace. "
-            "Query live task state separately; this catalog is not a busy/idle report.\n"
+            + ("Whenever assignment is uncertain, or the user asks you to inspect, evaluate, or verify edits to a Sister's "
+               "`DESCRIBE.md` or `SOUL.md`, always call `misaka_sister_view` to read her current files from the registered "
+               "profile directory — never guess from the summary and never read same-named files from the workspace. "
+               if view_tool else "")
+            + "Query live task state separately; this catalog is not a busy/idle report.\n"
             + prompt_guard.untrusted("sister-capabilities", json.dumps(compact, ensure_ascii=False)))
 
 

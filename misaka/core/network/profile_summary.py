@@ -91,7 +91,7 @@ def _current_fingerprint(directory: Path) -> str:
     return profile_fingerprint(*contents)
 
 
-def _save_cache_entry(key: str, entry: dict[str, Any], *, source_dir: Path | None = None, path: Path | None = None) -> None:
+def _save_cache_entry(key: str, entry: dict[str, Any], *, source_dir: Path | None = None, path: Path | None = None) -> bool:
     path = path if path is not None else _cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,12 +99,14 @@ def _save_cache_entry(key: str, entry: dict[str, Any], *, source_dir: Path | Non
             # The archive may have been edited while the provider was generating its summary.
             # A late response must not replace a newer entry saved by another writer.
             if source_dir is not None and _current_fingerprint(source_dir) != entry["hash"]:
-                return
+                return False
             cache = _load_cache(path, for_update=True)
             cache[key] = entry
             atomic.write_text(str(path), json.dumps(cache, ensure_ascii=False, indent=2), mode=0o600)
+            return True
     except (OSError, FileLockTimeout):
         _LOG.debug("Could not persist Sister summary cache at %s", path)
+        return False
 
 
 def _strip_legacy_template(sid: str, body: str) -> str:
@@ -205,7 +207,7 @@ async def refresh_summary_now(
         if not model_ref:
             return None
         config = await asyncio.to_thread(current_config)
-        rt = runtime if runtime is not None else (await create_auth_runtime(read_only=True, refresh=False)).runtime
+        rt = runtime if runtime is not None else (await create_auth_runtime(read_only=False, refresh=False)).runtime
         fallback_provider = str(config.get("provider") or "").strip() or None
         resolved = profiles.resolve_model_reference(model_ref, rt, fallback_provider=fallback_provider)
         prov, mid = resolved.split("/", 1)
@@ -237,7 +239,7 @@ async def refresh_summary_now(
         ).strip()
         if not text:
             return None
-        await asyncio.to_thread(
+        saved = await asyncio.to_thread(
             _save_cache_entry,
             cache_key,
             {
@@ -251,7 +253,7 @@ async def refresh_summary_now(
             source_dir=source_dir,
             path=cache_path,
         )
-        return text
+        return text if saved else None
     except Exception:  # noqa: BLE001 - background summary refresh must never disrupt the user
         _LOG.debug("Background summary refresh skipped for Sister %s", sid, exc_info=True)
         return None

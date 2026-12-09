@@ -860,7 +860,7 @@
       "properties": {
         "model": {
           "type": "string",
-          "description": "Optional lightweight model (provider/model) for background summaries; defaults to the main model when unset."
+          "description": "Optional lightweight model (provider/model) for background summaries; when unset, subagents.small_fast_model is used, then the global default model."
         }
       },
       "description": "Optional fast small model for background summaries (Sister profiles, titles)."

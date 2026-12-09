@@ -28,14 +28,13 @@ from misaka.core.extensions.types import ToolDefinition
 from misaka.core.network import roster
 from misaka.utils.windows_security import (
     acl_target_state,
-    build_icacls_grant_args,
     current_windows_user_sid,
+    elevated_grant_command,
     heal_windows_acl,
     is_valid_windows_sid,
     is_windows_elevated,
     probe_path_state,
     repair_target_sid,
-    resolve_icacls,
     verify_windows_profile_save,
     windows_acl_grant_blocker,
 )
@@ -49,7 +48,12 @@ SKILLS = str(Path(__file__).resolve().parent / "skills")
 _UAC_TIMEOUT_MS = 30_000
 _MAX_VERIFY_DEPTH = 2
 _MAX_VERIFY_DIRS = 256
+_MAX_REPAIR_ROUNDS = 3
 _HOME_RUNTIME_DIRS = {"state", "cache", "logs", "run", "credentials"}
+
+
+def _real_home() -> Path:
+    return Path(os.path.realpath(home.configured_root()))
 
 
 def validate_repair_target(path: str | os.PathLike[str] | None = None) -> tuple[bool, Path | None, str]:
@@ -62,10 +66,14 @@ def validate_repair_target(path: str | os.PathLike[str] | None = None) -> tuple[
     ):
         return False, None, f"Refused: Windows 路径包含不安全的目录名或数据流。{raw}"
     target = Path(os.path.abspath(raw))
-    if not target.is_relative_to(home_root):
+    resolved_home = _real_home()
+    resolved_target = Path(os.path.realpath(target))
+    # A relocated home (junction, folder redirection) makes roster.profile_root() report the real
+    # path while configured_root() still reports the junction, so containment is decided on the
+    # resolved components; the granted object is the resolved one either way.
+    if not (target.is_relative_to(home_root) or resolved_target.is_relative_to(resolved_home)):
         return False, None, f"Refused: permission repair is restricted strictly to MISAKA home ({home_root})."
-    resolved_home = Path(os.path.realpath(home_root))
-    if not Path(os.path.realpath(target)).is_relative_to(resolved_home):
+    if not resolved_target.is_relative_to(resolved_home):
         return False, None, "Refused: 此路径经链接解析后已超出 MISAKA 主目录。"
     state, reason = acl_target_state(target)
     if state not in {"dir", "file", "missing"}:
@@ -215,8 +223,20 @@ def verify_accessible(target: Path) -> tuple[bool, str]:
     return (False, failure.message()) if failure else (True, "")
 
 
-def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
-    """Trigger Windows standard UAC confirmation via ShellExecuteExW and wait deterministically for exit."""
+_ELEVATED_GRANT_MESSAGES = {
+    3: "提权进程无法打开目标对象。",
+    4: "目标对象解析到 MISAKA 主目录之外，提权修复已拒绝。",
+    5: "提权进程无法读取目标对象的现有权限。",
+    6: "提权进程写入权限失败。",
+}
+
+
+def _launch_uac_grant(target: Path, sid: str) -> tuple[bool, str]:
+    """Trigger Windows standard UAC confirmation via ShellExecuteExW and wait deterministically for exit.
+
+    The elevated process re-checks the object by handle and writes the DACL to that handle, so a
+    path swapped while the confirmation dialog was up cannot redirect the grant.
+    """
     if sys.platform != "win32":
         return False, "UAC is only available on Windows."
     if not is_valid_windows_sid(sid):
@@ -226,9 +246,9 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
         return False, f"Refused: 无法核实提权修复目标。{reason}"
     if blocker := windows_acl_grant_blocker(target, sid, directory=state == "dir"):
         return False, blocker
-    executable = resolve_icacls()
-    if executable is None:
-        return False, "找不到 Windows 权限工具 icacls.exe。"
+    command = elevated_grant_command(target, sid, _real_home(), directory=state == "dir")
+    if command is None:
+        return False, "找不到可用的 Python 解释器或授权脚本，提权修复未启动。"
     import ctypes
     from ctypes import wintypes
 
@@ -262,12 +282,12 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
-    params_str = subprocess.list2cmdline(build_icacls_grant_args(target, sid, directory=state == "dir"))
+    params_str = subprocess.list2cmdline(command[1:])
     info = _SHELLEXECUTEINFOW()
     info.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
     info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
     info.lpVerb = "runas"
-    info.lpFile = executable
+    info.lpFile = command[0]
     info.lpParameters = params_str
     info.nShow = 0
 
@@ -287,9 +307,11 @@ def _launch_uac_icacls(target: Path, sid: str) -> tuple[bool, str]:
             return False, f"无法取得 Windows 权限修复的等待结果（{wait_res:#x}）。"
         exit_code = wintypes.DWORD(1)
         if not kernel32.GetExitCodeProcess(proc_handle, ctypes.byref(exit_code)):
-            return False, "Could not read exit code from icacls.exe."
+            return False, "Could not read the exit code of the elevated repair."
         if exit_code.value != 0:
-            return False, f"Elevated icacls.exe exited with code {exit_code.value}."
+            return False, _ELEVATED_GRANT_MESSAGES.get(
+                exit_code.value, f"提权修复进程以代码 {exit_code.value} 退出。"
+            )
     finally:
         kernel32.CloseHandle(proc_handle)
 
@@ -308,23 +330,27 @@ def _grant_blocker(failure: _AccessFailure) -> str | None:
     return None
 
 
-def _direct_repair(scope: Path, failure: _AccessFailure) -> tuple[_AccessFailure | None, str]:
-    """Grant every blocked object found in one pass, then re-check the scope once."""
-    blocked: list[_AccessFailure] = []
-    seen: set[Path] = set()
-    for candidate in [*_scan_failures(scope), failure]:
-        if candidate.path in seen or not candidate.permission:
-            continue
-        seen.add(candidate.path)
-        blocked.append(candidate)
-    for candidate in blocked[:_MAX_VERIFY_DIRS]:
-        valid, target, reason = validate_repair_target(candidate.path)
-        if not valid or target is None or not target.is_relative_to(scope):
-            detail = reason or f"{candidate.reason} 请将该目录选为修复目标后重试。"
-            return _AccessFailure(candidate.path, detail), ""
-        healed, error = heal_windows_acl(target)
-        if not healed:
-            return candidate, error
+def _direct_repair(scope: Path) -> tuple[_AccessFailure | None, str]:
+    """Grant every blocked object a fresh scan finds, re-checking until nothing new shows up.
+
+    A directory that cannot be listed hides the files behind it, so the first scan reports only
+    the directory and the files surface once it has been granted. Each round grants objects that
+    have not been attempted yet, so an object that stays blocked still stops the repair.
+    """
+    attempted: set[Path] = set()
+    for _ in range(_MAX_REPAIR_ROUNDS):
+        pending = [item for item in _scan_failures(scope) if item.permission and item.path not in attempted]
+        if not pending:
+            break
+        for candidate in pending[:_MAX_VERIFY_DIRS]:
+            valid, target, reason = validate_repair_target(candidate.path)
+            if not valid or target is None or not target.is_relative_to(scope):
+                detail = reason or f"{candidate.reason} 请将该目录选为修复目标后重试。"
+                return _AccessFailure(candidate.path, detail), ""
+            attempted.add(candidate.path)
+            healed, error = heal_windows_acl(target, real_home=str(_real_home()))
+            if not healed:
+                return candidate, error
     remaining = _verify_access(scope)
     if remaining is None:
         return None, ""
@@ -340,7 +366,7 @@ def _repair_elevated_file(path: Path) -> _AccessFailure | None:
         return _access_error(path, error) if error else _AccessFailure(path, "档案不是普通文件。")
     if (failure := _verify_file(path, info)) and not failure.permission:
         return failure
-    healed, heal_error = heal_windows_acl(path)
+    healed, heal_error = heal_windows_acl(path, real_home=str(_real_home()))
     if not healed:
         return _AccessFailure(path, heal_error)
     return _verify_file(path, info)
@@ -373,7 +399,7 @@ def _repair_elevated_scope(scope: Path, state: str) -> _AccessFailure | None:
             continue
         already_healed = False
         if dir_state == "denied" and acl_target_state(directory)[0] == "dir":
-            healed, heal_error = heal_windows_acl(directory)
+            healed, heal_error = heal_windows_acl(directory, real_home=str(_real_home()))
             if not healed:
                 return _AccessFailure(directory, heal_error)
             already_healed = True
@@ -386,7 +412,7 @@ def _repair_elevated_scope(scope: Path, state: str) -> _AccessFailure | None:
         seen.add(directory)
         inodes.add(inode)
         if not already_healed:
-            healed, heal_error = heal_windows_acl(directory)
+            healed, heal_error = heal_windows_acl(directory, real_home=str(_real_home()))
             if not healed:
                 return _AccessFailure(directory, heal_error)
         for name in ("DESCRIBE.md", "SOUL.md"):
@@ -457,7 +483,7 @@ def repair_profile_permissions(
                 else f"目录和复检范围内的档案可正常读写和替换保存。{scope}")
     if access is None:
         return _repair_result(scope, "direct", verified, ok=True)
-    access, command_error = _direct_repair(scope, access)
+    access, command_error = _direct_repair(scope)
     if access is None:
         return _repair_result(scope, "direct", f"权限已修复。{verified}{obsidian_hint}", ok=True)
     if not access.permission:
@@ -474,7 +500,7 @@ def repair_profile_permissions(
     sid, sid_error = repair_target_sid()
     if not sid:
         return _repair_result(scope, "direct", sid_error)
-    elevated, error = _launch_uac_icacls(blocked, sid)
+    elevated, error = _launch_uac_grant(blocked, sid)
     if not elevated:
         return _repair_result(scope, "uac", f"{error} {blocked}")
     remaining = _verify_access(scope)
@@ -525,13 +551,15 @@ def register(harn: Any) -> None:
                 "details": {},
             }
         root = Path(roster.profile_root())
-        if params.sister:
+        if params.sister is None:
+            target = root
+        else:
+            # Only an omitted ID means the whole sisters root. An empty or blank one is a mistake,
+            # and repairing the root would grant rights over every other Sister's folder too.
             sid = params.sister.strip()
             if not sid or any(separator in sid for separator in "/\\:") or sid in {".", ".."}:
-                return {"content": [{"type": "text", "text": f"Invalid Sister ID: {sid!r}"}], "details": {}}
+                return {"content": [{"type": "text", "text": f"Invalid Sister ID: {params.sister!r}"}], "details": {}}
             target = root / sid
-        else:
-            target = root
         result = await asyncio.to_thread(repair_profile_permissions, target, allow_uac=True)
         return {"content": [{"type": "text", "text": result["message"]}], "details": result}
 

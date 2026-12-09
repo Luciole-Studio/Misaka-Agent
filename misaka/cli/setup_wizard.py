@@ -173,6 +173,9 @@ class Wizard:
         self._credential(runtime, auth_runtime.credentials, provider)
         with contextlib.suppress(Exception):
             self.state["credential"] = has_credential(provider)
+        # A runtime made before the sign-in keeps the auth it read then, so the model menu and
+        # the summary below would not list the provider just configured.
+        runtime = asyncio.run(create_auth_runtime(read_only=False, refresh=True)).runtime
         model_id = self._pick_model(runtime, provider, cfg)
         from misaka.core.settings_manager import SettingsManager
         try:

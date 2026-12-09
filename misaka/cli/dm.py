@@ -42,6 +42,8 @@ IDLE_TIMEOUT_SECONDS = 1800  # Hermes HERMES_AGENT_TIMEOUT default: inactivity, 
 LIVE_WAIT_SECONDS = 600    # how long a wake-up watches a live session before leaving the row to it
 LIVE_POLL_SECONDS = 2.0
 
+_REPAIR_HINT = "Run `misaka doctor --fix-permissions` to repair the profile folder."
+
 # Port of Hermes bot_mode_probe._build_section. Hermes teaches a CLI plus
 # temp-file discipline; MISAKA roles have a SendMessage tool whose arguments
 # never pass through a shell, so we teach the tool instead.
@@ -78,14 +80,11 @@ def protocol_file():
     """Write the protocol section to disk (``--append-system-prompt`` takes a path).
 
     Rewritten only when the roster changes. Only DM sessions reference it;
-    ordinary sessions never carry the protocol."""
+    ordinary sessions never carry the protocol. Raises ``ProfilePermissionError``
+    when the profile folder is unreadable: the caller reports it."""
     from misaka.config import sisters
-    from misaka.config.product import ProfilePermissionError
     path = str(home.path("dm_protocol"))
-    try:
-        known = {"last-order"} | sisters()
-    except ProfilePermissionError as error:
-        sys.exit(str(error))
+    known = {"last-order"} | sisters()
     text = _PROTOCOL.format(roster=','.join(sorted(known)))
     try:
         with open(path, encoding="utf-8-sig") as f:
@@ -214,7 +213,9 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
     try:
         known = {"last-order"} | sisters()
     except ProfilePermissionError as error:
-        sys.exit(str(error))
+        # Not an exit: an automatic wake-up runs this too, and its queued rows must survive.
+        print(f"{error}\n{_REPAIR_HINT}", file=sys.stderr)
+        return 1
     if to not in known:
         sys.exit(f"Unknown recipient '{to}'. Available recipients: {', '.join(sorted(known))}.")
     if sender == to:
@@ -377,6 +378,11 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
                 settled = [row["id"] for row in mine if row["sender_session"] in told or row["id"] == own]
                 messages.ack(con, settled, token=token)
                 leased -= set(settled)
+        except ProfilePermissionError as error:
+            # The protocol file needs the roster, so the turn cannot start: leave every row
+            # queued (``finally`` unclaims them) instead of exiting a wake-up.
+            print(f"{error}\n{_REPAIR_HINT}", file=sys.stderr)
+            return 1
         finally:
             try:
                 messages.unclaim(con, list(leased), token=token)
