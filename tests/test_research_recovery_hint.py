@@ -605,7 +605,7 @@ async def test_status_checks_pending_rows_in_one_query_per_snapshot(board):
         board.con.set_trace_callback(None)
     assert f"/research resume {board.rid}" in hint
     assert all(nid in hint for nid in node_ids)
-    assert sum("JOIN graphs AS g ON g.id=r.id" in sql for sql in queries) == 2
+    assert sum("FROM graphs WHERE id=" in sql for sql in queries) == 2
 
 
 async def test_unrelated_history_never_reads_a_plan(board, tmp_path, monkeypatch):

@@ -32,10 +32,13 @@ _UNVERIFIED = "The input endpoint is unverified. Check the original node window 
 
 def _pending(con, condition, parameters):
     waiting = []
+    leases = {}
     for raw in con.execute(_WAITING + condition, parameters):
         row = dict(raw)
         rid, nid = row["run_id"], row["node_id"]
-        held = graph.get(con, rid)
+        if rid not in leases:
+            leases[rid] = graph.get(con, rid)
+        held = leases[rid]
         if held is None:
             continue
         row["driver_lock"], row["driver_expires"] = held.lease_token, held.lease_expires
@@ -133,7 +136,7 @@ async def _probe_control(row, path, session_id, record, liveness):
 
 async def _endpoint(row, record, driverless, liveness):
     path = row["session_file"]
-    session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id") if path else None
+    session_id = await _session_identity(path, record)
     if not session_id or not _same_path(path, row["plan_session"]):
         return "unverified"
     state, reply = await _probe_control(row, path, session_id, record, liveness)
@@ -154,7 +157,7 @@ async def check_root_window(path, session):
         record = await _owner_record(path)
         if not record:
             return "missing"
-        session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id")
+        session_id = await _session_identity(path, record)
         holds_writer = getattr(getattr(session, "sessionManager", None), "holdsWriter", None)
         if callable(holds_writer) and holds_writer(path):
             for part in session.moments.parts:
@@ -195,7 +198,7 @@ async def _reused_owner(path, pid, liveness, *, identity=None, session_id=None, 
         return None
     try:
         record = await _owner_record(path)
-        sid = session_id or (await asyncio.to_thread(readSessionHeader, path)).get("id")
+        sid = session_id or await _session_identity(path, record)
         if not sid:
             return None
         for candidate in _owner_candidates(record):
@@ -282,10 +285,27 @@ async def _check_worker_claims(run_id, claims, root_id, root_session, liveness, 
     return True, "recoverable", None
 
 
+async def _session_identity(path, record=None):
+    """The id of the transcript at ``path``, or of a reservation whose transcript does not exist yet.
+
+    A driver registers its session before the first turn is written, so a killed driver can leave a
+    record with no file to read; the catalog record is then the only identity, and the probe that
+    consumes it still checks the record's own path, owner and endpoint.
+    """
+    if not path:
+        return None
+    if not await asyncio.to_thread(Path(path).exists):
+        if record is None:
+            record = await _owner_record(path)
+        if isinstance(record, dict) and record.get("pending") and record.get("state") != "saved":
+            return record.get("id")
+    return (await asyncio.to_thread(readSessionHeader, path)).get("id")
+
+
 async def _reservation_endpoint(run_id, node_id, path, liveness, records, *, root):
     try:
         record = await _owner_record(path)
-        session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id")
+        session_id = await _session_identity(path, record)
         if not session_id:
             return "unverified"
         state, reply = await _probe_control({"runner_pid": None, "runner_identity": None}, path, session_id, record, liveness)
@@ -300,7 +320,7 @@ async def _reservation_endpoint(run_id, node_id, path, liveness, records, *, roo
 
 async def _recoverable_claims(read, row, liveness):
     root_session = row["root_session"]
-    original = (await asyncio.to_thread(readSessionHeader, root_session)).get("id") if root_session else None
+    original = await _session_identity(root_session)
     if not original or (row["origin_session"] and row["origin_session"] != original):
         return None
     reused = {}
