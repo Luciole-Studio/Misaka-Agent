@@ -1797,8 +1797,14 @@ def command(argv: list[str]) -> int:
         roleDir = home.path("profiles_root") / who
         if not who or not roleDir.is_dir():
             from misaka.config import sisters
+            from misaka.config.product import ProfilePermissionError
 
-            print(f"Unknown Sister {who!r}. Roster: {', '.join(sorted(sisters())) or 'none'}", file=sys.stderr)
+            try:
+                known = ", ".join(sorted(sisters())) or "none"
+            except ProfilePermissionError as error:
+                print(str(error), file=sys.stderr)
+                return 1
+            print(f"Unknown Sister {who!r}. Roster: {known}", file=sys.stderr)
             return 1
     elif os.environ.get("MISAKA_PROFILE_DIR"):
         # Run from a role's process, such as her bash tool, the command works on her servers and sign-ins, as

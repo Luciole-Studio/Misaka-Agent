@@ -80,8 +80,13 @@ def protocol_file():
     Rewritten only when the roster changes. Only DM sessions reference it;
     ordinary sessions never carry the protocol."""
     from misaka.config import sisters
+    from misaka.config.product import ProfilePermissionError
     path = str(home.path("dm_protocol"))
-    text = _PROTOCOL.format(roster=','.join(sorted({"last-order"} | sisters())))
+    try:
+        known = {"last-order"} | sisters()
+    except ProfilePermissionError as error:
+        sys.exit(str(error))
+    text = _PROTOCOL.format(roster=','.join(sorted(known)))
     try:
         with open(path, encoding="utf-8-sig") as f:
             if f.read() == text:
@@ -195,6 +200,7 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
     wrote; the rows whose sender heard of it are settled, and the rest stay queued for another wake-up."""
     from misaka.cli import chat
     from misaka.config import profiles, sisters
+    from misaka.config.product import ProfilePermissionError
     from misaka.core.network import messages
     from misaka.core.network.bot_failure_reasons import (
         RETRY_NONE,
@@ -205,7 +211,10 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
 
     to = (to or "").strip()
     sender = (sender or "").strip() or None
-    known = {"last-order"} | sisters()
+    try:
+        known = {"last-order"} | sisters()
+    except ProfilePermissionError as error:
+        sys.exit(str(error))
     if to not in known:
         sys.exit(f"Unknown recipient '{to}'. Available recipients: {', '.join(sorted(known))}.")
     if sender == to:

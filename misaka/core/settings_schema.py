@@ -188,6 +188,7 @@ _PRODUCT_SECTIONS: dict[str, str] = {
     "research": "Research runs.",
     "skills": _SkillsSettingsSchema.__doc__ or "",
     "subagents": "Sub-agents of a session.",
+    "summary": "Optional fast small model for background summaries (Sister profiles, titles).",
     "tui": "The chat window.",
     "vision": "Reading images for models that cannot see.",
 }
@@ -218,6 +219,7 @@ _KNOB_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("subagents", "small_fast_model"): "The model a sub-agent type's hooks use when they name none.",
     ("subagents", "task_max_output"): "Characters from the end of a background task's output that the output tool shows.",
     ("subagents", "verification_agent"): "Offer the built-in verification sub-agent type.",
+    ("summary", "model"): "Optional lightweight model (provider/model) for background summaries; defaults to the main model when unset.",
     ("tui", "esc_timeout_ms"): "How long Esc waits to see whether it starts an Alt+key, in milliseconds.",
     ("vision", "model"): "One vision model (provider/model) for the whole home, which reads images for models that cannot see.",
 }

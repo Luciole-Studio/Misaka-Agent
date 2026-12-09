@@ -16,7 +16,14 @@ def _current():
 
 def _sister_command():
     async def misaka_switch(args, ctx):
-        roster, cur = _roster(), _current()
+        from misaka.config.product import ProfilePermissionError
+
+        try:
+            roster = _roster()
+        except ProfilePermissionError as error:
+            ctx.ui.notify(str(error), "error")
+            return
+        cur = _current()
         raw = (args or "").strip()
         force = raw.endswith("!")
         name = raw.rstrip("!").strip()

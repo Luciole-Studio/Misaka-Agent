@@ -52,6 +52,7 @@ from misaka.cli.setup_ui import (
     prompt_yes_no,
 )
 from misaka.config import home
+from misaka.config.product import ProfilePermissionError
 from misaka.core.provider_attribution import CLIENT_NAME
 from misaka.utils.open_browser import openBrowser
 from misaka.utils.tools_manager import find_tool, install_command
@@ -75,7 +76,10 @@ _install_command = install_command
 
 class Wizard:
     def __init__(self):
+        from misaka.core.network import roster
+
         self.state: dict = {"missing": []}
+        self.profiles_root = roster.profile_root()
 
     def environment(self) -> None:
         ui.print_header("Environment")
@@ -182,6 +186,58 @@ class Wizard:
         ui.print_success(f"Default model saved for {target}: {provider} / {model_id}")
         self.state["provider"], self.state["model"] = provider, model_id
         self._verify(runtime, provider, model_id)
+        if not profile:
+            self._summary_model(runtime)
+
+    def _summary_model(self, runtime) -> None:
+        """Optional fast small model for silent background summaries (Sister profiles, titles)."""
+        from misaka.config.product import setting
+        from misaka.core.model_resolver import findExactModelReferenceMatch
+        from misaka.core.settings_manager import SettingsManager
+
+        current = str(setting("summary", "model", "", str) or "").strip()
+        models = self._model_choices([m for m in runtime.getModels() if runtime.hasConfiguredAuth(m.provider)], current or None)
+        if not models and not current:
+            ui.print_info("No configured model is available for a separate background summary setting.")
+            return
+        hint = f" (currently {current})" if current else " (Enter to skip and reuse the default model)"
+        if not prompt_yes_no(f"Configure a separate lightweight model for background summaries?{hint}", False):
+            return
+        selected = findExactModelReferenceMatch(current, models) if current else None
+        labels = ["Follow global default model (clear separate summary model)"] + [
+            f"{m.provider}/{m.id}" + (f"  — {m.name}" if m.name and m.name != m.id else "")
+            + (" [current]" if m is selected else "")
+            for m in models
+        ]
+        default = 0
+        if selected is not None:
+            default = models.index(selected) + 1
+        elif current:
+            default = len(labels)
+            labels.append(f"Keep current ({current})")
+        idx = prompt_choice("Lightweight model for background summaries", labels, default)
+        if idx == default:
+            return
+
+        chosen = f"{models[idx - 1].provider}/{models[idx - 1].id}" if idx else None
+
+        def update(section):
+            if chosen:
+                section["model"] = chosen
+            else:
+                section.pop("model", None)
+
+        try:
+            SettingsManager.create(os.getcwd()).updateSection("summary", update)
+        except (OSError, ValueError) as error:
+            ui.print_error(f"Background summary model was not saved: {error}")
+            return
+        if chosen is None:
+            ui.print_success("Background summaries will reuse the global default model.")
+            self.state.pop("summary_model", None)
+            return
+        ui.print_success(f"Background summary model saved: {chosen}")
+        self.state["summary_model"] = chosen
 
     @staticmethod
     def _provider_labels(runtime, providers: list[str], oauth_ids: set[str]) -> list[str]:
@@ -332,13 +388,16 @@ class Wizard:
         ``claude-sonnet-4-5`` and ``claude-sonnet-4-5-20250929``; a first run should not have to
         work out that those are one model. A dated id survives only when its undated form is
         absent from the catalog, or when it is the one already configured."""
+        from misaka.core.model_resolver import findExactModelReferenceMatch
+
         known = {(model.provider, model.id) for model in models}
 
         def dated_alias(model) -> bool:
             head, _, tail = model.id.rpartition("-")
             return len(tail) == 8 and tail.isdigit() and (model.provider, head) in known
 
-        kept = [model for model in models if model.id == current or not dated_alias(model)]
+        selected = findExactModelReferenceMatch(current, models) if current else None
+        kept = [model for model in models if model is selected or not dated_alias(model)]
         return kept or list(models)
 
     def _verify(self, runtime, provider: str, model_id: str) -> None:
@@ -374,39 +433,63 @@ class Wizard:
             self.state["verified"] = False
 
     def sisters(self) -> None:
+        self.state["sisters_failed"] = False
         from misaka.config import CFG, profiles
         from misaka.core.network import roster
         ui.print_header("Roles")
         roles_root = os.path.expanduser(CFG["roles_root"])
+        profiles_root = self.profiles_root
         ui.print_info("Two roles do the work, and both read plain files you can edit:",
                       f"  {ui.tilde(profiles.shared_soul())}",
                       "      the shared identity every role loads first",
                       f"  {ui.tilde(os.path.join(roles_root, 'last_order'))}/",
                       "      Last Order, the coordinator: SOUL.md is her voice, settings.json her model, mcp.json her MCP servers, skills/ her skills",
-                      f"  {ui.tilde(os.path.join(roles_root, 'sisters'))}/<id>/",
-                      "      one folder per Sister: DESCRIBE.md routes work to her, SOUL.md is her voice", "")
-        existing = roster.roster_names()
+                      f"  {ui.tilde(profiles_root)}/<id>/",
+                      "      in DESCRIBE.md, edit description for Last Order's routing summary and the body for expertise and task fit",
+                      "      in SOUL.md, write the personality, voice and role instructions the Sister herself uses", "")
+        existing = roster.roster_names(root=profiles_root)
         if existing:
             ui.print_success(f"Registered Sisters: {', '.join(existing)}")
         else:
+            if not os.path.exists(profiles_root):
+                ui.print_info(f"The Sister directory does not exist yet: {profiles_root}")
             ui.print_info("No Sister yet. Last Order hands research cards to Sisters; without at least one,",
                           "a research run has nobody to send out. Two is a good start (one can red-team the other).")
         if existing and not prompt_yes_no("Add another Sister?", False):
             return
+        notice = roster.elevation_notice(profiles_root)
+        if notice:
+            ui.print_warning(notice)
+            if not prompt_yes_no(roster.ELEVATED_CREATION_QUESTION, False):
+                ui.print_info("Sister creation cancelled.")
+                return
         model = self._sister_model()
         next_id = 10032
-        while any(str(next_id) == name for name in existing):
-            next_id += 1
-        while True:
-            sid = prompt("Sister ID", str(next_id))
-            specialty = prompt("Her specialty, for Last Order's routing (optional)", "")
-            ok, message = roster.create_sister(sid, specialty=specialty or None, model=model)
-            (ui.print_success if ok else ui.print_error)(message)
-            if ok:
-                existing.append(sid)
-                next_id = int(sid) + 1 if sid.isdigit() else next_id + 1
-            if not prompt_yes_no("Add another?", len(existing) < 2):
-                break
+        with roster.confirmed_elevation(profiles_root) if notice else contextlib.nullcontext():
+            while True:
+                while str(next_id) in existing:
+                    next_id += 1
+                sid = prompt("Sister ID", str(next_id))
+                problem = roster._creation_problem(sid, profiles_root)
+                if problem:
+                    ui.print_error(problem)
+                    self.state["sisters_failed"] = True
+                    if not prompt_yes_no("Try again?", True):
+                        break
+                    continue
+                specialty = prompt("Her specialty, for Last Order's routing (optional)", "")
+                ok, message = roster.create_sister(sid, root=profiles_root, specialty=specialty or None, model=model)
+                (ui.print_success if ok else ui.print_error)(message)
+                if ok:
+                    self.state["sisters_failed"] = False
+                    existing.append(sid)
+                    next_id = int(sid) + 1 if sid.isdigit() else next_id + 1
+                    if not prompt_yes_no("Add another?", len(existing) < 2):
+                        break
+                else:
+                    self.state["sisters_failed"] = True
+                    if not prompt_yes_no("Try again?", True):
+                        break
         self.state["sisters"] = existing
 
     def _sister_model(self) -> str | None:
@@ -519,7 +602,7 @@ class Wizard:
         if not uv:
             ui.print_info("MinerU installs with uv, which this machine does not have:", "  uv tool install mineru")
             return False
-        if not prompt_yes_no("Install MinerU now? (uv tool install mineru, about 1.2 GB)", True):
+        if not prompt_yes_no("Install MinerU now? (uv tool install mineru, about 1.2 GB)", False):
             return False
         if not self._run([uv, "tool", "install", "mineru"]):
             return False
@@ -658,7 +741,7 @@ class Wizard:
         state = self.state
         ui.print_banner("✓ Setup complete")
         self._model_check()
-        names = roster.roster_names()
+        names = roster.roster_names(self.profiles_root)
         ui.print_check(bool(names), "sisters", ", ".join(names) if names else "none: run `misaka setup sisters`")
         for binary in ("git", "rg", "fd", "pdftotext"):
             present = find_tool(binary) is not None
@@ -812,6 +895,8 @@ def run(section: str | None = None) -> int:
             if section == "model":
                 ui.print_info("")
                 wizard._model_check()
+            elif wizard.state.get("sisters_failed"):
+                return 1
             else:
                 ui.print_success(f"{label} done.")
             return 0
@@ -821,8 +906,11 @@ def run(section: str | None = None) -> int:
             ui.print_info("", "A provider is already configured: each prompt shows the current value.")
         ui.run_steps(steps)
         wizard.summary()
-        return 0
-    except SetupCancelled:
+        return 1 if wizard.state.get("sisters_failed") else 0
+    except ProfilePermissionError as error:
+        ui.print_error(str(error))
+        return 1
+    except (SetupCancelled, KeyboardInterrupt):
         print()
         ui.print_info("Setup cancelled. Sections already completed were saved; the rest were not changed.")
         return 130

@@ -68,6 +68,7 @@ LAYOUT: dict[str, Entry] = {
     "spaces": Entry("state/spaces.json", "state"),
     "trust": Entry("state/trust.json", "state"),
     "models_store": Entry("state/models-store.json", "state"),
+    "sister_summaries": Entry("state/sister-summaries.json", "state", 0o600),
     "sessions": Entry("state/sessions", "state"),
     "tasks_root": Entry("state/tasks", "state"),
     "input_history": Entry("state/input-history", "state"),
@@ -107,14 +108,19 @@ LAYOUT: dict[str, Entry] = {
 }
 
 
+def configured_root() -> Path:
+    """The configured spelling of the home, before resolving links."""
+    override = os.environ.get(ENV_HOME, "").strip()
+    return Path(override).expanduser() if override else Path.home() / DIR_NAME
+
+
 def home() -> Path:
     """The root, read at call time so a process (or a test) can be pointed elsewhere.
 
     Canonical (symlinks resolved), so every path derived from it compares equal to the
     ``realpath`` of the same file -- which is what the workspace and trust checks compare against.
     """
-    override = os.environ.get(ENV_HOME, "").strip()
-    return Path(os.path.realpath(Path(override).expanduser() if override else Path.home() / DIR_NAME))
+    return Path(os.path.realpath(configured_root()))
 
 
 def path(name: str, role_dir: str | os.PathLike[str] | None = None) -> Path:

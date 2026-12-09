@@ -133,7 +133,12 @@ def ensure():
         roles = home.path("roles_root")
         _mkdir(str(roles), made)
         _seed(str(roles / "README.md"), README, made)
-        _mkdir(str(home.path("profiles_root")), made)
+        from misaka.utils.windows_security import heal_windows_acl, is_windows_elevated
+
+        profiles_root = home.path("profiles_root")
+        if _mkdir(str(profiles_root), made) and is_windows_elevated():
+            # An elevated process would otherwise leave a directory the regular account cannot use.
+            heal_windows_acl(profiles_root)
         last_order = roles / "last_order"
         if _mkdir(str(last_order), made):
             _seed(str(last_order / "SOUL.md"), LAST_ORDER_SOUL, made)

@@ -12,6 +12,7 @@ from pathlib import Path
 from time import monotonic
 
 from misaka.config import current_config, home, profiles, sessions, sisters
+from misaka.config.product import ProfilePermissionError
 
 
 def assembly(who, cfg=None):
@@ -24,7 +25,11 @@ def assembly(who, cfg=None):
     if who:
         prof = os.path.join(cfg["profiles_root"], who)
         if not os.path.isdir(prof):
-            sys.exit(f"Unknown Sister {who!r}. Roster: {', '.join(sorted(sisters()))}")
+            try:
+                known = ", ".join(sorted(sisters()))
+            except ProfilePermissionError as error:
+                sys.exit(str(error))
+            sys.exit(f"Unknown Sister {who!r}. Roster: {known}")
         return prof, profiles.pinned_model(prof) or cfg["default_model"]
     prof = os.path.join(cfg["roles_root"], "last_order")
     return prof, cfg["lo_model"]

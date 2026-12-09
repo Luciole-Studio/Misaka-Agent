@@ -18,6 +18,7 @@ import os
 from misaka.config import home
 
 logger = logging.getLogger(__name__)
+SISTER_STAGING_PREFIX = ".misaka-creating-"
 
 _PATHS = ("db", "messages_db", "web_cache", "office_cache", "office_intent",
           "net_sock", "net_snapshot", "tasks_root", "profiles_root", "roles_root")
@@ -54,6 +55,7 @@ KNOBS = {
     ("subagents", "small_fast_model"): str,
     ("subagents", "task_max_output"): int,
     ("subagents", "verification_agent"): bool,
+    ("summary", "model"): str,
     ("tui", "esc_timeout_ms"): float,
     ("vision", "model"): str,
 }
@@ -198,9 +200,27 @@ def current_config():
             "provider": provider, "default_model": model, "lo_model": lo_model}
 
 
-def sisters():
+class ProfilePermissionError(PermissionError):
+    def __init__(self, action, path):
+        message = f"Permission denied: cannot {action} {os.path.abspath(path)}."
+        if os.name == "nt":
+            message += (
+                " Check access for your regular Windows account. Run 'misaka doctor --fix-permissions' "
+                "or ask Last Order to repair folder permissions. See the team guide: "
+                "https://github.com/Luciole-Studio/Misaka-Agent/blob/main/docs/guide/team.md#windows-profile-permissions"
+            )
+        super().__init__(message)
+
+
+def sisters(root=None):
     """Return the registered Sister IDs (subdirectory names under the Sisters' profiles root)."""
-    root = CFG["profiles_root"]
-    if not os.path.isdir(root):
+    root = root or CFG["profiles_root"]
+    try:
+        with os.scandir(root) as entries:
+            # Dot-folders (Obsidian's `.obsidian`, `.git`, staging folders) are never Sister profiles.
+            return {entry.name for entry in entries
+                    if not entry.name.startswith((".", SISTER_STAGING_PREFIX)) and entry.is_dir()}
+    except (FileNotFoundError, NotADirectoryError):
         return set()
-    return {d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))}
+    except PermissionError as error:
+        raise ProfilePermissionError("list Sister profiles in", error.filename or root) from error

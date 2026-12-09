@@ -65,8 +65,8 @@ class SisterCatalogTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(text.count("## Sister capability profiles"), 1)
                     self.assertNotIn("PRIVATE_", text)
                     for item in data:
-                        self.assertEqual(set(item), {"id", "description", "profile_preview"})
-                        self.assertEqual(len(item["profile_preview"]), 200)
+                        self.assertEqual(set(item), {"id", "description", "summary"})
+                        self.assertLessEqual(len(item["summary"]), 321)
         self.assertIn("skills", entries[0])
 
     async def test_empty_sister_snapshot_never_reloads_or_adds_lo_research_contract(self):
@@ -91,8 +91,8 @@ class SisterCatalogTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(roster, "capability_catalog", side_effect=AssertionError("skill discovery")):
                 data = roster.routing_catalog(directory)
             self.assertEqual([item["id"] for item in data], ["10032", "10033"])
-            self.assertTrue(all(set(item) == {"id", "description", "profile_preview"} for item in data))
-            self.assertTrue(all(len(item["profile_preview"]) == 200 for item in data))
+            self.assertTrue(all(set(item) == {"id", "description", "summary"} for item in data))
+            self.assertTrue(all(len(item["summary"]) <= 321 for item in data))
 
 
 class CardContextTests(unittest.TestCase):
