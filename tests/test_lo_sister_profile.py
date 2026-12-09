@@ -261,7 +261,7 @@ class CoordinatorOutputTests(unittest.IsolatedAsyncioTestCase):
             document = folder / "DESCRIBE.md"
             header = "---\ndescription: Old English summary\nsecret: PRIVATE_YAML\n---\n"
             body = "# 我的小组\n" + "修改🪶" * 7000
-            document.write_text(header + body, encoding="utf-8-sig")
+            document.write_text(header + body, encoding="utf-8")
 
             async def page(**args):
                 result = await tool.execute("view", {"sister": folder.name, **args}, None, None,

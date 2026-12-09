@@ -142,7 +142,7 @@ async def test_last_order_reads_saved_sister_profile_in_the_same_session(prompt_
         assert initial["description"] == "Fixture historian"
         assert initial["body"] == "研究" * 120
         replacement = document.with_suffix(".editor-tmp")
-        replacement.write_text("---\ndescription: Updated expertise\n---\n最新的档案研究方向", encoding="utf-8-sig")
+        replacement.write_text("---\ndescription: Updated expertise\n---\n最新的档案研究方向", encoding="utf-8-sig")  # windows-footgun: ok — the BOM is the fixture under test
         replacement.replace(document)
         updated = await view("after-edit")
         assert updated["description"] == "Updated expertise"
