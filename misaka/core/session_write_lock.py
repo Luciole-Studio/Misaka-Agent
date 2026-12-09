@@ -30,9 +30,12 @@ class SessionWriteLock:
         key = home.folded(real)
         digest = hashlib.sha256(os.fsencode(key)).hexdigest()
         # A stable name lets all contenders lock the same file, including after
-        # the transcript is atomically replaced. Closing releases the lock.
-        lock_path = Path(real).with_name(f".session-{digest}.lock")
+        # the transcript is atomically replaced. Closing releases the lock. The
+        # file lives with the other run locks, not beside the transcripts, so a
+        # session directory only ever holds sessions.
+        lock_path = home.path("locks") / f"session-{digest}.lock"
         try:
+            os.makedirs(lock_path.parent, exist_ok=True)
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
         except OSError as error:
             raise SessionWriteConflictError(path, f"Cannot open the session write lock ({error.strerror})") from error

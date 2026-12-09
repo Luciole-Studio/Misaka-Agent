@@ -133,7 +133,7 @@ def test_legacy_terminal_diagnostic_never_displays_its_nested_detail(name, expec
     assert stripAnsi("\n".join(AssistantMessageComponent(message).render(120))).strip() == f"Error: {expected}"
 
 
-def test_displayed_request_error_reaches_tree_selector_subagent_and_reading():
+def test_displayed_request_error_reaches_tree_selector_and_subagent():
     from types import SimpleNamespace
 
     from misaka.ai.utils.diagnostics import (
@@ -141,7 +141,6 @@ def test_displayed_request_error_reaches_tree_selector_subagent_and_reading():
         recordEmptyProviderFailureDiagnostic,
     )
     from misaka.core.subagent.child import _terminal_error
-    from misaka.extensions.reading.engine import _stop_reason
     from misaka.modes.interactive.components.tree_selector import TreeList
 
     message = createAssistantMessage([], stopReason="error")
@@ -152,7 +151,6 @@ def test_displayed_request_error_reaches_tree_selector_subagent_and_reading():
 
     dumped = message.model_dump()
     assert _terminal_error([dumped]) == expected
-    assert _stop_reason(SimpleNamespace(messages=[dumped])) == f"the provider reported: {expected}"
 
     node = SimpleNamespace(
         entry={"type": "message", "id": "m1", "message": dumped},

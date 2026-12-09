@@ -10,7 +10,7 @@ from functools import cache
 from pathlib import Path
 
 from misaka.config import CFG, home
-from misaka.core import session_catalog, session_control
+from misaka.core import graph, session_catalog, session_control
 from misaka.core.platform import processes, tasks
 from misaka.core.research import runs
 from misaka.core.session_manager import readSessionHeader
@@ -18,11 +18,9 @@ from misaka.core.session_manager import readSessionHeader
 _ACTIVE_RUN = "r.status='active' AND r.stop_requested=0"
 _WAITING = f"""
 SELECT n.id AS node_id, n.run_id, n.status AS node_status, n.session_file, n.runner_pid, n.runner_identity, n.runner_key,
-       r.root_session, r.origin_session, r.status AS run_status, r.limits_json,
-       g.lease_token AS driver_lock, g.lease_expires AS driver_expires
+       r.root_session, r.origin_session, r.status AS run_status, r.limits_json
 FROM research_execution AS n
 JOIN research_runs AS r ON r.id=n.run_id
-JOIN graphs AS g ON g.id=r.id
 WHERE n.status IN ('awaiting_approval','planning') AND (({_ACTIVE_RUN}) OR r.status='stopped')
   AND (COALESCE(n.last_error,'')=''
        OR n.last_error GLOB 'claim refused: runner key mismatch:*'
@@ -37,6 +35,10 @@ def _pending(con, condition, parameters):
     for raw in con.execute(_WAITING + condition, parameters):
         row = dict(raw)
         rid, nid = row["run_id"], row["node_id"]
+        held = graph.get(con, rid)
+        if held is None:
+            continue
+        row["driver_lock"], row["driver_expires"] = held.lease_token, held.lease_expires
         planning = row["node_status"] == "planning"
         if planning and not runs.keeps_manual_approval(row):
             continue

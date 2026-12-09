@@ -93,7 +93,7 @@ def observe_liveness(pid: int | None, expected: str | None) -> ProcessLiveness:
         return ProcessLiveness(False, "no pid or no recorded identity")
     recorded = _identity_parts(expected)
     local_pid = (socket.gethostname(), str(pid))
-    # Research can record only host:PID when the process start time is unreadable.
+    # A caller can record only host:PID when the process start time is unreadable.
     local = type(pid) is int and pid > 0 and (
         recorded[:2] == local_pid if recorded else expected == ":".join(local_pid)
     )

@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict
 
 from misaka.ai.runtime_observation import observation_metadata
@@ -290,6 +289,9 @@ def _decode_receipt_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
 def _persist_receipt(path: Path | None, receipt: dict[str, Any]) -> None:
     if path is None:
         return
+    # filelock drags in sqlite3; importing it here keeps misaka.durable free of it.
+    from filelock import FileLock, Timeout
+
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(f"{path}.lock", timeout=2):
@@ -308,6 +310,8 @@ def _persist_receipt(path: Path | None, receipt: dict[str, Any]) -> None:
 def _load_persisted_receipts(path: Path | None) -> list[dict[str, Any]]:
     if path is None:
         return []
+    from filelock import FileLock, Timeout
+
     try:
         if not path.exists():
             return []
