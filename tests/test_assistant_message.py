@@ -52,6 +52,181 @@ def dark_theme():
     initTheme("dark")
 
 
+@pytest.mark.parametrize("diagnostics", [None, [
+    {"type": "provider_transport_failure", "error": {"name": "EarlierWebSocketError"}},
+]])
+def test_legacy_error_ignores_websocket_fallback(diagnostics):
+    message = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": ""}
+    if diagnostics is not None:
+        message["diagnostics"] = diagnostics
+    assert "Error: Unknown error" in stripAnsi("\n".join(AssistantMessageComponent(message).render(80)))
+
+
+def test_displayed_request_error_uses_only_the_type_and_reaches_non_tui_consumers():
+    from misaka.ai.utils.diagnostics import displayedRequestError
+    from misaka.core.compaction.compaction import getSummarizationFailure
+    from misaka.core.network.todo import _turn_failure
+    from misaka.modes.interactive.program_status_reporter import ProgramStatusReporter
+
+    message = createAssistantMessage([], stopReason="error")
+    message.errorMessage = ""
+    from misaka.ai.utils.diagnostics import recordEmptyProviderFailureDiagnostic
+
+    try:
+        raise OSError("network unreachable")
+    except OSError as cause:
+        try:
+            raise RuntimeError("") from cause
+        except RuntimeError as outer:
+            recordEmptyProviderFailureDiagnostic(message, outer)
+
+    expected = "RuntimeError"
+    assert displayedRequestError(message) == expected
+    assert stripAnsi("\n".join(AssistantMessageComponent(message).render(120))).strip() == f"Error: {expected}"
+    assert _turn_failure({"messages": [message]}) == ("error", expected, None, "request error")
+    assert getSummarizationFailure(message, "Compaction") == f"Compaction failed: {expected}"
+
+    reported = []
+    reporter = ProgramStatusReporter(lambda: None, lambda: None)
+    reporter.report = lambda: reported.append(dict(reporter.runResult))
+    reporter.handleEvent({"type": "message_end", "message": message})
+    assert reported[-1] == {"state": "error", "message": expected}
+
+
+def test_empty_failure_diagnostic_skips_aborted():
+    from misaka.ai.utils.diagnostics import (
+        recordEmptyProviderFailureDiagnostic,
+    )
+
+    aborted = createAssistantMessage([], stopReason="aborted")
+    aborted.errorMessage = ""
+    recordEmptyProviderFailureDiagnostic(aborted, RuntimeError(""))
+    assert not aborted.diagnostics
+
+
+def test_empty_failure_diagnostic_omits_implicit_context_and_preserves_whitespace_error_message():
+    from misaka.ai.utils.diagnostics import (
+        displayedRequestError,
+        recordEmptyProviderFailureDiagnostic,
+    )
+
+    message = createAssistantMessage([], stopReason="error")
+    message.errorMessage = "   \n"
+    try:
+        try:
+            raise ConnectionResetError("reset by peer")
+        except ConnectionResetError:
+            raise RuntimeError("")
+    except RuntimeError as outer:
+        recordEmptyProviderFailureDiagnostic(message, outer)
+
+    assert message.errorMessage == "   \n"
+    assert displayedRequestError(message) == "RuntimeError"
+    assert message.diagnostics[-1].error.message == ""
+
+
+@pytest.mark.parametrize(("name", "expected"), [("ReadError", "ReadError"), (None, "Unknown error")])
+def test_legacy_terminal_diagnostic_never_displays_its_nested_detail(name, expected):
+    message = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "",
+               "diagnostics": [{"type": "provider_request_failure",
+                                "error": {"name": name, "message": "private nested error detail"}}]}
+    assert stripAnsi("\n".join(AssistantMessageComponent(message).render(120))).strip() == f"Error: {expected}"
+
+
+def test_displayed_request_error_reaches_tree_selector_subagent_and_reading():
+    from types import SimpleNamespace
+
+    from misaka.ai.utils.diagnostics import (
+        displayedRequestError,
+        recordEmptyProviderFailureDiagnostic,
+    )
+    from misaka.core.subagent.child import _terminal_error
+    from misaka.extensions.reading.engine import _stop_reason
+    from misaka.modes.interactive.components.tree_selector import TreeList
+
+    message = createAssistantMessage([], stopReason="error")
+    message.errorMessage = ""
+    recordEmptyProviderFailureDiagnostic(message, TimeoutError(""))
+    expected = "TimeoutError"
+    assert displayedRequestError(message) == expected
+
+    dumped = message.model_dump()
+    assert _terminal_error([dumped]) == expected
+    assert _stop_reason(SimpleNamespace(messages=[dumped])) == f"the provider reported: {expected}"
+
+    node = SimpleNamespace(
+        entry={"type": "message", "id": "m1", "message": dumped},
+        children=[],
+        label=None,
+    )
+    tree = TreeList([node], None, 20)
+    rendered = stripAnsi(tree.getEntryDisplayText(node, False))
+    assert expected in rendered and "(no content)" not in rendered
+    assert tree.getEntryCopyText(node) == expected
+
+
+async def test_agent_run_failure_and_turn_end_preserve_empty_exception_name():
+    from misaka.agent.agent import Agent
+    from misaka.ai.types import Model
+    from misaka.ai.utils.diagnostics import displayedRequestError
+
+    async def failing_stream(_model, _context, _options):
+        raise ConnectionRefusedError("")
+
+    model = Model(
+        id="gpt-5-codex",
+        name="GPT-5 Codex",
+        api="openai-codex-responses",
+        provider="openai-codex",
+        baseUrl="https://chatgpt.com/backend-api",
+        reasoning=False,
+        input=["text"],
+        cost={"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        contextWindow=128000,
+        maxTokens=4096,
+    )
+    agent = Agent({"initialState": {"model": model}, "streamFn": failing_stream})
+    await agent.prompt("hi")
+    last = agent.state.messages[-1]
+    assert last.stopReason == "error" and last.errorMessage == ""
+    assert displayedRequestError(last) == "ConnectionRefusedError"
+    assert agent.state.errorMessage == "ConnectionRefusedError"
+
+
+async def test_bedrock_empty_transport_error_records_provider_request_failure():
+    from unittest.mock import patch
+
+    from misaka.ai.api import bedrock_converse_stream
+    from misaka.ai.types import Model, TranscriptContext, UserMessage
+    from misaka.ai.utils.diagnostics import displayedRequestError
+
+    class BrokenClient:
+        def __init__(self, _config):
+            pass
+
+        async def send(self, *_args, **_kwargs):
+            raise TimeoutError("")
+
+    model = Model(
+        id="anthropic.claude-3-5-sonnet",
+        name="Claude",
+        api="bedrock-converse-stream",
+        provider="amazon-bedrock",
+        baseUrl="https://bedrock-runtime.us-east-1.amazonaws.com",
+        reasoning=False,
+        input=["text"],
+        cost={"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        contextWindow=200000,
+        maxTokens=4096,
+    )
+    ctx = TranscriptContext(messages=[UserMessage(role="user", content="hi", timestamp=1)])
+    with patch.object(bedrock_converse_stream._bedrock_sdk, "BedrockRuntimeClient", BrokenClient):
+        stream = bedrock_converse_stream.stream(model, ctx)
+        result = await stream.result()
+    assert result.stopReason == "error" and result.errorMessage == ""
+    assert displayedRequestError(result) == "TimeoutError"
+
+
 def test_adds_osc_133_zone_markers_to_assistant_messages_without_tool_calls():
     component = AssistantMessageComponent(createAssistantMessage([{"type": "text", "text": "hello"}]))
     lines = component.render(40)

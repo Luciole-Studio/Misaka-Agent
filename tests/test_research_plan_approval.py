@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -199,6 +199,120 @@ def test_initial_and_followup_prompts_use_saved_mode(board, tmp_path, monkeypatc
 
 class CardsSubmitted(Exception):
     pass
+
+
+@pytest.mark.parametrize("decision,round_number", [("start", 1), ("skip", 1), ("withdraw", 2)])
+async def test_explicit_node_decision_ends_the_current_wait(board, tmp_path, monkeypatch, decision, round_number):
+    run = runs.create(board, workspace=str(tmp_path), question="Node review")
+    node = runs.create_node(board, run["id"], parents=[runs.root(board, run["id"])["id"]], question="Child plan")
+    path = str(tmp_path / "session.jsonl")
+    runs.set_node(board, node["id"], session_file=path)
+    runs.record_action(board, run, node, runs.plan_key(round_number), {"status": "ready"},
+                       session_file=path, tool_call_id="plan")
+    monkeypatch.setattr(planner, "_roster", lambda cfg: [])
+    registered = asyncio.get_running_loop().create_future()
+    session = SimpleNamespace(registerCustomTools=registered.set_result, unregisterCustomTools=lambda tools: None)
+    readiness = []
+
+    def progress(event):
+        if event["stage"] == "plan_review":
+            readiness.append(registered.done())
+
+    waiter = asyncio.create_task(workflow._await_approval(board, {}, None, SimpleNamespace(session=session), run, node,
+                                                          poll_seconds=.001, progress=progress, round=round_number))
+    try:
+        tools = await asyncio.wait_for(registered, 2)
+        assert readiness == [True]
+        tool = next(t for t in tools if t.name == f"misaka_research_{decision}")
+        args = {"summary": "Approved"} if decision == "start" else {"reason": "User requested this"}
+        await tool.execute("user-decision", args, None, None, SimpleNamespace(sessionManager=SimpleNamespace(sessionFile=path)))
+        assert await asyncio.wait_for(waiter, 2) == ("skipped" if decision == "skip" else None)
+        assert runs.node(board, node["id"])["status"] == "planning"
+        assert runs.plan_started(board, run["id"], node["id"]) == (decision == "start")
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
+async def test_revision_between_approval_observation_and_release_keeps_waiting(board, tmp_path, monkeypatch):
+    run = runs.create(board, workspace=str(tmp_path), question="Review race")
+    node = runs.root(board, run["id"])
+    path = str(tmp_path / "session.jsonl")
+    runs.set_node(board, node["id"], session_file=path)
+    first = {"status": "ready", "tasks": [], "plan_markdown": "First plan"}
+    runs.record_action(board, run, node, "plan", first, session_file=path, tool_call_id="first")
+    runs.record_action(board, run, node, "start", {"plan_tool_call_id": "first"}, session_file=path, tool_call_id="go")
+    monkeypatch.setattr(planner, "_roster", lambda cfg: [])
+    acquire = runs.owned_txn
+    revised = False
+
+    @contextmanager
+    def revise_before_lock(*args, **kwargs):
+        nonlocal revised
+        if not revised:
+            revised = True
+            with closing(tasks.connect(str(tmp_path / "board.db"))) as writer, tasks.write_txn(writer):
+                runs.replace_action(writer, run, node, "plan", {**first, "plan_markdown": "Revised plan"},
+                                    session_file=path, tool_call_id="second")
+                runs.delete_action(writer, run["id"], node["id"], "start")
+        with acquire(*args, **kwargs):
+            yield
+
+    monkeypatch.setattr(runs, "owned_txn", revise_before_lock)
+
+    def progress(event):
+        if event["stage"] == "plan_revised":
+            runs.request_stop(board, run["id"])
+
+    result = await asyncio.wait_for(workflow._await_approval(
+        board, {}, None, None, run, node, poll_seconds=.001, progress=progress), 2)
+    assert revised and result == "stopped"
+    assert runs.node(board, node["id"])["status"] == "awaiting_approval"
+    assert not runs.plan_started(board, run["id"], node["id"])
+
+
+@pytest.mark.parametrize("interruption", ["crash", "stop", "cancel"])
+async def test_resume_preserves_an_existing_approval_wait_when_the_cli_default_changes(board, tmp_path, monkeypatch, interruption):
+    run = runs.create(board, workspace=str(tmp_path), question="Headless run with inherited approval mode")
+    node = runs.root(board, run["id"])
+    plan = {"status": "ready", "plan_markdown": "Original plan", "red_team": {},
+            "tasks": [{"local_id": "a", "title": "A", "assignee": "10032", "dependencies": []}]}
+    runs.record_action(board, run, node, "plan", plan, session_file="fixture.jsonl", tool_call_id="original-plan")
+    if interruption == "crash":
+        runs.set_node(board, node["id"], status="awaiting_approval")
+    else:
+        monkeypatch.setattr(planner, "_roster", lambda cfg: [])
+        entered = asyncio.Event()
+        wait_for_user = asyncio.create_task(workflow._await_approval(
+            board, {}, None, None, run, node, poll_seconds=.001, progress=lambda event: entered.set()))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            if interruption == "cancel":
+                wait_for_user.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await wait_for_user
+            else:
+                runs.request_stop(board, run["id"])
+                assert await asyncio.wait_for(wait_for_user, 2) == "stopped"
+        finally:
+            wait_for_user.cancel()
+            await asyncio.gather(wait_for_user, return_exceptions=True)
+    wait = AsyncMock(return_value="stopped")
+    submit = AsyncMock(side_effect=CardsSubmitted)
+    monkeypatch.setattr(workflow, "_await_approval", wait)
+    monkeypatch.setattr(workflow, "_submit_tasks", submit)
+    monkeypatch.setattr(planner, "publish_project_brief", lambda *a, **k: None)
+    with closing(tasks.connect(str(tmp_path / "board.db"))) as restored:
+        assert runs.acquire_driver(restored, run["id"], "new-owner")
+        resumed = runs.resume(restored, run["id"], driver_lock="new-owner")
+        cfg = {"research_plan_approval": False}
+        assert not planner.plan_waits_for_user(cfg, resumed)
+        result = await workflow._expand_owned(restored, cfg, None, None, resumed, runs.node(restored, node["id"]),
+                                              context=None, tool_call_id="restored", poll_seconds=0, progress=None)
+        assert result == "stopped"
+        wait.assert_awaited_once()
+        submit.assert_not_awaited()
+        assert not runs.plan_started(restored, run["id"], node["id"])
 
 
 @pytest.mark.parametrize("saved", [False, True])

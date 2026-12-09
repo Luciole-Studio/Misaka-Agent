@@ -150,10 +150,13 @@ def _turn_failure(event):
             continue
         stop = _field(message, "stopReason")
         if stop == "error":
-            return "error", str(_field(message, "errorMessage", "") or "request error"), _field(message, "retryStop")
+            from misaka.ai.utils.diagnostics import displayedRequestError
+            return ("error", displayedRequestError(message, "request error"), _field(message, "retryStop"),
+                    _field(message, "errorMessage") or "request error")
         if stop == "length":
             from misaka.ai.utils._output_limit import output_limit_error
-            return "length", output_limit_error(message), None
+            reason = output_limit_error(message)
+            return "length", reason, None, reason
         return None
     return None
 
@@ -685,7 +688,7 @@ class TodoPart:
         if self._summary_token is token and (accepted or self._owned_row() is None):
             self._summary = self._summary_token = None
 
-    def _settle_failure(self, stop, reason, retry_stop):
+    def _settle_failure(self, stop, reason, retry_stop, policy_reason=None):
         """A run that ended in an error or a cut reply, with nothing left to run automatically
         (pi's retries and recovery are behind ``agent_settled``). A pane used to sit on it with
         the card running, its claim heartbeated and nobody to type -- a headless card fails the
@@ -697,13 +700,13 @@ class TodoPart:
 
         if row is None:
             if self._consultation is not None:
-                if worker.stopped_at_cap(reason, retry_stop=retry_stop):
+                if worker.stopped_at_cap(policy_reason or reason, retry_stop=retry_stop):
                     self._end_consultation("stopped", "the run's token budget is spent")
                 else:
                     self._end_consultation("failed", reason)
             return
         generation = int(row["generation"])
-        if worker.stopped_at_cap(reason, retry_stop=retry_stop):
+        if worker.stopped_at_cap(policy_reason or reason, retry_stop=retry_stop):
             if self._bdb.back_to_ready(self.con(), self.task_id, generation=generation,
                                        claim_lock=row["claim_lock"]):
                 self._bdb.add_event(self.con(), self.task_id, "budget_stop", {"reason": reason},
@@ -717,7 +720,8 @@ class TodoPart:
         if self._bdb.add_event(self.con(), self.task_id, "failed", {"reason": reason},
                                generation=generation, claim_lock=row["claim_lock"]):
             self._bdb.mark_failed(self.con(), self.task_id, generation=generation,
-                                  claim_lock=row["claim_lock"], reason=reason, retry_stop=retry_stop)
+                                  claim_lock=row["claim_lock"], reason=reason, retry_stop=retry_stop,
+                                  policy_reason=policy_reason)
 
     def _hold_if_running(self):
         """A clean turn end without ``misaka_card_complete``: the card stays running and the

@@ -304,7 +304,8 @@ def run_task(con, t, cfg, *, say=None):
             "stderr_tail": verdict.get("stderr_tail", "")[-500:],
         }
         retry_stop = verdict.get("retry_stop")
-        blocked = not db.is_retry_stop(retry_stop) and failure["reason"].startswith("blocked:")
+        policy_reason = verdict.get("policy_reason", failure["reason"])
+        blocked = not db.is_retry_stop(retry_stop) and policy_reason.startswith("blocked:")
         if blocked:
             db.block_task(
                 con, t["id"], "needs_input",
@@ -316,7 +317,7 @@ def run_task(con, t, cfg, *, say=None):
             generation=generation, claim_lock=lock,
         ):
             db.mark_failed(con, t["id"], generation=generation, claim_lock=lock,
-                           reason=failure["reason"], retry_stop=retry_stop)
+                           reason=failure["reason"], retry_stop=retry_stop, policy_reason=policy_reason)
     return True
 
 

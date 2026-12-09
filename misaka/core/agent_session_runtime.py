@@ -8,6 +8,7 @@ import stat
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Any, NotRequired, Protocol, TypedDict
 
@@ -28,9 +29,10 @@ from misaka.core.session_cwd import (
 from misaka.core.session_manager import (
     NewSessionOptions,
     SessionManager,
-    loadEntriesFromFile,
 )
+from misaka.core.session_write_lock import SessionWriteLock
 from misaka.utils import atomic
+from misaka.utils.async_lifecycle import settle
 from misaka.utils.paths import resolvePath
 
 
@@ -58,6 +60,12 @@ class SessionManagerLike(Protocol):
     def createBranchedSession(self, leafId: str) -> str | None: ...
 
     def getEntry(self, id: str) -> dict[str, Any] | None: ...
+
+    def writerFor(self, path: str) -> SessionWriteLock | None: ...
+
+    def transferWriter(self, replacement: SessionManager) -> bool: ...
+
+    def clearedCopy(self) -> SessionManager: ...
 
 
 class AgentStateLike(Protocol):
@@ -121,6 +129,20 @@ def extractUserMessageText(content: str | list[dict[str, Any]]) -> str:
     )
 
 
+def _exclusiveSessionChange(method):
+    @wraps(method)
+    async def run(self, *args, **kwargs):
+        if self._disposed or self._transition.locked():
+            return {"cancelled": True}
+        async with self._transition:
+            self._transitionOwner = asyncio.current_task()
+            try:
+                return await method(self, *args, **kwargs)
+            finally:
+                self._transitionOwner = None
+    return run
+
+
 class AgentSessionRuntime:
     def __init__(
         self,
@@ -137,6 +159,9 @@ class AgentSessionRuntime:
         self._modelFallbackMessage = modelFallbackMessage
         self.rebindSession: Callable[[AgentSessionLike], Awaitable[None]] | None = None
         self.beforeSessionInvalidate: Callable[[], None] | None = None
+        self._disposed = False
+        self._transition = asyncio.Lock()
+        self._transitionOwner: asyncio.Task | None = None
 
     @property
     def services(self) -> AgentSessionServices:
@@ -206,7 +231,8 @@ class AgentSessionRuntime:
         return {"cancelled": _result_flag(result, "cancel", False) is True}
 
     async def teardownCurrent(self, reason: str, targetSessionFile: str | None = None,
-                              *, carryTo: SessionManager | None = None) -> None:
+                              *, carryTo: SessionManager | None = None,
+                              transferTo: SessionManager | None = None) -> bool:
         # Settle any active response first so the aborted turn (including tool
         # results) is persisted to the outgoing session before it is replaced.
         await self.session.abort()
@@ -225,7 +251,44 @@ class AgentSessionRuntime:
         await emitSessionShutdownEvent(self.session.extensionRunner, shutdown_event)
         if self.beforeSessionInvalidate is not None:
             self.beforeSessionInvalidate()
+        transferred = transferTo is not None and self.session.sessionManager.transferWriter(transferTo)
         self.session.dispose()
+        return transferred
+
+    async def _replaceSession(
+        self, manager: SessionManager, reason: str, *, carry: bool = False, clear: bool = False,
+        projectTrustFactory: Any = None,
+    ) -> None:
+        previous = self.session.sessionFile
+        try:
+            assertSessionCwdExists(manager, self.cwd)
+            manager.reserveWriter()
+            trust = {"projectTrustContext": projectTrustFactory(manager.getCwd())} if callable(projectTrustFactory) else {}
+            transferred = await self.teardownCurrent(
+                reason, manager.getSessionFile(), carryTo=manager if carry else None, transferTo=manager,
+            )
+            if transferred and not clear:
+                # Aborting and shutdown hooks may have saved entries since the
+                # preflight read. Read the final state while holding the same lock.
+                manager.reloadWriter()
+            result = await self.createRuntime({
+                "cwd": manager.getCwd(),
+                "agentDir": self.services.agentDir,
+                "sessionManager": manager,
+                "sessionStartEvent": {"type": "session_start", "reason": reason, "previousSessionFile": previous},
+                **trust,
+            })
+            if clear and manager.isPersisted():
+                try:
+                    manager.rewrite_file()
+                    manager.flushed = True
+                except BaseException:
+                    result.session.dispose()
+                    raise
+            self.apply(result)
+        except BaseException:
+            manager.closeWriter()
+            raise
 
     def apply(self, result: CreateAgentSessionRuntimeResult) -> None:
         self._session = result.session
@@ -242,6 +305,7 @@ class AgentSessionRuntime:
         if withSession is not None:
             await withSession(self.session.createReplacedSessionContext())
 
+    @_exclusiveSessionChange
     async def switchSession(
         self,
         sessionPath: str,
@@ -251,46 +315,24 @@ class AgentSessionRuntime:
         if before_result["cancelled"]:
             return before_result
 
-        previous_session_file = self.session.sessionFile
-        session_manager = SessionManager.open(
+        session_manager = SessionManager.openWritable(
             sessionPath,
             None,
             options.get("cwdOverride") if options else None,
+            writer_lock=self.session.sessionManager.writerFor(sessionPath),
         )
-        assertSessionCwdExists(session_manager, self.cwd)
-        await self.teardownCurrent("resume", session_manager.getSessionFile())
-        self.apply(
-            await self.createRuntime(
-                {
-                    "cwd": session_manager.getCwd(),
-                    "agentDir": self.services.agentDir,
-                    "sessionManager": session_manager,
-                    "sessionStartEvent": {
-                        "type": "session_start",
-                        "reason": "resume",
-                        "previousSessionFile": previous_session_file,
-                    },
-                    **(
-                        {
-                            "projectTrustContext": options["projectTrustContextFactory"](
-                                session_manager.getCwd()
-                            )
-                        }
-                        if options and callable(options.get("projectTrustContextFactory"))
-                        else {}
-                    ),
-                }
-            )
+        await self._replaceSession(
+            session_manager, "resume", projectTrustFactory=options.get("projectTrustContextFactory") if options else None,
         )
         await self.finishSessionReplacement(options.get("withSession") if options else None)
         return {"cancelled": False}
 
+    @_exclusiveSessionChange
     async def newSession(self, options: dict[str, Any] | None = None) -> dict[str, bool]:
         if not options or not options.get('carryOverContext'):
             return await self._newSession(options)
         # Once DAG ownership moves, cancellation must not leave the old native
         # runtime installed. Finish the replacement before returning cancellation.
-        from misaka.utils.async_lifecycle import settle
         result, cancelled = await settle(asyncio.create_task(self._newSession(options)))
         if cancelled is not None:
             raise cancelled
@@ -301,7 +343,6 @@ class AgentSessionRuntime:
         if before_result["cancelled"]:
             return before_result
 
-        previous_session_file = self.session.sessionFile
         session_dir = self.session.sessionManager.getSessionDir()
         session_manager = (
             SessionManager.create(self.cwd, session_dir)
@@ -311,28 +352,23 @@ class AgentSessionRuntime:
         if options and options.get("parentSession"):
             session_manager.newSession(NewSessionOptions(parentSession=options["parentSession"]))
 
-        await self.teardownCurrent("new", session_manager.getSessionFile(),
-                                   carryTo=session_manager if options and options.get("carryOverContext") else None)
-        self.apply(
-            await self.createRuntime(
-                {
-                    "cwd": self.cwd,
-                    "agentDir": self.services.agentDir,
-                    "sessionManager": session_manager,
-                    "sessionStartEvent": {
-                        "type": "session_start",
-                        "reason": "new",
-                        "previousSessionFile": previous_session_file,
-                    },
-                }
-            )
-        )
+        await self._replaceSession(session_manager, "new", carry=bool(options and options.get("carryOverContext")))
         if options and callable(options.get("setup")):
             await options["setup"](self.session.sessionManager)
             self.session.refreshContext()
         await self.finishSessionReplacement(options.get("withSession") if options else None)
         return {"cancelled": False}
 
+    @_exclusiveSessionChange
+    async def clearSession(self) -> dict[str, bool]:
+        before_result = await self.emitBeforeSwitch("new")
+        if before_result["cancelled"]:
+            return before_result
+        await self._replaceSession(self.session.sessionManager.clearedCopy(), "new", clear=True)
+        await self.finishSessionReplacement()
+        return {"cancelled": False}
+
+    @_exclusiveSessionChange
     async def fork(
         self,
         entryId: str,
@@ -378,21 +414,7 @@ class AgentSessionRuntime:
                 if not forked_session_path:
                     raise RuntimeError("Failed to create forked session")
 
-            await self.teardownCurrent("fork", session_manager.getSessionFile())
-            self.apply(
-                await self.createRuntime(
-                    {
-                        "cwd": session_manager.getCwd(),
-                        "agentDir": self.services.agentDir,
-                        "sessionManager": session_manager,
-                        "sessionStartEvent": {
-                            "type": "session_start",
-                            "reason": "fork",
-                            "previousSessionFile": previous_session_file,
-                        },
-                    }
-                )
-            )
+            await self._replaceSession(session_manager, "fork")
             await self.finishSessionReplacement(options.get("withSession") if options else None)
             return {"cancelled": False, "selectedText": selected_text}
 
@@ -419,6 +441,7 @@ class AgentSessionRuntime:
         await self.finishSessionReplacement(options.get("withSession") if options else None)
         return {"cancelled": False, "selectedText": selected_text}
 
+    @_exclusiveSessionChange
     async def importFromJsonl(
         self,
         inputPath: str,
@@ -478,69 +501,76 @@ class AgentSessionRuntime:
 
             os.makedirs(session_dir, mode=0o700, exist_ok=True)
             os.chmod(session_dir, 0o700)
-            created_destination = False
-            if destination_path != resolved_path:
-                try:
-                    payload = await asyncio.to_thread(Path(resolved_path).read_bytes)
-                    await asyncio.to_thread(atomic.write_bytes, destination_path, payload, mode=0o600)
-                    created_destination = True
-                    await asyncio.to_thread(
-                        loadEntriesFromFile,
-                        destination_path,
-                        strict=True,
-                        repair_unterminated=True,
-                    )
-                except BaseException:
-                    try:
-                        os.unlink(destination_path)
-                    except OSError:
-                        pass
-                    raise
+            if destination_path == resolved_path:
+                session_manager = SessionManager.openWritable(
+                    destination_path, session_dir, cwdOverride,
+                    writer_lock=self.session.sessionManager.writerFor(destination_path),
+                )
+            else:
+                session_manager = await self._importCopy(resolved_path, destination_path, session_dir, cwdOverride)
 
-            try:
-                session_manager = SessionManager.open(destination_path, session_dir, cwdOverride)
-                assertSessionCwdExists(session_manager, self.cwd)
-            except BaseException:
-                if created_destination:
-                    try:
-                        os.unlink(destination_path)
-                    except OSError:
-                        pass
-                raise
-
-        previous_session_file = self.session.sessionFile
-        await self.teardownCurrent("resume", session_manager.getSessionFile())
-        self.apply(
-            await self.createRuntime(
-                {
-                    "cwd": session_manager.getCwd(),
-                    "agentDir": self.services.agentDir,
-                    "sessionManager": session_manager,
-                    "sessionStartEvent": {
-                        "type": "session_start",
-                        "reason": "resume",
-                        "previousSessionFile": previous_session_file,
-                    },
-                }
-            )
-        )
+        await self._replaceSession(session_manager, "resume")
         await self.finishSessionReplacement()
         return {"cancelled": False}
 
+    async def _importCopy(self, source: str, destination: str, directory: str, cwd: str | None) -> SessionManager:
+        payload = await asyncio.to_thread(Path(source).read_bytes)
+        writer = SessionWriteLock.acquire(destination)
+        created = False
+        try:
+            if os.path.exists(destination):
+                raise FileExistsError(destination)
+            _, cancelled = await settle(asyncio.create_task(
+                asyncio.to_thread(atomic.write_bytes, destination, payload, mode=0o600),
+            ))
+            created = True
+            if cancelled is not None:
+                raise cancelled
+            return SessionManager.openWritable(destination, directory, cwd, writer_lock=writer, take_lock=True)
+        except BaseException:
+            try:
+                if created:
+                    os.unlink(destination)
+            except OSError:
+                pass
+            finally:
+                writer.close()
+            raise
+
     async def dispose(self) -> None:
-        shutdown_event = {"type": "session_shutdown", "reason": "quit"}
-        await emitSessionShutdownEvent(self.session.extensionRunner, shutdown_event)
-        if self.beforeSessionInvalidate is not None:
-            self.beforeSessionInvalidate()
-        self.session.dispose()
+        if self._disposed:
+            return
+        if self._transitionOwner is asyncio.current_task():
+            raise RuntimeError("Cannot close the window from inside a session replacement.")
+        async with self._transition:
+            if self._disposed:
+                return
+            self._disposed = True
+            try:
+                await self.session.abort()
+                await emitSessionShutdownEvent(
+                    self.session.extensionRunner, {"type": "session_shutdown", "reason": "quit"},
+                )
+            finally:
+                try:
+                    if self.beforeSessionInvalidate is not None:
+                        self.beforeSessionInvalidate()
+                finally:
+                    self.session.dispose()
 
 
 async def createAgentSessionRuntime(
     createRuntime: CreateAgentSessionRuntimeFactory,
     options: CreateAgentSessionRuntimeOptions,
 ) -> AgentSessionRuntime:
-    assertSessionCwdExists(options["sessionManager"], options["cwd"])
-    result = await createRuntime(options)
+    manager = options["sessionManager"]
+    manager.reserveWriter()
+    try:
+        assertSessionCwdExists(manager, options["cwd"])
+        result = await createRuntime(options)
+    except BaseException:
+        manager.closeWriter()
+        raise
     return AgentSessionRuntime(
         result.session,
         result.services,

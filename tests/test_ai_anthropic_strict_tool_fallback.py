@@ -308,9 +308,12 @@ async def test_does_not_downgrade_a_hook_exception_even_if_it_looks_like_the_pro
             h.model, context([tool("lookup", "prefer")]), {**h.options, "onPayload": onPayload}
         ).result()
 
+    from misaka.ai.utils.diagnostics import isLocalProviderCallbackFailure
+
     assert result.stopReason == "error"
     assert len(h.payloads) == 0
-    assert result.diagnostics is None
+    assert isLocalProviderCallbackFailure(result) is True
+    assert all(d.type != "anthropic_strict_tools_fallback" for d in (result.diagnostics or []))
 
 
 async def test_honors_cancellation_before_the_fallback_attempt():

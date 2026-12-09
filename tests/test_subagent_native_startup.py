@@ -288,11 +288,13 @@ async def test_admission_failure_does_not_reuse_previous_turn_retry_stop(isolate
     try:
         task = await create(manager, session)
         task.retry_stop = "provider_terminal"
+        task.policy_error = "previous attempt"
         await manager._drive(task, "A new attempt under a spent budget", notify=False)
 
         assert task.status == "failed" and task.process is None
         assert worker.stopped_at_cap(task.error, retry_stop=task.retry_stop)
         assert task.retry_stop is None
+        assert task.policy_error is None
     finally:
         await manager.close()
 

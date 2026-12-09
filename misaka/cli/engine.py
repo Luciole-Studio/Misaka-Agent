@@ -62,6 +62,7 @@ from misaka.core.session_manager import (
     assertValidSessionId,
     sessions_root_of,
 )
+from misaka.core.session_write_lock import SessionWriteConflictError
 from misaka.core.settings_diagnostics import (
     collectSettingsDiagnostics,
     deduplicateDiagnostics,
@@ -351,7 +352,7 @@ def validateSessionIdFlags(parsed: Args) -> None:
 
 def openSessionOrExit(path: str, sessionDir: str | None = None) -> SessionManager:
     try:
-        return SessionManager.open(path, sessionDir)
+        return SessionManager.openWritable(path, sessionDir)
     except Exception as error:
         print(chalk.red(f"Error: {errorMessage(error)}"), file=sys.stderr)
         raise SystemExit(1) from error
@@ -420,7 +421,7 @@ async def createSessionManager(
             if not selectedPath:
                 print(chalk.dim("No session selected"))
                 raise SystemExit(0)
-            return SessionManager.open(selectedPath, sessionDir)
+            return openSessionOrExit(selectedPath, sessionDir)
         finally:
             stopThemeWatcher()
 
@@ -430,7 +431,7 @@ async def createSessionManager(
     if parsed.sessionId:
         existingSession = findLocalSessionByExactId(parsed.sessionId, cwd, sessionDir)
         if existingSession:
-            return SessionManager.open(existingSession.path, sessionDir)
+            return openSessionOrExit(existingSession.path, sessionDir)
         print(
             chalk.yellow(
                 f"Warning: No project session found with id '{parsed.sessionId}'; creating a new session with that id.",
@@ -805,7 +806,7 @@ async def main(args: list[str], options: MainOptions | None = None) -> int:
         takeOverStdout()
 
     runtime = None
-    runtimeHandedOff = False
+    sessionManager = None
     try:
         try:
             validateForkFlags(parsed)
@@ -830,7 +831,13 @@ async def main(args: list[str], options: MainOptions | None = None) -> int:
                     selectedCwd = await promptForMissingSessionCwd(missingSessionCwdIssue, startupSettingsManager)
                     if not selectedCwd:
                         return 0
-                    sessionManager = SessionManager.open(missingSessionCwdIssue.sessionFile, sessionDir, selectedCwd)
+                    path = missingSessionCwdIssue.sessionFile
+                    replacement = SessionManager.openWritable(
+                        path, sessionDir, selectedCwd, writer_lock=sessionManager.writerFor(path),
+                    )
+                    sessionManager.transferWriter(replacement)
+                    sessionManager.closeWriter()
+                    sessionManager = replacement
                 else:
                     print(chalk.red(str(MissingSessionCwdError(missingSessionCwdIssue))), file=sys.stderr)
                     return 1
@@ -846,6 +853,9 @@ async def main(args: list[str], options: MainOptions | None = None) -> int:
                     return 1
         except SystemExit as exitSignal:
             return int(exitSignal.code) if isinstance(exitSignal.code, int) else 1
+        except SessionWriteConflictError as error:
+            print(chalk.red(f"Error: {errorMessage(error)}"), file=sys.stderr)
+            return 1
         time("createSessionManager")
 
         sessionCwd = sessionManager.getCwd()
@@ -944,10 +954,8 @@ async def main(args: list[str], options: MainOptions | None = None) -> int:
                 },
             )
             printTimings()
-            runtimeHandedOff = True
             return await interactiveMode.run()
         printTimings()
-        runtimeHandedOff = True
         return await runPrintMode(
             runtime,
             {
@@ -958,11 +966,13 @@ async def main(args: list[str], options: MainOptions | None = None) -> int:
             },
         )
     finally:
-        if runtime is not None and not runtimeHandedOff:
+        if runtime is not None:
             try:
                 await runtime.dispose()
             except Exception as error:  # noqa: BLE001 - shutdown must not replace the command's own result
                 print(chalk.yellow(f"Warning: session shutdown failed: {errorMessage(error)}"), file=sys.stderr)
+        elif sessionManager is not None:
+            sessionManager.closeWriter()
         stopThemeWatcher()
         if shouldTakeOverStdout and isStdoutTakenOver():
             restoreStdout()

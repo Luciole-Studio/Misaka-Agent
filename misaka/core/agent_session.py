@@ -41,7 +41,7 @@ from misaka.ai.models import (
     getSupportedThinkingLevels,
     modelsAreEqual,
 )
-from misaka.ai.runtime_observation import observation_sink, observe
+from misaka.ai.runtime_observation import observation_context, observation_sink, observe
 from misaka.ai.session_resources import cleanupSessionResources
 from misaka.ai.types import (
     AssistantMessage,
@@ -51,6 +51,12 @@ from misaka.ai.types import (
     TextContent,
     ToolCall,
     validate_message,
+)
+from misaka.ai.utils.diagnostics import (
+    displayedRequestError,
+    enrichLatestFailureReceipt,
+    failureReceiptForMessage,
+    isLocalProviderCallbackFailure,
 )
 from misaka.ai.utils.headers import providerHeadersToRecord
 from misaka.ai.utils.overflow import isContextOverflow, isRecoverableLength
@@ -431,6 +437,8 @@ class AgentSession:
         self._idleWaiters: list[asyncio.Future[None]] = []
         self._retryAbortController: AbortController | None = None
         self._retryAttempt = 0
+        self._retryDelaysMs: list[int] = []
+        self._retryProviderReceipts: list[dict[str, Any] | None] = []
         # Failed response that the next request repeats, set by auto-retry and overflow recovery. The
         # retry is routed with it as `failed`, since the context no longer contains it.
         self._failedResponse: AssistantMessage | None = None
@@ -699,15 +707,18 @@ class AgentSession:
         except Exception:  # noqa: BLE001,S110 - Pi disposal ignores abort-hook failures
             pass
 
-        for delivery_id in list(self._customMessageReceipts):
-            self._failCustomReceipt(delivery_id, RuntimeError("session closed before persistence"))
-        self._extensionRunner.invalidate(_STALE_CONTEXT_MESSAGE)
-        self._disconnectFromAgent()
-        self._eventListeners = []
-        if self._cacheWarmer is not None:
-            self._cacheWarmer.onWarmed = None
-            self._cacheWarmer.cancel()
-        cleanupSessionResources(self.sessionId)
+        try:
+            for delivery_id in list(self._customMessageReceipts):
+                self._failCustomReceipt(delivery_id, RuntimeError("session closed before persistence"))
+            self._extensionRunner.invalidate(_STALE_CONTEXT_MESSAGE)
+            self._disconnectFromAgent()
+            self._eventListeners = []
+            if self._cacheWarmer is not None:
+                self._cacheWarmer.onWarmed = None
+                self._cacheWarmer.cancel()
+            cleanupSessionResources(self.sessionId)
+        finally:
+            self.sessionManager.closeWriter()
 
     def _disconnectFromAgent(self) -> None:
         if self._unsubscribeAgent is not None:
@@ -716,7 +727,7 @@ class AgentSession:
 
     async def abort(self) -> None:
         """Abort current operation and wait for agent to become idle."""
-        if self._isAgentRunActive:
+        if self._isAgentRunActive or self._isEmittingAgentSettled:
             self._agentRunAbortRequested = True
         self.abortRetry()
         self.abortCompaction()
@@ -2634,6 +2645,8 @@ class AgentSession:
                         }
                     )
                     self._retryAttempt = 0
+                    self._retryDelaysMs.clear()
+                    self._retryProviderReceipts.clear()
 
         if event_type == "turn_end":
             self._lastAssistantToolResults = list(_event_field(event, "toolResults") or [])
@@ -2686,6 +2699,54 @@ class AgentSession:
                 )
             )
         return True
+
+    def _submitCoreCommand(self, runner: ExtensionRunner, name: str, arguments: dict[str, Any]) -> asyncio.Future[Any]:
+        """Run an opted-in structured command only in its originating, idle conversation."""
+        session_id = self.sessionId
+        session_file = self.sessionManager.getSessionFile()
+        arguments = dict(arguments)
+        settling = self._isEmittingAgentSettled
+
+        async def invoke() -> Any:
+            runner.assertActive()
+            if (
+                self._extensionRunner is not runner or self.sessionId != session_id
+                or self.sessionManager.getSessionFile() != session_file
+            ):
+                raise RuntimeError("The command's originating conversation has changed.")
+            if not self.isIdle or (settling and self._agentRunAbortRequested):
+                raise RuntimeError("The conversation did not settle normally before the command could start.")
+            command = self.moments.command(name)
+            if command is None or command.request_handler is None:
+                raise ValueError(f"Core command /{name} does not accept structured requests in this session.")
+            return await command.request_handler(arguments, runner.createCommandContext())
+
+        if not settling:
+            return asyncio.create_task(invoke())
+
+        receipt = asyncio.get_running_loop().create_future()
+
+        def hand_back(error: Exception) -> None:
+            if not receipt.done():
+                receipt.set_exception(error)
+
+        async def deferred() -> None:
+            if receipt.done():
+                return
+            try:
+                result = await invoke()
+            except asyncio.CancelledError:
+                receipt.cancel()
+                raise
+            except Exception as error:  # noqa: BLE001 - the requester handles command failure from this receipt
+                hand_back(error)
+            else:
+                if not receipt.done():
+                    receipt.set_result(result)
+
+        deferred.handBack = hand_back  # type: ignore[attr-defined]
+        self._deferredSettledActions.append(deferred)
+        return receipt
 
     async def _tryExecuteExtensionCommand(self, text: str) -> bool:
         if not text.startswith("/"):
@@ -2943,6 +3004,7 @@ class AgentSession:
                 "getModel": lambda: self.model,
                 "getScopedModels": lambda: self.scopedModels,
                 "isIdle": lambda: self.isIdle,
+                "submitCoreCommand": lambda name, args: self._submitCoreCommand(runner, name, args),
                 "isProjectTrusted": lambda: self.settingsManager.isProjectTrusted(),
                 "getSignal": lambda: self.agent.signal,
                 "abort": lambda: self._extensionAbortHandler() if self._extensionAbortHandler else self._spawnBackground(self.abort(), "abort"),
@@ -3947,6 +4009,16 @@ class AgentSession:
                 self._emit({"type": "entry_appended", "entry": entry})
         self._refreshFinalizedContext()
 
+    def _sessionRole(self) -> str | None:
+        from misaka.config import profiles
+        from misaka.core.session_catalog import CatalogPart
+
+        for part in self.moments.parts:
+            if isinstance(part, CatalogPart) and (role := getattr(part.spec, "role", None)):
+                return role
+        profile = self.settingsManager.getModelProfile()
+        return profiles.role_of(profile) if profile else None
+
     async def _startRun(
         self,
         trigger: BeforeAgentStartTrigger,
@@ -3959,7 +4031,7 @@ class AgentSession:
         self._runtimeTrace = trace
         self._transcriptWriteFailed = False
         try:
-            with observation_sink(trace.observe):
+            with observation_sink(trace.observe), observation_context(session_id=self.sessionId, role=self._sessionRole()):
                 await self._driveRun(trigger, onStarted, admit=admit, queued=queued)
         except BaseException as error:
             if self._runtimeTrace is trace:
@@ -4275,7 +4347,12 @@ class AgentSession:
             # The tool may have already committed its effect. Its missing transcript entry
             # cannot be resolved by repeating the model turn on a generic I/O error.
             self._stopHookContinuationPending = False
-            self._finishFailedRetry(read_field(message, "errorMessage"))
+            detail = (
+                displayedRequestError(message, "") or None
+                if read_field(message, "stopReason") == "error"
+                else read_field(message, "errorMessage")
+            )
+            self._finishFailedRetry(detail)
             return False
         if self._settleBeforeQueuedMessages:
             self._stopHookContinuationPending = False
@@ -4290,6 +4367,8 @@ class AgentSession:
                 and await self._prepareRetry(message):
             if self._agentRunAbortRequested:
                 self._finishCancelledRetry()
+            else:
+                self._retryProviderReceipts.append(failureReceiptForMessage(message, session_id=self.sessionId))
             self._failedResponse = message
             return not self._agentRunAbortRequested
         if self._agentRunAbortRequested:
@@ -4297,7 +4376,19 @@ class AgentSession:
             return False
 
         if message.stopReason == "error":
-            self._finishFailedRetry(message.errorMessage)
+            enrichLatestFailureReceipt(
+                provider=getattr(message, "provider", None),
+                model=getattr(message, "model", None),
+                request_id=getattr(message, "requestId", None),
+                response_id=getattr(message, "responseId", None),
+                role=self._sessionRole(),
+                session_id=self.sessionId,
+                attempts=self._retryAttempt + 1,
+                retry_delays_ms=list(self._retryDelaysMs),
+                previous_provider_receipts=self._retryProviderReceipts,
+                stop_reason=getattr(message, "retryStop", None) or "terminal",
+            )
+            self._finishFailedRetry(displayedRequestError(message, "") or None)
 
         if await self._checkCompaction(message, True, tool_results):
             return not self._agentRunAbortRequested
@@ -4333,10 +4424,13 @@ class AgentSession:
             self._isBeforeSettle = False
 
     def _finishCancelledRetry(self) -> None:
+        self._retryProviderReceipts.clear()
         if self._retryAttempt == 0:
+            self._retryDelaysMs.clear()
             return
         attempt = self._retryAttempt
         self._retryAttempt = 0
+        self._retryDelaysMs.clear()
         self._emit(
             {
                 "type": "auto_retry_end",
@@ -4365,6 +4459,8 @@ class AgentSession:
         if self._retryAttempt > 0:
             self._emit({"type": "auto_retry_end", "success": False, "attempt": self._retryAttempt, "finalError": error})
             self._retryAttempt = 0
+        self._retryDelaysMs.clear()
+        self._retryProviderReceipts.clear()
 
     def _summarizationRetryCallbacks(self, source: dict[str, str]) -> RetryCallbacks:
         return RetryCallbacks(
@@ -4400,7 +4496,7 @@ class AgentSession:
         a second refusal of the same one is the account's answer and is reported as it stands."""
         if message.stopReason != "error" or not getattr(message, "provider", None):
             return False
-        if not is_rejected_credential_error(message.errorMessage):
+        if isLocalProviderCallbackFailure(message) or not is_rejected_credential_error(message.errorMessage):
             return False
         # Rotating a token is worth doing once per turn, and only when a retry can follow it:
         # `_retryAttempt` is zero only on a turn's first failure.
@@ -4441,6 +4537,7 @@ class AgentSession:
             observe("provider_retry_stopped", request_id=message.requestId, reason="retry_delay_limit",
                     retry_source=source, delay_ms=message.retryAfterMs)
             return False
+        self._retryDelaysMs.append(int(delay_ms))
         self._emit(
             {
                 "type": "auto_retry_start",
@@ -4524,6 +4621,8 @@ class AgentSession:
         skip_aborted_check: bool = True,
         tool_results: list[Any] | None = None,
     ) -> bool:
+        if isLocalProviderCallbackFailure(assistant_message):
+            return False
         settings_data = self.settingsManager.getCompactionSettings(self.model)
         if not bool(settings_data.get("enabled")):
             return False

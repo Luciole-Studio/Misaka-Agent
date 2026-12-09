@@ -215,7 +215,8 @@ async def test_settles_the_active_response_before_session_replacement(cleanups):
     assert switchResult["cancelled"] is False
     assert runtime.session.sessionFile == firstSessionFile
     # The outgoing session settled before replacement: the interrupted tool
-    # call has a persisted tool result instead of dangling forever.
+    # call has a persisted tool result instead of dangling forever, and the
+    # aborted run stops without issuing an extra post-abort assistant turn.
     outgoingEntries = [
         entry for entry in SessionManager.open(outgoingSession.sessionFile).getEntries() if entry["type"] == "message"
     ]
@@ -224,8 +225,13 @@ async def test_settles_the_active_response_before_session_replacement(cleanups):
         "user",
         "assistant",
         "toolResult",
-        "assistant",
     ]
+    toolResultMessage = outgoingEntries[-1]["message"]
+    assert read_field(toolResultMessage, "toolName") == "block"
+    assert any(
+        read_field(part, "type") == "text" and read_field(part, "text") == "tool aborted"
+        for part in (read_field(toolResultMessage, "content") or [])
+    )
 
 
 async def test_preserves_an_existing_session_when_importing_a_file_with_the_same_name(cleanups):
@@ -480,6 +486,102 @@ async def _otherRuntime(cleanups: list, faux: Any, tempDir: str, cwd: str):
     return otherRuntime
 
 
+async def test_refuses_another_live_writer_without_tearing_down_current_session(cleanups, tmp_path):
+    runtime, faux, temp_dir = await createRuntimeForTest(cleanups, _noop, cwd=str(tmp_path))
+    other = await _otherRuntime(cleanups, faux, temp_dir, str(tmp_path))
+    await other.session.prompt("target session")
+    target = other.session.sessionFile
+    original = runtime.session
+
+    with pytest.raises(RuntimeError, match="already open for writing"):
+        await runtime.switchSession(target)
+    assert runtime.session is original
+    assert other.session.sessionManager.holdsWriter(target)
+
+    await other.dispose()
+    await runtime.switchSession(target)
+    assert runtime.session.sessionManager.holdsWriter(target)
+
+
+async def test_reload_same_writer_reads_the_entries_saved_during_shutdown(cleanups, tmp_path):
+    def factory(pi):
+        async def on_shutdown(event, ctx):
+            if event["reason"] == "resume":
+                ctx.sessionManager.appendCustomEntry("during-shutdown", {"saved": True})
+
+        pi.on("session_shutdown", on_shutdown)
+
+    runtime, _faux, _temp_dir = await createRuntimeForTest(cleanups, factory, cwd=str(tmp_path))
+    await runtime.session.prompt("persist this session")
+    path = runtime.session.sessionFile
+    outgoing = runtime.session.sessionManager
+    await runtime.switchSession(path)
+
+    assert not outgoing.holdsWriter(path)
+    assert runtime.session.sessionManager.holdsWriter(path)
+    assert any(
+        entry.get("customType") == "during-shutdown"
+        for entry in runtime.session.sessionManager.getEntries()
+    )
+
+
+async def test_clear_command_keeps_the_original_session_writer_during_rebind(cleanups, tmp_path):
+    from types import SimpleNamespace
+
+    from misaka.modes.interactive.interactive_mode import InteractiveMode
+    from misaka.ui.tui import Container
+
+    runtime, _faux, _temp_dir = await createRuntimeForTest(cleanups, _noop, cwd=str(tmp_path))
+    await runtime.session.prompt("history to clear")
+    path = runtime.session.sessionFile
+    session_id = runtime.session.sessionId
+    writer_during_rebind = []
+
+    async def rebind(session):
+        writer_during_rebind.append(session.sessionManager.holdsWriter(path))
+        await session.bindExtensions({})
+
+    runtime.setRebindSession(rebind)
+    mode = InteractiveMode.__new__(InteractiveMode)
+    mode.runtimeHost = runtime
+    mode.clearStatusIndicator = lambda: None
+    mode.chatContainer = Container()
+    mode.ui = SimpleNamespace(requestRender=lambda: None)
+    await mode.handleTrueClearCommand()
+
+    assert writer_during_rebind == [True]
+    assert runtime.session.sessionId == session_id
+    assert runtime.session.sessionFile == path
+    assert not runtime.session.messages
+    assert "history to clear" not in Path(path).read_text(encoding="utf-8")
+    with pytest.raises(RuntimeError, match="already open for writing"):
+        SessionManager.openWritable(path)
+
+
+async def test_same_window_refuses_overlapping_reloads(cleanups, tmp_path, monkeypatch):
+    runtime, _faux, _temp_dir = await createRuntimeForTest(cleanups, _noop, cwd=str(tmp_path))
+    await runtime.session.prompt("same destination")
+    path = runtime.session.sessionFile
+    outgoing = runtime.session
+    entered, release = asyncio.Event(), asyncio.Event()
+    abort = outgoing.abort
+
+    async def pause_before_shutdown():
+        entered.set()
+        await release.wait()
+        await abort()
+
+    monkeypatch.setattr(outgoing, "abort", pause_before_shutdown)
+    first = asyncio.create_task(runtime.switchSession(path))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert await asyncio.wait_for(runtime.switchSession(path), 1) == {"cancelled": True}
+    finally:
+        release.set()
+        assert await asyncio.wait_for(first, 10) == {"cancelled": False}
+    assert runtime.session.sessionManager.holdsWriter(path)
+
+
 async def test_updates_the_runtime_session_cwd_on_cross_cwd_session_replacement(cleanups, tmp_path):
     firstDir = str(tmp_path / "cwd-a")
     secondDir = str(tmp_path / "cwd-b")
@@ -489,6 +591,7 @@ async def test_updates_the_runtime_session_cwd_on_cross_cwd_session_replacement(
     otherRuntime = await _otherRuntime(cleanups, faux, tempDir, secondDir)
     await otherRuntime.session.prompt("other")
     otherSessionFile = otherRuntime.session.sessionFile
+    await otherRuntime.dispose()
 
     await runtime.switchSession(otherSessionFile)
 
@@ -505,6 +608,7 @@ async def test_restores_model_and_thinking_state_from_the_destination_session(cl
     otherRuntime.session.setThinkingLevel("off")
     await otherRuntime.session.prompt("hello")
     targetSessionFile = otherRuntime.session.sessionFile
+    await otherRuntime.dispose()
 
     await runtime.switchSession(targetSessionFile)
 

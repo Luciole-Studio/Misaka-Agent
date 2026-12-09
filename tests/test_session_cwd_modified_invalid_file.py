@@ -111,15 +111,22 @@ async def test_uses_last_user_assistant_message_timestamp_instead_of_file_mtime(
         encoding="utf-8",
     )
     # SessionManager only persists once it has seen at least one assistant message.
-    SessionManager.open(str(filePath)).appendMessage(assistantMessage("hi", int(time.time() * 1000)))
+    mgr = SessionManager.openWritable(str(filePath))
+    try:
+        mgr.appendMessage(assistantMessage("hi", int(time.time() * 1000)))
+    finally:
+        mgr.closeWriter()
 
     before = os.stat(filePath)
     # Ensure the file mtime can differ from our message timestamp even on coarse filesystems.
     await asyncio.sleep(0.01)
 
-    mgr = SessionManager.open(str(filePath))
+    mgr = SessionManager.openWritable(str(filePath))
     msgTime = int(time.time() * 1000)
-    mgr.appendMessage(assistantMessage("later", msgTime))
+    try:
+        mgr.appendMessage(assistantMessage("later", msgTime))
+    finally:
+        mgr.closeWriter()
 
     sessions = await SessionManager.list("/tmp", str(filePath.parent))
     session = next((info for info in sessions if os.path.normcase(info.path) == os.path.normcase(str(filePath))), None)

@@ -73,8 +73,18 @@ def test_file_record_endings_and_header_unicode(tmp_path, ending):
     before = path.read_bytes()
     assert readSessionHeader(str(path)) == header
     assert loadEntriesFromFile(str(path), strict=True) == entries
+    assert SessionManager.open(str(path)).getEntries() == entries[1:]
+    assert {item.name for item in tmp_path.iterdir()} == {path.name}
     assert path.read_bytes() == before
-    loadEntriesFromFile(str(path), strict=True, repair_unterminated=True)
+
+    with pytest.raises(ValueError, match="write lock"):
+        loadEntriesFromFile(str(path), strict=True, repair_unterminated=True)
+    assert path.read_bytes() == before
+
+    from misaka.core.session_write_lock import SessionWriteLock
+
+    with SessionWriteLock.acquire(str(path)) as writer:
+        loadEntriesFromFile(str(path), strict=True, repair_unterminated=True, writer_lock=writer)
     assert path.read_bytes() == before + (b"\n" if not ending else b"")
 
 

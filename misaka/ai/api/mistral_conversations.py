@@ -17,7 +17,7 @@ import asyncio
 import math
 import re
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
@@ -61,6 +61,12 @@ from misaka.ai.types import (
 )
 from misaka.ai.utils._streaming_args import StreamingArgs
 from misaka.ai.utils.abort_signals import combineAbortSignals
+from misaka.ai.utils.diagnostics import (
+    callProviderCallback,
+    recordProviderFailure,
+    recordProviderRetryEvent,
+    trackProviderRequest,
+)
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.hash import shortHash
 from misaka.ai.utils.headers import headersToRecord
@@ -78,7 +84,7 @@ from misaka.utils.js import (
     jsTrimStart,
     nullishCoalesce,
 )
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 _MISTRAL_TOOL_CALL_ID_LENGTH = 9
 _MAX_MISTRAL_ERROR_BODY_CHARS = 4000
@@ -133,6 +139,9 @@ def stream(
 
     async def run() -> None:
         output = _createOutput(model)
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
 
         try:
             apiKey = _option(options, "apiKey")
@@ -146,16 +155,24 @@ def stream(
 
             payload = _buildChatPayload(model, normalizedContext, transformedMessages, options)
             onPayload = _option(options, "onPayload")
-            nextPayload = await maybe_await(onPayload(payload, model)) if onPayload else None
+            nextPayload = await callProviderCallback("onPayload", onPayload, payload, model) if onPayload else None
             if nextPayload is not None:
                 payload = nextPayload
-            mistralStream = await _requestMistralStream(model, payload, apiKey, options)
+
+            def onHeaders() -> None:
+                nonlocal stage
+                stage = "response_headers"
+
+            stage = "connect"
+            mistralStream = await _requestMistralStream(model, payload, apiKey, options, onHeaders=onHeaders)
             stream.push(StartEvent(partial=output))
+            stage = "stream_read"
             try:
                 await _consumeChatStream(model, output, stream, mistralStream, _option(options, "onProviderStreamEvent"))
             finally:
                 await mistralStream.aclose()
 
+            stage = "close"
             if signal_aborted(_option(options, "signal")):
                 raise RuntimeError("Request was aborted")
 
@@ -169,8 +186,11 @@ def stream(
         except Exception as error:  # noqa: BLE001 - every failure becomes the stream's error event
             output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
             output.errorMessage = _formatMistralError(error)
+            recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
+        finally:
+            tracker.__exit__(None, None, None)
 
     spawn_stream_task(run(), stream=stream)
     return stream
@@ -293,6 +313,8 @@ async def _requestMistralStream(
     payload: Mapping[str, Any],
     apiKey: str,
     options: MistralOptions | Mapping[str, Any] | None = None,
+    *,
+    onHeaders: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     baseUrl = urlsplit(model.baseUrl)
     url = urlunsplit((baseUrl.scheme, baseUrl.netloc, f"{re.sub(r'/+$', '', baseUrl.path)}/v1/chat/completions", "", ""))
@@ -311,6 +333,7 @@ async def _requestMistralStream(
             content=jsonStringify(_toMistralWirePayload(payload)).encode("utf-8"),
         )
         try:
+            recordProviderRetryEvent(attempt=True)
             response = await _awaitOrThrowReason(client.send(request, stream=True), combinedSignal.signal)
         except Exception:
             if headerTimeoutSignal.aborted and not signal_aborted(_option(options, "signal")):
@@ -319,9 +342,16 @@ async def _requestMistralStream(
         finally:
             combinedSignal.cleanup()
 
+        if onHeaders is not None:
+            onHeaders()
         onResponse = _option(options, "onResponse")
         if onResponse:
-            await maybe_await(onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model))
+            await callProviderCallback(
+                "onResponse",
+                onResponse,
+                {"status": response.status_code, "headers": headersToRecord(response.headers)},
+                model,
+            )
 
         if not response.is_success:
             body = (await _awaitOrThrowReason(response.aread(), _option(options, "signal"))).decode("utf-8", errors="replace")
@@ -624,7 +654,7 @@ async def _consumeChatStream(
     async for event in mistralStream:
         chunk = event["data"]
         if onProviderStreamEvent:
-            await maybe_await(onProviderStreamEvent(chunk, model))
+            await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, chunk, model)
         # Mistral's streamed CompletionChunk carries an id field. Keep the first non-empty one,
         # mirroring how OpenAI-style streaming exposes a stable response identifier per stream.
         output.responseId = output.responseId or chunk.get("id")

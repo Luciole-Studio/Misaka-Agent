@@ -21,6 +21,7 @@ import httpx
 
 from misaka.ai.runtime_observation import observe
 from misaka.ai.utils._sdk_error import provider_error_headers, provider_error_status
+from misaka.ai.utils.diagnostics import ProviderCallbackError, recordProviderRetryEvent
 from misaka.ai.utils.retry import (
     _NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN,
     _RETRYABLE_PROVIDER_ERROR_PATTERN,
@@ -47,6 +48,8 @@ class _ProviderRetryOptions(TypedDict, total=False):
     signal: Any
     # HTTP statuses that fail at once although the default policy would retry them.
     noRetryStatuses: list[int] | tuple[int, ...] | None
+    # An adapter can stop replay once a streaming response has begun delivering events.
+    canReplay: Callable[[Exception], bool]
 
 
 class ProviderResponseError(RuntimeError):
@@ -162,7 +165,12 @@ def classifyProviderFailure(error: BaseException | None) -> tuple[str | None, bo
         retryStop = "retry_delay_limit"
         error = error.__cause__
 
-    if isinstance(error, _LOCAL_REQUEST_ERRORS) or isinstance(getattr(error, "__cause__", None), _LOCAL_REQUEST_ERRORS):
+    if (
+        isinstance(error, ProviderCallbackError)
+        or isinstance(getattr(error, "__cause__", None), ProviderCallbackError)
+        or isinstance(error, _LOCAL_REQUEST_ERRORS)
+        or isinstance(getattr(error, "__cause__", None), _LOCAL_REQUEST_ERRORS)
+    ):
         return retryStop or "provider_terminal", False
     if not _isProviderError(error):
         return retryStop, False
@@ -242,10 +250,14 @@ async def retryProviderRequest[T](
             raise _createAbortError()
         try:
             # Each retry is a fresh SDK request, so X-Stainless-Retry-Count remains zero.
+            recordProviderRetryEvent(attempt=True)
             return await request()
         except Exception as error:
             if signal_aborted(signal):
                 raise _createAbortError() from error
+            canReplay = options.get("canReplay")
+            if canReplay is not None and not canReplay(error):
+                raise
             if providerRetryDisposition(error) != "transient":
                 raise
             status = provider_error_status(error)
@@ -264,6 +276,7 @@ async def retryProviderRequest[T](
                 ceiling = 500 * 2 ** min(retryIndex, 4)
                 delay = fullJitterMs(min(ceiling, maxDelayMs) if maxDelayMs > 0 else ceiling)
             observe("provider_retry", retry_source=source, delay_ms=delay, retry_number=retryIndex + 1, status_code=status)
+            recordProviderRetryEvent(delay_ms=delay)
             await _abortableSleep(delay, signal)
 
 

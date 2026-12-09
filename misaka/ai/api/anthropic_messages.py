@@ -90,7 +90,10 @@ from misaka.ai.utils.diagnostics import (
     AssistantMessageDiagnostic,
     DiagnosticErrorInfo,
     appendAssistantMessageDiagnostic,
+    callProviderCallback,
     formatThrownValue,
+    recordProviderFailure,
+    trackProviderRequest,
 )
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.headers import headersToRecord
@@ -114,7 +117,7 @@ from misaka.utils.js import (
     nullishCoalesce,
     throwIfAborted,
 )
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 
 def _resolveCacheRetention(cacheRetention: CacheRetention | None = None, env: ProviderEnv | None = None) -> CacheRetention:
@@ -601,6 +604,9 @@ def stream(
         response: Any = None
         created: _CreatedClient | None = None
         federation: _AnthropicFederationConfig | None = None
+        stage = "prepare_payload"
+        tracker = trackProviderRequest(model.provider)
+        tracker.__enter__()
 
         try:
             client: Any
@@ -647,14 +653,16 @@ def stream(
             disablePreferredStrictTools = False
             onPayload = _option(options, "onPayload")
             while True:
+                stage = "prepare_payload"
                 throwIfAborted(_option(options, "signal"))
                 built = _buildParams(model, normalizedContext, isOAuth, options, disablePreferredStrictTools)
                 if built.providerThinkingLevel:
                     output.providerThinkingLevel = built.providerThinkingLevel
                 params = built.params
-                nextParams = await maybe_await(onPayload(params, model)) if onPayload else None
+                nextParams = await callProviderCallback("onPayload", onPayload, params, model) if onPayload else None
                 if nextParams is not None:
                     params = {**nextParams, "stream": True}
+                stage = "connect"
                 try:
                     response = await retryProviderRequest(
                         lambda params=params: _anthropic_sdk._create_raw_response(
@@ -689,10 +697,14 @@ def stream(
                             details={"reason": "strict_tool_limits_exceeded"},
                         ),
                     )
+            stage = "response_headers"
             onResponse = _option(options, "onResponse")
             if onResponse:
-                await maybe_await(
-                    onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model)
+                await callProviderCallback(
+                    "onResponse",
+                    onResponse,
+                    {"status": response.status_code, "headers": headersToRecord(response.headers)},
+                    model,
                 )
             stream.push(StartEvent(partial=output))
 
@@ -703,10 +715,11 @@ def stream(
                 """``blocks.findIndex((b) => b.index === event.index)``."""
                 return blockIndexes.get(providerIndex, -1) if isinstance(providerIndex, int) else -1
 
+            stage = "stream_read"
             onProviderStreamEvent = _option(options, "onProviderStreamEvent")
             async for event in _iterateAnthropicEvents(response, _option(options, "signal")):
                 if onProviderStreamEvent:
-                    await maybe_await(onProviderStreamEvent(event, model))
+                    await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, event, model)
                 if event["type"] == "message_start":
                     message = event["message"]
                     output.responseId = message.get("id")
@@ -901,6 +914,7 @@ def stream(
                     ),
                 )
 
+            stage = "close"
             stream.push(DoneEvent(reason=output.stopReason, message=output))
             stream.end()
         except Exception as error:  # noqa: BLE001 - every failure becomes an error event on the stream
@@ -910,9 +924,11 @@ def stream(
             # Its name when it says nothing: a read timeout mid-stream raises with no message, and a
             # card's turn ended in an empty error after six minutes (2026-10-25, R8).
             output.errorMessage = formatThrownValue(error) if isinstance(error, Exception) else jsonStringify(error)
+            recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:
+            tracker.__exit__(None, None, None)
             await _close_stream(response)
             if created is not None:
                 await _anthropic_sdk._close_client(created.client, federation=federation is not None)

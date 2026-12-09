@@ -382,28 +382,67 @@ def _migrate_from_19(con):
             graph.commit(con, run["id"], "schema", graph_schema(limits(run)), token=token)
 
 
-def _lease_holder_is_dead(lock):
-    """Whether a driver lock (``driver:<host>:<pid>:<nonce>``) names a process on this host
-    that no longer exists. A reused pid reads as alive and leaves the TTL to decide, which
-    is the safe side; a foreign host is never judged from here."""
+def _local_driver_pid(lock):
     parts = str(lock or "").split(":")
     if len(parts) != 4 or parts[0] != "driver" or parts[1] != socket.gethostname():
-        return False
+        return None
     try:
         pid = int(parts[2])
     except ValueError:
-        return False
+        return None
+    return pid if pid > 0 else None
+
+
+def _lease_holder_is_dead(lock):
+    """A reused PID leaves the TTL to decide. A foreign host is never judged from here."""
     import psutil
-    return pid > 0 and not psutil.pid_exists(pid)
+
+    pid = _local_driver_pid(lock)
+    return pid is not None and not psutil.pid_exists(pid)
 
 
-def acquire_driver(con, run_id, lock, ttl_seconds=DRIVER_TTL_SECONDS):
+_UNSET = object()
+
+
+def worker_claim_rows(con, run_id):
+    """Snapshot every worker fenced by resume, including reservations without a PID."""
+    workers = con.execute(
+        "SELECT id, session_file, runner_key, runner_pid, runner_identity FROM research_execution WHERE run_id=? "
+        "AND (runner_key IS NOT NULL OR runner_pid IS NOT NULL OR runner_identity IS NOT NULL) ORDER BY id",
+        (run_id,),
+    )
+    return tuple((w["id"], w["session_file"], w["runner_key"], w["runner_pid"], w["runner_identity"]) for w in workers)
+
+
+def acquire_driver(
+    con,
+    run_id,
+    lock,
+    ttl_seconds=DRIVER_TTL_SECONDS,
+    *,
+    expected_lock=_UNSET,
+    expected_root_session=_UNSET,
+    expected_claims=_UNSET,
+    verified_stale_lock=None,
+):
     """Take the run's driver lease -- its graph's lease: one process advances a run at a time. False
-    when another live lease holds it. A driver that died hard (a crashed pane, SIGKILL) neither renews
-    nor releases; waiting its TTL out only held the run (2026-09-23: three refusals, cleared by hand),
-    so a holder whose process is gone is taken over at once."""
+    when another live lease holds it or when verified ownership evidence changed before commit."""
     with task_store.write_txn(con):
-        lease = graph.acquire(con, run_id, lock, ttl=int(ttl_seconds), stale=_lease_holder_is_dead)
+        if expected_lock is not _UNSET or expected_root_session is not _UNSET or expected_claims is not _UNSET:
+            current = get(con, run_id)
+            if current is None:
+                return False
+            if expected_lock is not _UNSET and current["driver_lock"] != expected_lock:
+                return False
+            if expected_root_session is not _UNSET and current["root_session"] != expected_root_session:
+                return False
+            if expected_claims is not _UNSET and worker_claim_rows(con, run_id) != expected_claims:
+                return False
+
+        def _is_stale(holder):
+            return (verified_stale_lock is not None and holder == verified_stale_lock) or _lease_holder_is_dead(holder)
+
+        lease = graph.acquire(con, run_id, lock, ttl=int(ttl_seconds), stale=_is_stale)
         if lease.acquired and lease.previous != lock:
             con.execute("UPDATE research_execution SET runner_key=NULL WHERE run_id=?", (run_id,))
     return lease.acquired
@@ -584,18 +623,19 @@ def claim_runner(con, table, row_id, key):
 
 
 def note_claim_failure(con, table, row_id, key):
-    """Say which part of the claim fence refused this process, and leave it on the row.
+    """Explain a refused claim, recording it only for the matching reservation.
 
     2026-09-18 (B33): six node processes exited with "superseded execution" within a second
     of spawning, four resumes in a row, and the driver could only report "no exception was
     recorded". Every replay of the fence in isolation succeeded; the live difference was
     never captured because the losing side wrote nothing down. Now it does: the row as the
-    process saw it against what the process holds, kept in ``last_error`` (only if nothing
-    else is there yet) so the driver's error carries it."""
+    process saw it against what the process holds. A superseded process still logs the
+    diagnosis, but the current owner's row only accepts evidence for its own key."""
     row = con.execute(f'SELECT runner_key, runner_pid, runner_identity FROM "{table}" WHERE id=?',
                       (row_id,)).fetchone()
     pid = os.getpid()
     identity = _own_identity(pid)
+    matches_owner = False
     if row is None:
         reason = f"row {row_id} no longer exists"
     elif not key:
@@ -608,12 +648,29 @@ def note_claim_failure(con, table, row_id, key):
                   f"this process is pid {pid} {identity!r}, started by pid {os.getppid()}")
     else:
         reason = "fence refused for no visible reason (the row changed between the claim and this read)"
+        matches_owner = row["runner_pid"] is not None or row["runner_identity"] is None
     text = f"claim refused: {reason}"
-    try:
-        con.execute(f'UPDATE "{table}" SET last_error=COALESCE(last_error,?) WHERE id=?', (text, row_id))
-    except sqlite3.Error:
-        pass
+    if matches_owner:
+        try:
+            con.execute(f'UPDATE "{table}" SET last_error=COALESCE(last_error,?) WHERE id=? AND runner_key=? '
+                        'AND runner_pid IS ? AND runner_identity IS ?',
+                        (text, row_id, key, row["runner_pid"], row["runner_identity"]))
+        except sqlite3.Error:
+            pass
     return text
+
+
+def record_runner_failure(con, run, node_id, key, text):
+    """Record a node process failure only while both its reservation and driver match."""
+    if run is None or not key:
+        return False
+    with task_store.write_txn(con):
+        if not holds_driver(con, run["id"], run["driver_lock"]):
+            return False
+        return con.execute(
+            "UPDATE research_execution SET last_error=COALESCE(last_error,?) WHERE id=? AND run_id=? AND runner_key=?",
+            (text, node_id, run["id"], key),
+        ).rowcount == 1
 
 
 def release_runner(con, table, row_id, key):
@@ -806,6 +863,11 @@ def limits(run):
         return normalize_limits(json.loads(run["limits_json"]))
     except (TypeError, ValueError):
         return dict(DEFAULT_LIMITS)
+
+
+def keeps_manual_approval(run):
+    """Legacy runs without an explicit choice keep the saved approval step."""
+    return limits(run).get("plan_approval", True) is True
 
 
 def diagnostics_enabled(run):
@@ -1032,14 +1094,26 @@ def _resume(con, run_id, *, driver_lock, clarification):
                    run_path(current, f"clarification-{n}.md"), clarification + "\n")
         con.execute("UPDATE research_runs SET question=question||? WHERE id=?",
                     (f"\n\nUser clarification: {clarification}", run_id))
+    manual_approval = keeps_manual_approval(current)
     for branch in nodes(con, run_id):
-        round, previous = current_plan(con, run_id, branch["id"])
+        nid = branch["id"]
+        saved = current_plan(con, run_id, nid)
+        round, previous = saved
         if previous and previous["payload"].get("status") == "clarify":
-            delete_action(con, run_id, branch["id"], plan_key(round))
+            delete_action(con, run_id, nid, plan_key(round))
+        elif (
+            branch["status"] == "planning" and manual_approval
+            and plan_pending_approval(con, run_id, nid, current=saved, planning=True)
+        ):
+            con.execute(
+                "UPDATE research_execution SET status='awaiting_approval',updated_at=? WHERE id=?",
+                (int(time.time()), nid),
+            )
     reopen_cards(con, run_id, resume_retry_stops=True)
+    # A plan already waiting for a decision must still wait if the default changed during downtime.
     con.execute(
         "UPDATE research_execution SET status='planning',updated_at=? "
-        "WHERE run_id=? AND status IN ('waiting_input','awaiting_approval','failed')", (int(time.time()), run_id),
+        "WHERE run_id=? AND status IN ('waiting_input','failed')", (int(time.time()), run_id),
     )
     con.execute(
         "UPDATE research_runs SET stop_requested=0,status='active',phase='active',last_error='',"
@@ -1126,15 +1200,15 @@ def retry_node(con, run, node_id, *, session_file, tool_call_id):
     what it already produced, as on a resume. While the level still runs, its driver starts the
     node again as soon as a slot is free; after the level, the resume does. Each retry is the
     node's command ``retry:<call>``; ``RETRY_LIMIT`` of them end the loop."""
-    current = node(con, node_id)
-    if current is None or current["run_id"] != run["id"]:
-        raise ValueError(f"No node {node_id} in run {run['id']}.")
-    if current["status"] != "failed":
-        raise ValueError(f"Node {node_id} is {current['status']}, not failed; only a failed node is retried.")
-    tried = len(graph.entries(con, run["id"], scope=node_id, key_prefix="retry:", status=_LIVE))
-    if tried >= RETRY_LIMIT:
-        raise ValueError(f"Node {node_id} was already retried {tried} times; its failure needs the user.")
-    with task_store.write_txn(con):
+    with owned_txn(con, run, allow_stop=True):
+        current = node(con, node_id)
+        if current is None or current["run_id"] != run["id"]:
+            raise ValueError(f"No node {node_id} in run {run['id']}.")
+        if current["status"] != "failed":
+            raise ValueError(f"Node {node_id} is {current['status']}, not failed; only a failed node is retried.")
+        tried = len(graph.entries(con, run["id"], scope=node_id, key_prefix="retry:", status=_LIVE))
+        if tried >= RETRY_LIMIT:
+            raise ValueError(f"Node {node_id} was already retried {tried} times; its failure needs the user.")
         reopen_cards(con, run["id"], node_id)
         con.execute("UPDATE research_execution SET status='planning',last_error=NULL,updated_at=? WHERE id=?",
                     (int(time.time()), node_id))
@@ -1915,6 +1989,27 @@ def start_key(round):
     return "start" if int(round) <= 1 else f"start:{int(round)}"
 
 
+def record_start_delivery(con, run, node, key, plan, summary, *, approved, session_file, tool_call_id):
+    """Under the review tool's owner transaction, bind each received call to the plan it saw."""
+    rid, nid = run["id"], node["id"]
+    delivery_key = f"approval-delivery:{tool_call_id}"
+    # Older journals keep the original approval call even after its plan was revised.
+    known = action(con, rid, nid, delivery_key) or any(
+        (entry.proposer or {}).get("tool_call_id") == tool_call_id
+        for entry in graph.entries(con, rid, scope=nid, key_prefix="start")
+    )
+    if known:
+        if not approved:
+            raise ValueError("This approval was recorded for an earlier plan. The current plan still awaits approval.")
+        return
+    payload = {"plan_tool_call_id": plan["tool_call_id"], "summary": summary}
+    if approved:
+        # Remember a redundant delivery without replacing the user's standing approval.
+        record_action(con, run, node, delivery_key, payload, session_file=session_file, tool_call_id=tool_call_id)
+    else:
+        replace_action(con, run, node, key, payload, session_file=session_file, tool_call_id=tool_call_id)
+
+
 def dispose_key(round):
     """The action key of Last Order's dispositions for review round ``round``."""
     return f"dispose:{int(round)}"
@@ -1963,13 +2058,27 @@ def red_team(con, run_id, node_id):
     return (plan["payload"].get("red_team") if plan else None) or None
 
 
-def plan_started(con, run_id, node_id):
+def plan_started(con, run_id, node_id, *, current=None):
     """True once Last Order has recorded the user's go-ahead for the plan as it stands now: a
     start names the plan it was given for, so a revision after it needs a new start, and each
-    round has its own start."""
-    round, plan = current_plan(con, run_id, node_id)
+    round has its own start. A caller already inspecting the current plan can pass
+    the (round, plan action) pair returned by current_plan."""
+    round, plan = current if current is not None else current_plan(con, run_id, node_id)
     start = action(con, run_id, node_id, start_key(round)) if round else None
     return bool(plan and start and start["payload"].get("plan_tool_call_id") == plan["tool_call_id"])
+
+
+def plan_pending_approval(con, run_id, node_id, *, current, planning=False):
+    """A ready plan without a decision. Legacy planning rows must not have submitted cards."""
+    round, plan = current
+    if not plan or plan["payload"].get("status") != "ready":
+        return False
+    if plan_started(con, run_id, node_id, current=current) or skipped(con, run_id, node_id):
+        return False
+    return not planning or con.execute(
+        "SELECT 1 FROM research_cards WHERE run_id=? AND branch_id=? AND kind='research' AND round=? LIMIT 1",
+        (run_id, node_id, round),
+    ).fetchone() is None
 
 
 def reframe(con, run_id, node, question):

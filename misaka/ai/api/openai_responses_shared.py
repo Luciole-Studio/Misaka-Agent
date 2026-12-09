@@ -49,6 +49,7 @@ from misaka.ai.types import (
     UsageCost,
 )
 from misaka.ai.utils._streaming_args import StreamingArgs
+from misaka.ai.utils.diagnostics import callProviderCallback
 from misaka.ai.utils.event_stream import AssistantMessageEventStream
 from misaka.ai.utils.hash import shortHash
 from misaka.ai.utils.sanitize_unicode import sanitizeSurrogates
@@ -61,7 +62,6 @@ from misaka.utils.js import (
     jsString,
     nullishCoalesce,
 )
-from misaka.utils.values import maybe_await
 
 # =============================================================================
 # Utilities
@@ -631,7 +631,7 @@ async def processResponsesStream(
     async for event in openaiStream:
         onProviderStreamEvent = None if options is None else options.get("onProviderStreamEvent")
         if onProviderStreamEvent:
-            await maybe_await(onProviderStreamEvent(event, model))
+            await callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, event, model)
         if event.get("type") == "response.created":
             response = event.get("response")
             if isinstance(response, dict):

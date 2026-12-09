@@ -25,6 +25,13 @@ def test_explain_liveness_names_the_verdict():
     assert processes.explain_liveness(None, None) == (False, "no pid or no recorded identity")
 
 
+def test_invalid_legacy_catalog_identity_does_not_break_missing_pid_checks(monkeypatch):
+    monkeypatch.setattr(processes, "identity", lambda pid: None)
+    monkeypatch.setattr(processes.psutil, "pid_exists", lambda pid: False)
+    assert processes.explain_liveness(4_194_297, 999) == (False, "pid gone")
+    assert processes.observe_liveness(4_194_297, 999).exit_kind is None
+
+
 def test_only_anomalous_verdicts_are_logged_and_only_once(caplog):
     processes._REPORTED.clear()
     me = os.getpid()
@@ -74,19 +81,19 @@ def _branch(tmp_path):
     return con, node["id"]
 
 
-def test_a_refused_claim_explains_the_key_mismatch_and_leaves_it_on_the_row(tmp_path):
+def test_a_refused_claim_explains_the_key_mismatch_without_writing_the_active_row(tmp_path):
     con, node_id = _branch(tmp_path)
     key = runs.prepare_runner(con, "research_execution", node_id)
     assert not runs.claim_runner(con, "research_execution", node_id, "0" * 32)
     text = runs.note_claim_failure(con, "research_execution", node_id, "0" * 32)
     assert text.startswith("claim refused: runner key mismatch")
     assert key[:8] in text and "00000000" in text
-    assert runs.node(con, node_id)["last_error"] == text
-    runs.note_claim_failure(con, "research_execution", node_id, key)
-    assert runs.node(con, node_id)["last_error"] == text
+    assert runs.node(con, node_id)["last_error"] is None
+    runs.note_claim_failure(con, "research_execution", node_id, None)
+    assert runs.node(con, node_id)["last_error"] is None
 
 
-def test_a_refused_claim_explains_the_identity_mismatch(tmp_path):
+def test_a_refused_claim_explains_the_identity_mismatch_without_writing_the_active_row(tmp_path):
     con, node_id = _branch(tmp_path)
     key = runs.prepare_runner(con, "research_execution", node_id)
     con.execute("UPDATE research_execution SET runner_pid=?, runner_identity=? WHERE id=?",
@@ -95,6 +102,7 @@ def test_a_refused_claim_explains_the_identity_mismatch(tmp_path):
     text = runs.note_claim_failure(con, "research_execution", node_id, key)
     assert "runner identity mismatch" in text
     assert "host:0:0.000000" in text and str(os.getpid()) in text
+    assert runs.node(con, node_id)["last_error"] is None
 
 
 def test_a_successful_claim_has_nothing_to_explain_but_still_answers(tmp_path):

@@ -16,6 +16,7 @@ import httpx
 from misaka.ai.api._common import _option
 from misaka.ai.models import calculateCost
 from misaka.ai.types import ClassifierModel, ProviderHeaders, Usage, UsageCost
+from misaka.ai.utils.diagnostics import callProviderCallback
 from misaka.ai.utils.headers import headersToRecord, providerHeadersToRecord
 from misaka.ai.utils.provider_retry import retryProviderRequest
 from misaka.utils._abort_signal import (
@@ -30,7 +31,7 @@ from misaka.utils.js import (
     jsString,
     nullishCoalesce,
 )
-from misaka.utils.values import maybe_await, signal_aborted
+from misaka.utils.values import signal_aborted
 
 
 class ClassifierHttpError(Exception):
@@ -101,7 +102,7 @@ async def postClassifierRequest(
     apiKey = _option(options, "apiKey")
     payload = body
     onPayload = _option(options, "onPayload")
-    transformed = await maybe_await(onPayload(payload, model)) if onPayload else None
+    transformed = await callProviderCallback("onPayload", onPayload, payload, model)
     if transformed is not None:
         payload = transformed
 
@@ -146,7 +147,9 @@ async def postClassifierRequest(
     )
     onResponse = _option(options, "onResponse")
     if onResponse:
-        await maybe_await(onResponse({"status": response.status_code, "headers": headersToRecord(response.headers)}, model))
+        await callProviderCallback(
+            "onResponse", onResponse, {"status": response.status_code, "headers": headersToRecord(response.headers)}, model,
+        )
     return json
 
 

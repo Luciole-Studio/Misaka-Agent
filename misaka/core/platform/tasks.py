@@ -1268,7 +1268,7 @@ def _rate_limit_exhausted(con, task_id, limit):
 @_serialized
 def mark_failed(
     con, task_id, generation=None, claim_lock=None,
-    *, failure_kind=None, reason=None, retry_stop=None,
+    *, failure_kind=None, reason=None, retry_stop=None, policy_reason=None,
 ):
     """Record one failed attempt under the card's ownership fence.
 
@@ -1284,12 +1284,14 @@ def mark_failed(
         except (ValueError, AttributeError, TypeError):
             reason = raw
     reason = redact(reason)
+    # A diagnostic class may improve the summary without changing the attempt's original evidence.
+    policy_reason = reason if policy_reason is None else redact(policy_reason)
     if is_retry_stop(retry_stop):
         kind = retry_stop
     else:
-        kind = failure_kind or classify_failure(reason)
-    fingerprint = (hashlib.sha256(str(reason).encode()).hexdigest()[:16]
-                   if reason else None)
+        kind = failure_kind or classify_failure(policy_reason)
+    fingerprint = (hashlib.sha256(str(policy_reason).encode()).hexdigest()[:16]
+                   if policy_reason else None)
     summary = str(reason)[:1000] if reason else None
     now = int(time.time())
     where, values = _owner_clauses(task_id, generation, claim_lock, now)

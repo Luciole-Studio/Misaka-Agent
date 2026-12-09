@@ -486,11 +486,14 @@ async def test_trace_keeps_long_receipt_session_id_for_saved_window_lookup(tmp_p
     header = SessionManager.inMemory(options=NewSessionOptions(id=session_id)).getHeader()
     window = tmp_path / "saved.jsonl"
     window.write_text(json.dumps(header) + "\n", encoding="utf-8")
-    manager = SessionManager.open(str(window))
-    with trace_scope(run_id, False):
-        async with createHarness(sessionManager=manager) as fixture:
-            fixture.setResponses([fauxAssistantMessage("done")])
-            await fixture.session.prompt("Record this response in the saved window")
+    manager = SessionManager.openWritable(str(window))
+    try:
+        with trace_scope(run_id, False):
+            async with createHarness(sessionManager=manager) as fixture:
+                fixture.setResponses([fauxAssistantMessage("done")])
+                await fixture.session.prompt("Record this response in the saved window")
+    finally:
+        manager.closeWriter()
 
     assert SessionManager.open(str(window)).getSessionId() == session_id
     catalog = session_catalog._index_dir()
