@@ -116,7 +116,7 @@ async def test_windows_repair_tool_requires_confirmation_and_supports_uac_fallba
     monkeypatch.setattr(windows_repair.sys, "platform", "win32")
     monkeypatch.setattr(windows_repair.os, "scandir", scandir)
     monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda path: (False, "Access denied"))
-    monkeypatch.setattr(windows_repair, "current_windows_user_sid", lambda: "S-1-5-21-1000-1001")
+    monkeypatch.setattr(windows_repair, "repair_target_sid", lambda: ("S-1-5-21-1000-1001", ""))
     monkeypatch.setattr(windows_repair, "windows_acl_grant_blocker", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         windows_repair,
@@ -528,6 +528,7 @@ def test_uac_distinguishes_cancellation_and_timeout_without_recursive_grant(tmp_
     )
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, **_kwargs: shell if name == "shell32" else kernel)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: status)
+    monkeypatch.setattr(windows_repair, "resolve_icacls", lambda: str(tmp_path / "icacls.exe"))
     monkeypatch.setattr(windows_repair, "windows_acl_grant_blocker", lambda *_args, **_kwargs: None)
     ok, reason = windows_repair._launch_uac_icacls(tmp_path, "S-1-5-21-1000-1001")
     assert not ok and expected in reason

@@ -327,26 +327,30 @@ def interactive_windows_user_sid() -> str | None:
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+        query = wtsapi32.WTSQuerySessionInformationW
+        free_memory = wtsapi32.WTSFreeMemory
+    except (AttributeError, OSError):
+        return None
 
-    kernel32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
     session = kernel32.WTSGetActiveConsoleSessionId()
     if session == 0xFFFFFFFF:  # no console session is attached
         return None
 
-    query = wtsapi32.WTSQueryUserInformationW
     query.argtypes = [
-        wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.DWORD),
+        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.DWORD),
     ]
     query.restype = wintypes.BOOL
-    free_memory = wtsapi32.WTSFreeMemory
     free_memory.argtypes = [wintypes.LPVOID]
     free_memory.restype = None
 
     name_pointer, returned = wintypes.LPWSTR(), wintypes.DWORD(0)
-    if not query(session, 5, ctypes.byref(name_pointer), ctypes.byref(returned)):  # WTSUserName
+    if not query(None, session, 5, ctypes.byref(name_pointer), ctypes.byref(returned)):  # WTSUserName
         return None
     try:
         name = name_pointer.value

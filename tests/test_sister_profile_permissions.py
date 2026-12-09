@@ -465,15 +465,18 @@ def test_elevated_create_rejects_invalid_or_duplicate_id_before_prompting_in_exi
     assert expected in capsys.readouterr().out
 
 
-def test_layout_ensure_skips_precreating_profiles_root_when_elevated(tmp_path, monkeypatch):
+def test_layout_ensure_creates_profiles_root_when_elevated(tmp_path, monkeypatch):
     from misaka.config import layout
     from misaka.utils import windows_security
 
+    healed = []
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     monkeypatch.setattr(windows_security, "is_windows_elevated", lambda: True)
+    monkeypatch.setattr(windows_security, "heal_windows_acl", lambda path: (healed.append(str(path)), (True, ""))[1])
     layout.ensure()
-    assert not (tmp_path / "profiles" / "sisters").exists()
-    # Read-only roster lookup still returns empty cleanly when profiles/sisters does not exist yet.
+    # An elevated process would otherwise leave a directory the regular account cannot open.
+    assert (tmp_path / "profiles" / "sisters").is_dir()
+    assert healed == [str(tmp_path / "profiles" / "sisters")]
     assert roster.roster_names(str(tmp_path / "profiles" / "sisters")) == []
 
 
