@@ -24,8 +24,12 @@ from ctypes import wintypes
 
 _SE_FILE_OBJECT = 1
 _DACL_SECURITY_INFORMATION = 0x4
+# Security descriptor control bit; the SetSecurityInfo flag that preserves it is a different value.
 _SE_DACL_PROTECTED = 0x1000
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 _ACL_REVISION = 2
+_ACCESS_ALLOWED_ACE_TYPE = 0x0
+_INHERITED_ACE = 0x10
 _OBJECT_INHERIT_ACE = 0x1
 _CONTAINER_INHERIT_ACE = 0x2
 # FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE | SYNCHRONIZE, what icacls prints as "M".
@@ -128,7 +132,8 @@ def _nt_open_for_security(path: str, *, directory: bool) -> tuple[int, str]:
     text = "\\??\\" + os.path.normpath(path)
     buffer = ctypes.create_unicode_buffer(text)
     name = _UnicodeString()
-    name.length = len(text) * 2
+    # Length is in bytes of UTF-16, and one code point outside the BMP is two units.
+    name.length = len(text.encode("utf-16-le", "surrogatepass"))
     name.maximum_length = name.length + 2
     name.buffer = ctypes.cast(buffer, wintypes.LPWSTR)
     attributes = _ObjectAttributes()
@@ -260,38 +265,61 @@ def _append_allow_ace(advapi32, handle, descriptor, dacl, sid_pointer, directory
         wintypes.LPVOID, wintypes.LPVOID,
     ]
     set_security.restype = wintypes.DWORD
+    equal_sid = advapi32.EqualSid
+    equal_sid.argtypes = [wintypes.LPVOID, wintypes.LPVOID]
+    equal_sid.restype = wintypes.BOOL
 
-    existing_size = 0
+    flags = (_OBJECT_INHERIT_ACE | _CONTAINER_INHERIT_ACE) if directory else 0
+    explicit: list[tuple[wintypes.LPVOID, int]] = []
+    inherited: list[tuple[wintypes.LPVOID, int]] = []
     ace_count = 0
+    existing_size = 0
     if dacl.value:
         header = _AclHeader.from_address(dacl.value)
         existing_size, ace_count = header.size, header.ace_count
+    for index in range(ace_count):
+        entry = wintypes.LPVOID()
+        if not get_ace(dacl, index, ctypes.byref(entry)) or entry.value is None:
+            return EXIT_GRANT_FAILED, f"无法读取现有权限条目 {index}。"
+        ace = _AceHeader.from_address(entry.value)
+        if ace.flags & _INHERITED_ACE:
+            inherited.append((entry, ace.size))
+            continue
+        explicit.append((entry, ace.size))
+        if (
+            ace.type == _ACCESS_ALLOWED_ACE_TYPE
+            and (ace.mask & _MODIFY_MASK) == _MODIFY_MASK
+            and (ace.flags & flags) == flags
+            and equal_sid(ctypes.c_void_p(entry.value + ctypes.sizeof(_AceHeader)), sid_pointer)
+        ):
+            # A repeated repair must not pile up another entry for the same account.
+            return EXIT_OK, ""
+
     allow_size = ctypes.sizeof(_AceHeader) + sid_length(sid_pointer)
     allow_size = (allow_size + 3) & ~3
     buffer = ctypes.create_string_buffer(existing_size + allow_size + 8)
     if not initialize(buffer, ctypes.sizeof(buffer), _ACL_REVISION):
         return EXIT_GRANT_FAILED, f"无法创建新的权限表（错误 {ctypes.get_last_error()}）。"
 
-    # Existing ACEs keep their order, so an explicit deny for this account stays in front of the
-    # new allow entry and keeps denying, which is what icacls /grant does as well.
-    for index in range(ace_count):
-        entry = wintypes.LPVOID()
-        if not get_ace(dacl, index, ctypes.byref(entry)) or entry.value is None:
-            return EXIT_GRANT_FAILED, f"无法读取现有权限条目 {index}。"
-        ace_size = _AceHeader.from_address(entry.value).size
+    # Explicit entries keep their order, so an explicit deny for this account stays in front of the
+    # new allow and keeps denying, which is what icacls /grant does as well. Inherited entries are
+    # written last: an inherited deny placed in front of the new allow would win and the grant
+    # would silently do nothing.
+    for index, (entry, ace_size) in enumerate(explicit):
         if not add_ace(buffer, _ACL_REVISION, index, entry, ace_size):
             return EXIT_GRANT_FAILED, f"无法复制现有权限条目 {index}（错误 {ctypes.get_last_error()}）。"
-
-    flags = (_OBJECT_INHERIT_ACE | _CONTAINER_INHERIT_ACE) if directory else 0
     if not add_allow(buffer, _ACL_REVISION, flags, _MODIFY_MASK, sid_pointer):
         return EXIT_GRANT_FAILED, f"无法追加授权条目（错误 {ctypes.get_last_error()}）。"
+    for offset, (entry, ace_size) in enumerate(inherited):
+        if not add_ace(buffer, _ACL_REVISION, len(explicit) + 1 + offset, entry, ace_size):
+            return EXIT_GRANT_FAILED, f"无法复制继承的权限条目 {offset}（错误 {ctypes.get_last_error()}）。"
 
     information = _DACL_SECURITY_INFORMATION
     control_value, revision = wintypes.WORD(), wintypes.DWORD()
     if control(descriptor, ctypes.byref(control_value), ctypes.byref(revision)) and (
         control_value.value & _SE_DACL_PROTECTED
     ):
-        information |= _SE_DACL_PROTECTED
+        information |= _PROTECTED_DACL_SECURITY_INFORMATION
     status = set_security(handle, _SE_FILE_OBJECT, information, None, None, buffer, None)
     if status != 0:
         return EXIT_GRANT_FAILED, f"写入权限失败（错误 {status}）。"

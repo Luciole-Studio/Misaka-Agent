@@ -466,17 +466,22 @@ def test_elevated_create_rejects_invalid_or_duplicate_id_before_prompting_in_exi
 
 
 def test_layout_ensure_creates_profiles_root_when_elevated(tmp_path, monkeypatch):
+    import os
+
     from misaka.config import layout
     from misaka.utils import windows_security
 
     healed = []
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     monkeypatch.setattr(windows_security, "is_windows_elevated", lambda: True)
-    monkeypatch.setattr(windows_security, "heal_windows_acl", lambda path: (healed.append(str(path)), (True, ""))[1])
+    monkeypatch.setattr(
+        windows_security, "heal_windows_acl",
+        lambda path, **kwargs: (healed.append((str(path), kwargs.get("real_home"))), (True, ""))[1],
+    )
     layout.ensure()
     # An elevated process would otherwise leave a directory the regular account cannot open.
     assert (tmp_path / "profiles" / "sisters").is_dir()
-    assert healed == [str(tmp_path / "profiles" / "sisters")]
+    assert healed == [(str(tmp_path / "profiles" / "sisters"), os.path.realpath(str(tmp_path)))]
     assert roster.roster_names(str(tmp_path / "profiles" / "sisters")) == []
 
 

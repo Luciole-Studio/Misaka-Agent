@@ -56,6 +56,13 @@ def _real_home() -> Path:
     return Path(os.path.realpath(home.configured_root()))
 
 
+def _is_home_root(directory: Path) -> bool:
+    """True for the home however it is spelled: a relocated home is scanned through its real path."""
+    return directory in {Path(os.path.abspath(home.configured_root())), _real_home()} or Path(
+        os.path.realpath(directory)
+    ) == _real_home()
+
+
 def validate_repair_target(path: str | os.PathLike[str] | None = None) -> tuple[bool, Path | None, str]:
     """Check containment and the original path components before granting access."""
     home_root = Path(os.path.abspath(home.configured_root()))
@@ -168,7 +175,6 @@ def _scan_failures(target: Path) -> list[_AccessFailure]:
     profile_tree = Path(roster.profile_root())
     if target not in profile_tree.parents or acl_target_state(profile_tree)[0] != "dir":
         profile_tree = None
-    home_root = Path(os.path.abspath(home.configured_root()))
     failures: list[_AccessFailure] = []
     pending = deque([(target, 0)])
     seen: set[Path] = set()
@@ -189,7 +195,7 @@ def _scan_failures(target: Path) -> list[_AccessFailure]:
         seen.add(directory)
         inodes.add(inode)
         skip = {"__pycache__", "node_modules"}
-        if directory == home_root:
+        if _is_home_root(directory):
             skip.update(_HOME_RUNTIME_DIRS)
         if directory == target and profile_tree is not None:
             pending.appendleft((profile_tree, 0))
@@ -386,7 +392,6 @@ def _repair_elevated_scope(scope: Path, state: str) -> _AccessFailure | None:
     profile_tree = Path(roster.profile_root())
     if scope not in profile_tree.parents or acl_target_state(profile_tree)[0] != "dir":
         profile_tree = None
-    home_root = Path(os.path.abspath(home.configured_root()))
     pending = deque([(scope, 0)])
     seen: set[Path] = set()
     inodes: set[tuple[int, int]] = set()
@@ -427,7 +432,7 @@ def _repair_elevated_scope(scope: Path, state: str) -> _AccessFailure | None:
         if failure := _verify_directory_save(directory):
             return failure
         skip = {"__pycache__", "node_modules"}
-        if directory == home_root:
+        if _is_home_root(directory):
             skip.update(_HOME_RUNTIME_DIRS)
         if directory == scope and profile_tree is not None:
             pending.appendleft((profile_tree, 0))

@@ -742,7 +742,10 @@ class Wizard:
     def summary(self) -> None:
         from misaka.core.network import roster
         state = self.state
-        ui.print_banner("✓ Setup complete")
+        if state.get("sisters_failed"):
+            ui.print_banner("! Setup finished, but a Sister could not be created")
+        else:
+            ui.print_banner("✓ Setup complete")
         self._model_check()
         names = roster.roster_names(self.profiles_root)
         ui.print_check(bool(names), "sisters", ", ".join(names) if names else "none: run `misaka setup sisters`")

@@ -335,19 +335,27 @@ def test_permission_repair_refuses_a_link_ancestor_outside_home(tmp_path, monkey
 def test_elevated_grant_command_never_resolves_an_executable_from_path(tmp_path, monkeypatch):
     planted = tmp_path / "icacls.exe"
     planted.write_text("", encoding="utf-8")
+    interpreter = tmp_path / "python.exe"
+    interpreter.write_text("", encoding="utf-8")
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("SystemRoot", raising=False)
     monkeypatch.setattr(windows_security.sys, "platform", "win32")
+    monkeypatch.setattr(windows_security.sys, "executable", str(interpreter))
 
     command = windows_security.elevated_grant_command(
         tmp_path / "Ms.Katie", "S-1-5-21-1000-1001", tmp_path, directory=True,
     )
     helper = Path(windows_security.__file__).resolve().with_name("windows_acl_apply.py")
     assert command == [
-        sys.executable, str(helper), os.path.normpath(tmp_path / "Ms.Katie"),
+        str(interpreter), str(helper), os.path.normpath(tmp_path / "Ms.Katie"),
         "S-1-5-21-1000-1001", os.path.normpath(tmp_path), "dir",
     ]
     assert "icacls" not in " ".join(command)
+
+    monkeypatch.setattr(windows_security.sys, "executable", str(tmp_path))
+    assert windows_security.elevated_grant_command(
+        tmp_path / "Ms.Katie", "S-1-5-21-1000-1001", tmp_path, directory=True,
+    ) is None
 
 
 def test_elevated_grant_command_refuses_an_invalid_sid_or_a_non_windows_platform(tmp_path, monkeypatch):
@@ -526,6 +534,7 @@ def test_windows_file_target_detects_parent_replace_failure_without_repairing_pa
     describe = tmp_path / "DESCRIBE.md"
     describe.write_bytes(b"Unchanged profile")
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: False)
     monkeypatch.setattr(windows_repair, "heal_windows_acl", lambda *_, **__: pytest.fail("Parent is out of scope"))
     monkeypatch.setattr(windows_repair, "_launch_uac_grant", lambda *_, **__: pytest.fail("Parent is out of scope"))
 
@@ -688,6 +697,73 @@ def test_handle_bound_grant_refuses_an_object_that_resolves_outside_home(tmp_pat
         assert code == windows_acl_apply.EXIT_OUTSIDE_HOME
         assert "MISAKA 主目录之外" in message
         assert os.path.normcase(str(outside)) in os.path.normcase(message)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows handle security APIs")
+def test_handle_bound_grant_keeps_the_new_entry_explicit_and_never_duplicates_it(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    from misaka.utils import windows_acl_apply
+
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    target = home_dir / "sisters"
+    target.mkdir()
+    sid = windows_security.current_windows_user_sid()
+    assert sid
+
+    def entries():
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        get = advapi32.GetNamedSecurityInfoW
+        get.argtypes = [
+            wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.LPVOID), ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.LPVOID), ctypes.POINTER(wintypes.LPVOID),
+        ]
+        get.restype = wintypes.DWORD
+        convert = advapi32.ConvertStringSidToSidW
+        convert.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID)]
+        convert.restype = wintypes.BOOL
+        equal = advapi32.EqualSid
+        equal.argtypes = [wintypes.LPVOID, wintypes.LPVOID]
+        equal.restype = wintypes.BOOL
+        get_ace = advapi32.GetAce
+        get_ace.argtypes = [wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID)]
+        get_ace.restype = wintypes.BOOL
+
+        dacl, descriptor, sid_pointer = wintypes.LPVOID(), wintypes.LPVOID(), wintypes.LPVOID()
+        assert get(str(target), 1, 0x4, None, None, ctypes.byref(dacl), None, ctypes.byref(descriptor)) == 0
+        assert convert(sid, ctypes.byref(sid_pointer))
+        try:
+            header = windows_acl_apply._AclHeader.from_address(dacl.value)
+            rows = []
+            for index in range(header.ace_count):
+                entry = wintypes.LPVOID()
+                assert get_ace(dacl, index, ctypes.byref(entry))
+                ace = windows_acl_apply._AceHeader.from_address(entry.value)
+                mine = bool(equal(ctypes.c_void_p(entry.value + ctypes.sizeof(windows_acl_apply._AceHeader)), sid_pointer))
+                rows.append((ace.type, ace.flags, ace.mask, mine))
+            return rows
+        finally:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.LocalFree(descriptor)
+            kernel32.LocalFree(sid_pointer)
+
+    assert windows_acl_apply.apply_grant(str(target), sid, str(home_dir), directory=True) == (
+        windows_acl_apply.EXIT_OK, "",
+    )
+    first = entries()
+    assert windows_acl_apply.apply_grant(str(target), sid, str(home_dir), directory=True) == (
+        windows_acl_apply.EXIT_OK, "",
+    )
+    assert entries() == first, "a repeated repair must not add another entry"
+
+    granted = [index for index, (kind, flags, mask, mine) in enumerate(first)
+               if mine and kind == 0 and not flags & 0x10 and mask & 0x001301BF == 0x001301BF]
+    inherited = [index for index, (_kind, flags, _mask, _mine) in enumerate(first) if flags & 0x10]
+    assert granted, first
+    assert not inherited or max(granted) < min(inherited), first
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Uses Windows handle sharing")

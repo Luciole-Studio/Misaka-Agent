@@ -380,10 +380,10 @@ def console_windows_user_sid() -> tuple[str | None, str]:
 
     name = _query_session_text(query, free_memory, session, 5)  # WTSUserName
     domain = _query_session_text(query, free_memory, session, 7)  # WTSDomainName
-    if not name:
+    if not name or domain is None:
+        # A domain query that fails leaves `CORP\alice` indistinguishable from a local `alice`,
+        # and LookupAccountNameW resolves local accounts first.
         return None, "unverified"
-    # WTSUserName alone cannot tell CORP\alice from a local alice, and LookupAccountNameW
-    # resolves local accounts first.
     account = f"{domain}\\{name}" if domain else name
     sid = _lookup_account_sid(advapi32, kernel32, account)
     return (sid, "ok") if sid else (None, "unverified")
@@ -484,6 +484,9 @@ def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: st
     flush = kernel32.FlushFileBuffers
     flush.argtypes = [wintypes.HANDLE]
     flush.restype = wintypes.BOOL
+    get_size = kernel32.GetFileSizeEx
+    get_size.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_longlong)]
+    get_size.restype = wintypes.BOOL
     close = kernel32.CloseHandle
     close.argtypes = [wintypes.HANDLE]
     close.restype = wintypes.BOOL
@@ -496,12 +499,15 @@ def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: st
     if handle in (0, wintypes.HANDLE(-1).value):
         return False, f"无法以独占方式打开文件（错误 {ctypes.get_last_error()}）。"
     try:
-        size = os.path.getsize(path)
-        buffer = ctypes.create_string_buffer(size + 1)
+        size = ctypes.c_longlong(0)
+        if not get_size(handle, ctypes.byref(size)):
+            return False, f"无法读取文件大小（错误 {ctypes.get_last_error()}）。"
+        buffer = ctypes.create_string_buffer(size.value + 1)
         read_count = wintypes.DWORD(0)
-        if not read_file(handle, buffer, size, ctypes.byref(read_count), None):
+        if not read_file(handle, buffer, size.value, ctypes.byref(read_count), None) or read_count.value != size.value:
             return False, f"无法读取文件内容（错误 {ctypes.get_last_error()}）。"
-        if buffer.raw[: read_count.value] != expected:
+        original = buffer.raw[: size.value]
+        if original != expected:
             return False, "changed"
         data = text.encode("utf-8")
         seek(handle, 0, None, 0)  # FILE_BEGIN
@@ -509,11 +515,26 @@ def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: st
             return False, f"无法清空文件（错误 {ctypes.get_last_error()}）。"
         written = wintypes.DWORD(0)
         if not write_file(handle, data, len(data), ctypes.byref(written), None) or written.value != len(data):
-            return False, f"无法写入转换后的内容（错误 {ctypes.get_last_error()}）。"
-        flush(handle)
+            return False, _restore_profile_file(handle, seek, write_file, truncate, original, "写入")
+        if not flush(handle):
+            return False, _restore_profile_file(handle, seek, write_file, truncate, original, "落盘")
         return True, ""
     finally:
         close(wintypes.HANDLE(handle))
+
+
+def _restore_profile_file(handle, seek, write_file, truncate, original: bytes, step: str) -> str:
+    """Put the original bytes back after a failed rewrite, so a half-written file is not left behind."""
+    import ctypes
+    from ctypes import wintypes
+
+    seek(handle, 0, None, 0)
+    written = wintypes.DWORD(0)
+    restored = write_file(handle, original, len(original), ctypes.byref(written), None) and written.value == len(original)
+    restored = truncate(handle) and restored
+    if not restored:
+        return f"{step}失败，且无法恢复原内容，请检查该文件后重试。"
+    return f"{step}失败，已恢复原内容。"
 
 
 __all__ = [

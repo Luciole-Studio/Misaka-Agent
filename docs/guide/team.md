@@ -113,7 +113,7 @@ describe the Sister's expertise and suitable assignments in the Markdown body. L
 sees a short preview for each Sister. After saving an edit, ask Last Order to use
 `misaka_sister_view` with the Sister's ID in the same conversation. Each call reads the current
 description and up to 10,000 characters of the current body; when the result carries a
-`next_offset`, pass it back to read the next page.
+`next_offset`, pass that value back as the `offset` argument to read the next page.
 Put instructions for how the Sister herself should behave in `SOUL.md`.
 
 MCP servers are set in `mcp.json` files, in the `mcpServers` shape other MCP clients use. The home's

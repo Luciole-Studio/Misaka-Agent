@@ -139,7 +139,7 @@ def ensure():
         profiles_root = home.path("profiles_root")
         if _mkdir(str(profiles_root), made) and is_windows_elevated():
             # An elevated process would otherwise leave a directory the regular account cannot use.
-            healed, reason = heal_windows_acl(profiles_root)
+            healed, reason = heal_windows_acl(profiles_root, real_home=os.path.realpath(home.configured_root()))
             if not healed:
                 print(
                     f"Warning: could not grant your account access to {profiles_root}: {reason}\n"
