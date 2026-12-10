@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from misaka.ai.utils.typebox_helpers import typeboxSchema
 from misaka.config import CFG, sisters
+from misaka.config.product import ProfilePermissionError
 from misaka.core.extensions.types import ToolDefinition
 from misaka.core.moments import SENDERS
 from misaka.utils.async_lifecycle import run_in_thread, settle, settle_thread_call
@@ -419,7 +420,10 @@ def resolve_address(addr, *, sender, space=None, sender_task=None, sender_sessio
         return _session_target(record)
     from misaka.core.network.ally import presets
     allies = presets.names()
-    roles = {"last-order"} | sisters() | allies
+    try:
+        roles = {"last-order"} | sisters() | allies
+    except ProfilePermissionError as error:
+        raise ValueError(str(error)) from error
     if addr not in roles:
         raise ValueError(
             f"Unknown recipient '{addr}'. Names: {', '.join(sorted(roles))}; "

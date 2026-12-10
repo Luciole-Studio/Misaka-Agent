@@ -29,6 +29,7 @@ import time
 from itertools import pairwise
 
 from misaka.config import home
+from misaka.config.product import ProfilePermissionError
 from misaka.ui.panel import client as net
 from misaka.ui.panel import geometry as hui
 from misaka.ui.panel import host_input as hin
@@ -2408,7 +2409,11 @@ def launch(*, diagnostics=False):
         nonlocal listing
         listing = panes()
         row = session_row(hit)
-        mode, pane = _session_open_target(hit, row, listing)
+        try:
+            mode, pane = _session_open_target(hit, row, listing)
+        except ProfilePermissionError as error:
+            report_failure(str(error))
+            return
         if mode == "focus":
             if space_of(pane["id"]) is None:
                 reload_layout()
@@ -2501,7 +2506,11 @@ def launch(*, diagnostics=False):
     def open_menu():
         nonlocal mode
         from misaka.config import sisters
-        items = sorted(sisters())
+        try:
+            items = sorted(sisters())
+        except ProfilePermissionError as error:
+            report_failure(str(error))
+            return
         menu.update(items=items or ["no sisters"], hl=0, scroll=0)
         mode = Mode.GLOBAL_MENU
         draw_menu()

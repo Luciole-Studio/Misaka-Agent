@@ -28,6 +28,7 @@ What is deliberately NOT created:
 """
 
 import os
+import sys
 
 README = """# MISAKA profiles
 
@@ -133,7 +134,18 @@ def ensure():
         roles = home.path("roles_root")
         _mkdir(str(roles), made)
         _seed(str(roles / "README.md"), README, made)
-        _mkdir(str(home.path("profiles_root")), made)
+        from misaka.utils.windows_security import heal_windows_acl, is_windows_elevated
+
+        profiles_root = home.path("profiles_root")
+        if _mkdir(str(profiles_root), made) and is_windows_elevated():
+            # An elevated process would otherwise leave a directory the regular account cannot use.
+            healed, reason = heal_windows_acl(profiles_root, real_home=os.path.realpath(home.configured_root()))
+            if not healed:
+                print(
+                    f"Warning: could not grant your account access to {profiles_root}: {reason}\n"
+                    "Run `misaka doctor --fix-permissions` from a regular terminal to repair it.",
+                    file=sys.stderr,
+                )
         last_order = roles / "last_order"
         if _mkdir(str(last_order), made):
             _seed(str(last_order / "SOUL.md"), LAST_ORDER_SOUL, made)

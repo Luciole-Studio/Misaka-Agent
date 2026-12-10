@@ -343,7 +343,9 @@ async def _turn(session, line):
     await settle_after_prompt(session)
     last = next((m for m in reversed(list(session.messages)) if read_field(m, "role") == "assistant"), None)
     if last is not None and read_field(last, "stopReason") == "error":
-        raise ReadingError(read_field(last, "errorMessage") or "the provider reported an error")
+        from misaka.ai.utils.diagnostics import displayedRequestError
+
+        raise ReadingError(displayedRequestError(last, "the provider reported an error"))
 
 
 def _reply(session):

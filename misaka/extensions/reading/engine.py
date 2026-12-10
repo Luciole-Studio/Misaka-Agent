@@ -226,9 +226,12 @@ def _stop_reason(session):
             continue
         if read_field(message, "stopReason") == "length":
             return "the answer hit the output limit"
-        if read_field(message, "errorMessage"):
-            return f"the provider reported: {read_field(message, 'errorMessage')}"
+        from misaka.ai.utils.diagnostics import displayedRequestError
+
         reason = read_field(message, "stopReason")
+        error = displayedRequestError(message, "") if reason == "error" else read_field(message, "errorMessage")
+        if error:
+            return f"the provider reported: {error}"
         return f"stopReason={reason}" if reason else ""
     return ""
 

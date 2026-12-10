@@ -34,6 +34,63 @@ Two Sisters are enough to start, since one can red-team the other. Give them dif
 specialties: Last Order picks Sisters by fit, and a critic works best when she sees the question
 from somewhere else.
 
+### Windows profile permissions
+
+Run setup, `misaka create`, and the Last Order window in a regular terminal for the Windows
+account that uses the profiles. An elevated process shows the target directory and asks before
+creating a Sister; if you confirm continuing there, MISAKA automatically grants read/write
+access back to your Windows account so Explorer and Obsidian can open the profile.
+
+If an older Sister folder cannot be opened in File Explorer or Obsidian, you do not need to
+type manual system commands:
+
+- **In Last Order's chat**: simply tell Last Order that the Sister folder cannot be opened, and
+  confirm when she offers to run the built-in permission repair tool (click **Yes** if Windows
+  shows a UAC prompt).
+- **In a terminal**: run `misaka doctor --fix-permissions` (strictly scoped to your MISAKA home
+  directory; triggers a standard Windows UAC confirmation if needed).
+
+If you prefer manual inspection or repair via PowerShell and `icacls` (advanced fallback):
+
+1. In **regular PowerShell**, run the following for one affected Sister. Replace `Ms.Katie`
+   with her real name and use the configured folder if your Misaka home is elsewhere.
+
+   ```powershell
+   whoami /user
+   $profileFolder = Join-Path $env:USERPROFILE '.misaka\profiles\sisters\Ms.Katie'
+   $profileFolder
+   Get-ChildItem -LiteralPath $profileFolder -ErrorAction Stop
+   Get-Content -LiteralPath (Join-Path $profileFolder 'DESCRIBE.md') -TotalCount 1 -ErrorAction Stop
+   ```
+
+2. If access is denied, use **Properties → Security → Advanced → Effective Access** to
+   check the account printed above. If it lacks access and you administer this directory,
+   open administrator PowerShell, set `$profileFolder` to the **absolute path printed in
+   step 1**, and set `$accountSid` to the **SID from step 1**. Check the directory and
+   its existing entries before adding Modify permission on this Sister and her inheriting files.
+
+   ```powershell
+   $profileFolder = Read-Host 'Absolute path to the affected Sister directory'
+   $accountSid = Read-Host 'SID of your regular Windows account'
+   Get-Item -LiteralPath $profileFolder -ErrorAction Stop | Select-Object FullName, Attributes
+   icacls.exe $profileFolder
+   ```
+
+   After confirming this is the intended directory (and not a link or junction), run:
+
+   ```powershell
+   icacls.exe $profileFolder /grant "*${accountSid}:(OI)(CI)M"
+   ```
+
+   This adds an entry and preserves the existing entries and owner. If an individual
+   profile file still denies access, inspect that file's effective permissions; it may
+   have inheritance disabled or an explicit deny. Keep the correction scoped to the
+   affected object. [Microsoft's icacls reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls)
+
+3. Return to regular PowerShell and repeat the two read checks. Open the folder in
+   Explorer and save an intended edit to the profile in your usual editor to verify
+   that the same account can write.
+
 ## A Sister's profile
 
 Each role is a folder in `~/.misaka/profiles/`: `last_order/` for Last Order, `sisters/<id>/` for
@@ -50,6 +107,14 @@ each Sister.
 | `skills/` | Skills only she sees. |
 | `skill-bundles/` | Named sets of skills saved for her (`misaka bundles save`). |
 | `subagents/` | Sub-agent types only she can start. |
+
+In `DESCRIBE.md`, put a one-line routing summary in the YAML `description` property and
+describe the Sister's expertise and suitable assignments in the Markdown body. Last Order
+sees a short preview for each Sister. After saving an edit, ask Last Order to use
+`misaka_sister_view` with the Sister's ID in the same conversation. Each call reads the current
+description and up to 10,000 characters of the current body; when the result carries a
+`next_offset`, pass that value back as the `offset` argument to read the next page.
+Put instructions for how the Sister herself should behave in `SOUL.md`.
 
 MCP servers are set in `mcp.json` files, in the `mcpServers` shape other MCP clients use. The home's
 `~/.misaka/mcp.json` holds the global servers, which every role connects. Each role also has her own
