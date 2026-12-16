@@ -13,8 +13,10 @@ the environment: every search goes out keyless and nothing is billed to anyone's
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+import weakref
 from typing import Any
 
 from misaka.core.web.accounting import account_call
@@ -24,7 +26,8 @@ from misaka.core.web.timeouts import operation_seconds
 
 logger = logging.getLogger(__name__)
 
-_router: Any = None
+# One router per event loop: its async clients belong to the loop that first used them.
+_routers: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Any] = weakref.WeakKeyDictionary()
 _router_lock = threading.Lock()
 
 
@@ -38,14 +41,16 @@ def webrouter_importable() -> bool:
 
 
 def _get_router() -> Any:
-    """One router per process, so its per-backend cooldowns carry across calls."""
-    global _router
+    """One router per running event loop, so cooldowns carry across calls on that loop."""
+    loop = asyncio.get_running_loop()
     with _router_lock:
-        if _router is None:
+        router = _routers.get(loop)
+        if router is None:
             from web_router import AsyncWebRouter
 
-            _router = AsyncWebRouter(use_environment=False)
-        return _router
+            router = AsyncWebRouter(use_environment=False)
+            _routers[loop] = router
+        return router
 
 
 class WebRouterWebSearchProvider(WebSearchProvider):
@@ -60,7 +65,10 @@ class WebRouterWebSearchProvider(WebSearchProvider):
         return "WebRouter"
 
     def is_available(self) -> bool:
-        """Ready only when a backend setting names it and the package is installed."""
+        """Ready only when a backend setting names it and the package is installed.
+
+        Installing the extra alone changes nothing: it must also be chosen.
+        """
         return provider_selected("webrouter") and webrouter_importable()
 
     async def search(self, query: str, limit: int = 5) -> dict[str, Any]:
@@ -87,8 +95,8 @@ class WebRouterWebSearchProvider(WebSearchProvider):
 
         web_results = []
         for item in response.results:
-            url = str(item.url or "")
-            if not url:
+            url = str(item.url or "").strip()
+            if not url.startswith(("http://", "https://")):
                 continue
             web_results.append(
                 {

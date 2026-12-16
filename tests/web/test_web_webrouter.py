@@ -3,6 +3,7 @@ package, so nothing here touches the network."""
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import types
 from types import SimpleNamespace
@@ -28,21 +29,32 @@ def fake_web_router(monkeypatch):
 
     class FakeAsyncWebRouter:
         def __init__(self, **kwargs):
-            created.append(kwargs)
-            self.search = AsyncMock(
+            self.kwargs = kwargs
+            self.loop = None
+            created.append(self)
+            self.search = AsyncMock(side_effect=self._bound_to_first_loop)
+            self._result = AsyncMock(
                 return_value=SimpleNamespace(
                     results=[
                         SimpleNamespace(title="A", url="https://a.example", description="first"),
                         SimpleNamespace(title="no url", url="", description="dropped"),
                         SimpleNamespace(title="B", url="https://b.example", description=""),
+                        SimpleNamespace(title="rel", url="/go/v1/x", description="relative"),
                     ]
                 )
             )
 
+        async def _bound_to_first_loop(self, *args, **kwargs):
+            loop = asyncio.get_running_loop()
+            self.loop = self.loop or loop
+            if self.loop is not loop:
+                raise RuntimeError("async clients belong to the event loop that first used them")
+            return await self._result(*args, **kwargs)
+
     module = types.ModuleType("web_router")
     module.AsyncWebRouter = FakeAsyncWebRouter
     monkeypatch.setitem(sys.modules, "web_router", module)
-    monkeypatch.setattr(webrouter, "_router", None)
+    monkeypatch.setattr(webrouter, "_routers", webrouter.weakref.WeakKeyDictionary())
     return created
 
 
@@ -53,8 +65,8 @@ async def test_search_is_keyless_shares_one_router_and_normalizes(fake_web_route
     first = await provider.search("misaka", limit=3)
     await provider.search("again", limit=50)
 
-    assert fake_web_router == [{"use_environment": False}]
-    calls = webrouter._router.search.await_args_list
+    assert [r.kwargs for r in fake_web_router] == [{"use_environment": False}]
+    calls = fake_web_router[0]._result.await_args_list
     assert calls[0].args == ("misaka",)
     assert calls[0].kwargs == {"max_results": 3, "timeout": 12.0, "data_apis": False}
     assert calls[1].kwargs["max_results"] == 20
@@ -69,10 +81,22 @@ async def test_search_is_keyless_shares_one_router_and_normalizes(fake_web_route
     }
 
 
+def test_each_event_loop_gets_its_own_router(fake_web_router):
+    provider = webrouter.WebRouterWebSearchProvider()
+    loops = [asyncio.new_event_loop() for _ in range(2)]
+    try:
+        for loop in loops + loops:
+            assert loop.run_until_complete(provider.search("loop"))["success"] is True
+    finally:
+        for loop in loops:
+            loop.close()
+    assert len(fake_web_router) == 2
+
+
 async def test_router_errors_become_a_failed_search(fake_web_router):
     provider = webrouter.WebRouterWebSearchProvider()
     await provider.search("warm up")
-    webrouter._router.search.side_effect = RuntimeError("every backend failed")
+    fake_web_router[0]._result.side_effect = RuntimeError("every backend failed")
 
     result = await provider.search("q")
 
