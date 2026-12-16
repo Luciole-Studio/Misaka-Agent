@@ -49,6 +49,7 @@ bedrock = ["boto3>=1.35"]
 providers = ["misaka[anthropic,openai,google,bedrock]"]
 browser = ["websockets>=15,<17", "cryptography>=43"]
 lcm-semantic = ["fastembed"]
+webrouter = ["webrouter>=0.18,<0.19"]
 pageindex = []
 
 [project.scripts]

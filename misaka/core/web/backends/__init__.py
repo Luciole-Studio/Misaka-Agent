@@ -29,6 +29,7 @@ def register_builtin_providers() -> None:
     from misaka.core.web.backends.perplexity import PerplexityWebSearchProvider
     from misaka.core.web.backends.searxng import SearXNGWebSearchProvider
     from misaka.core.web.backends.tavily import TavilyWebSearchProvider
+    from misaka.core.web.backends.webrouter import WebRouterWebSearchProvider
     from misaka.core.web.backends.xai import XAIWebSearchProvider
 
     for provider in (
@@ -42,6 +43,7 @@ def register_builtin_providers() -> None:
         PerplexityWebSearchProvider(),
         SearXNGWebSearchProvider(),
         TavilyWebSearchProvider(),
+        WebRouterWebSearchProvider(),
         XAIWebSearchProvider(),
     ):
         scope = current_scope()

@@ -14,7 +14,7 @@ OPERATION_DEFAULTS = {
     "default": 180.0,
     "web_search": 180.0, "web_extract": 300.0, "web_fetch": 120.0,
     "download_file": 600.0, "download_transfer": 300.0,
-    "firecrawl_scrape": 60.0, "ddgs": 30.0,
+    "firecrawl_scrape": 60.0, "ddgs": 30.0, "webrouter": 30.0,
     "x_search": 600.0,
     "browser_navigate": 180.0, "browser_snapshot": 120.0, "browser_vision": 300.0,
     "browser_exec": 1900.0, "browser_cdp": 320.0, "browser_dialog": 60.0,

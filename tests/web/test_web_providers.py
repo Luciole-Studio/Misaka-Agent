@@ -893,6 +893,7 @@ def test_every_bundled_backend_registers():
         "perplexity",
         "searxng",
         "tavily",
+        "webrouter",
         "xai",
     ]
 
