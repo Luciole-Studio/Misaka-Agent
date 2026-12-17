@@ -152,7 +152,10 @@ request is tried once on the free tiers.
   up, agents then have no `web_search` or `web_extract` at all.
 
 The services built in are Brave (free), DuckDuckGo (`ddgs`), Exa, Firecrawl, Keenable, Nous,
-Parallel, Perplexity, SearXNG, Tavily and xAI; several of them also extract pages.
+Parallel, Perplexity, SearXNG, Tavily, WebRouter and xAI; several of them also extract pages.
+WebRouter is keyless and search-only: install it with `pip install "misaka[webrouter]"` and pick it
+with `misaka web set search_backend webrouter`. It sends searches to Nimble first, then to the
+next keyless backend in its order when one fails or returns nothing, and reads no credentials.
 
 ### Setting it up
 

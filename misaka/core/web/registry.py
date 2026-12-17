@@ -44,6 +44,7 @@ _BUILTIN_BACKENDS = frozenset(
         "keenable",
         "xai",
         "perplexity",
+        "webrouter",
     }
 )
 
@@ -244,6 +245,11 @@ def is_backend_available(backend: str) -> bool:
         return has_env("BRAVE_SEARCH_API_KEY")
     if backend == "ddgs":
         return ddgs_package_importable()
+    if backend == "webrouter":
+        # Opt-in only: ready when a backend setting names it, never by being installed.
+        from misaka.core.web.backends.webrouter import WebRouterWebSearchProvider
+
+        return WebRouterWebSearchProvider().is_available()
     if backend == "xai":
         # Delegated rather than probed with ``has_env`` because the credential may be an
         # OAuth grant in the auth store instead of ``XAI_API_KEY``; the provider's own
