@@ -21,7 +21,11 @@ import httpx
 
 from misaka.ai.runtime_observation import observe
 from misaka.ai.utils._sdk_error import provider_error_headers, provider_error_status
-from misaka.ai.utils.diagnostics import ProviderCallbackError, recordProviderRetryEvent
+from misaka.ai.utils.diagnostics import (
+    ProviderCallbackError,
+    providerAttemptsGuarded,
+    recordProviderRetryEvent,
+)
 from misaka.ai.utils.retry import (
     _NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN,
     _RETRYABLE_PROVIDER_ERROR_PATTERN,
@@ -261,6 +265,9 @@ async def retryProviderRequest[T](
             if providerRetryDisposition(error) != "transient":
                 raise
             status = provider_error_status(error)
+            if status is None and providerAttemptsGuarded():
+                observe("provider_retry_stopped", reason="unconfirmed_delivery")
+                raise
             if status is not None and status in (options.get("noRetryStatuses") or ()):
                 raise
 

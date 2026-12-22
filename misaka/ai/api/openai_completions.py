@@ -46,6 +46,11 @@ from misaka.ai.api.simple_options import (
     thinkingBudgetForLevel,
 )
 from misaka.ai.api.transform_messages import transformMessages
+from misaka.ai.context_diagnostics import (
+    before_payload_hook,
+    context_event,
+    observe_sdk_params,
+)
 from misaka.ai.models import calculateCost, clampThinkingLevel
 from misaka.ai.runtime_observation import has_observation_sink, observe
 from misaka.ai.types import (
@@ -82,6 +87,7 @@ from misaka.ai.utils.diagnostics import (
     callProviderCallback,
     recordProviderFailure,
     trackProviderRequest,
+    verifyChatPlaceholders,
 )
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
 from misaka.ai.utils.hash import shortHash
@@ -372,17 +378,8 @@ def stream(
         )
         client: Any = None
         observing = has_observation_sink()
-        usageObservation: dict[str, Any] = {"status": "missing"}
-
-        def parseUsage(raw: Any) -> Usage:
-            nonlocal usageObservation
-            usage = None
-            try:
-                usage = _parseChunkUsage(raw, model)
-                return usage
-            finally:
-                if observing:
-                    usageObservation = _inspectUsage(raw, usage)
+        usage = _StreamUsage(model)
+        reported_model = None
 
         # `reasoning_details` are replay metadata, not user-visible stream deltas.
         # Keep them in memory during streaming and serialize once when the block is finalized.
@@ -424,17 +421,24 @@ def stream(
                 grammarToolInputProperties,
             )
             onPayload = _option(options, "onPayload")
+            before_hook = before_payload_hook(params) if onPayload else None
             nextParams = await callProviderCallback("onPayload", onPayload, params, model) if onPayload else None
             if nextParams is not None:
                 params = nextParams
+            verifyChatPlaceholders(params)
+            observe_sdk_params(model, params, (cacheRetention, cacheSessionId), before_hook)
             requestOptions = {
                 **({"signal": _option(options, "signal")} if _option(options, "signal") else {}),
                 **({"timeout": _option(options, "timeoutMs")} if _option(options, "timeoutMs") is not None else {}),
                 "maxRetries": 0,
             }
+            def submit():
+                context_event("context_sdk_submit", status="submitted")
+                return _openai_sdk._create_with_response(client, "chat.completions", params, requestOptions, requestHeaders)
+
             stage = "connect"
             openaiStream, response = await retryProviderRequest(
-                lambda: _openai_sdk._create_with_response(client, "chat.completions", params, requestOptions, requestHeaders),
+                submit,
                 {
                     "maxRetries": _option(options, "maxRetries"),
                     "maxRetryDelayMs": _option(options, "maxRetryDelayMs"),
@@ -629,20 +633,19 @@ def stream(
                     # OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
                     # and each chunk in a streamed completion carries the same id.
                     output.responseId = output.responseId or chunk.get("id")
-                    if isinstance(chunk.get("model"), str) and len(chunk["model"]) > 0 and chunk["model"] != model.id:
-                        output.responseModel = output.responseModel or chunk["model"]
-                    if chunk.get("usage") is not None:
-                        output.usage = parseUsage(chunk["usage"])
-
+                    if isinstance(chunk.get("model"), str) and chunk["model"]:
+                        if chunk["model"] != model.id:
+                            output.responseModel = output.responseModel or chunk["model"]
+                        reported_model = output.responseModel or chunk["model"]
                     choices = chunk.get("choices")
                     choice = (choices[0] if choices else None) if isinstance(choices, list) else None
-                    if not choice or not isinstance(choice, Mapping):
+                    choice = choice if isinstance(choice, Mapping) else {}
+                    # Providers can report cumulative counts on live deltas, then repeat
+                    # the final receipt in a separate usage-only chunk.
+                    terminal = hasFinishReason or bool(choice.get("finish_reason")) or not choices
+                    output.usage = usage.update(output.usage, chunk.get("usage"), choice.get("usage"), terminal=terminal)
+                    if not choice:
                         continue
-
-                    # Fallback: some providers (e.g., Moonshot) return usage
-                    # in choice.usage instead of the standard chunk.usage
-                    if chunk.get("usage") is None and choice.get("usage") is not None:
-                        output.usage = parseUsage(choice["usage"])
 
                     if choice.get("finish_reason"):
                         output.rawStopReason = choice["finish_reason"]
@@ -779,7 +782,7 @@ def stream(
         finally:
             tracker.__exit__(None, None, None)
             if observing:
-                observe("provider_usage", **usageObservation)
+                observe("provider_usage", reported_model=reported_model, **usage.observation(output.usage))
             await _openai_sdk._close_client(client)
 
     spawn_stream_task(run(), stream=stream)
@@ -849,6 +852,7 @@ def _createClient(
         apiKey=apiKey,
         baseURL=model.baseUrl,
         defaultHeaders=headers,
+        **({"managed": True} if model.provider.startswith("desktop-") else {}),
     )
 
 
@@ -1247,6 +1251,7 @@ def convertMessages(
     lastRole: str | None = None
 
     # `for (let i = 0; i < n; i++)` with the increment first, so `continue` and `i = j - 1` work as in the for loop.
+    system_index = 0
     i = -1
     while i + 1 < len(transformedMessages):
         i += 1
@@ -1260,7 +1265,8 @@ def convertMessages(
             })
 
         if msg.role == "system":
-            addedTools = nullishCoalesce(msg.toolsAdded, []) if i > 0 and transcriptTools.anchorsAdditions else []
+            addedTools = nullishCoalesce(msg.toolsAdded, []) if system_index >= transcriptTools.foldedSystemMessages else []
+            system_index += 1
             if len(addedTools) > 0:
                 kimiToolMessage = {
                     "role": "system",
@@ -1472,6 +1478,15 @@ def convertMessages(
     return params
 
 
+def _stable_schema(value: Any) -> Any:
+    """Canonicalize schema keys, retaining array order and the caller's declaration."""
+    if isinstance(value, dict):
+        return {key: _stable_schema(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_stable_schema(item) for item in value]
+    return value
+
+
 def _convertTools(
     tools: Sequence[Tool],
     compat: Mapping[str, Any],
@@ -1495,18 +1510,98 @@ def _convertTools(
             }
 
         strict = resolveJsonSchemaStrictSampling(tool, compat["supportsStrictMode"] is not False)
+        schema = getJsonSchemaToolParameters(tool, strict)
         return {
             "type": "function",
             "function": {
                 "name": tool.name,
                 "description": tool.description,
-                "parameters": getJsonSchemaToolParameters(tool, strict),
+                "parameters": schema if strict else _stable_schema(schema),
                 # Only include strict if provider supports it. Some reject unknown fields.
                 **({"strict": nullishCoalesce(strict, False)} if compat["supportsStrictMode"] is not False else {}),
             },
         }
 
     return [convert(tool) for tool in tools]
+
+
+class _StreamUsage:
+    """Keep one best receipt per completion and distinguish snapshots from final reports."""
+
+    def __init__(self, model: Model):
+        self.model = model
+        self.receipt: dict[str, Any] = {"status": "missing"}
+        self.terminal = False
+        self.conflict: dict[str, Any] | None = None
+
+    def update(self, current: Usage, chunk_usage: Any, choice_usage: Any, *, terminal: bool) -> Usage:
+        if not terminal:
+            self.terminal = False
+        # Moonshot and some proxies report choice.usage even when the top level
+        # contains only metadata.
+        for raw in (chunk_usage, choice_usage):
+            if raw is not None and self.conflict is None:
+                current = self._accept(raw, current, terminal)
+        return current
+
+    def _accept(self, raw: Any, current: Usage, terminal: bool) -> Usage:
+        prior = self.receipt
+        # A partial tail cannot correct a complete snapshot. In particular, do not
+        # normalize missing counts to zero and then compare those invented values.
+        complete = isinstance(raw, Mapping) and all(
+            type(raw.get(name)) is int and raw[name] >= 0 for name in ("prompt_tokens", "completion_tokens")
+        )
+        if prior["status"] == "reported" and not complete:
+            return current
+        try:
+            usage = _parseChunkUsage(raw, self.model)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            if prior["status"] != "reported":
+                self.receipt = _inspectUsage(raw, None)
+            raise
+        candidate = _inspectUsage(raw, usage)
+        if candidate["status"] == "missing":
+            return current
+        if self.terminal and terminal:
+            first, second = prior["raw"], candidate["raw"]
+            # The two receipts can supply complementary cache or reasoning details.
+            # Recheck aliases and totals using the same parser as a single receipt.
+            if not candidate["issues"] and not any(first[key] != second[key] for key in first.keys() & second.keys()):
+                combined = {}
+                for name, count in (first | second).items():
+                    group, dot, key = name.partition(".")
+                    if dot:
+                        combined.setdefault(group, {})[key] = count
+                    else:
+                        combined[group] = count
+                usage = _parseChunkUsage(combined, self.model)
+                candidate = _inspectUsage(combined, usage)
+                if candidate["status"] == "reported":
+                    self.receipt = candidate
+                    return usage
+            # Preserve the first complete session value. Neither terminal value
+            # can contribute to provider-confirmed totals when the two disagree.
+            self.conflict = second
+            return current
+        if prior["status"] == "reported" and candidate["status"] != "reported":
+            if terminal:
+                self.conflict = candidate["raw"]
+            return current
+        self.receipt = candidate
+        self.terminal = terminal and candidate["status"] == "reported"
+        return usage
+
+    def observation(self, usage: Usage) -> dict[str, Any]:
+        if self.conflict is not None:
+            return {**self.receipt, "status": "conflicting", "issues": ["terminal_usage_mismatch"],
+                    "counts": {f"conflict.{key}": value for key, value in self.conflict.items()}}
+        if self.receipt["status"] == "reported":
+            price = usage.cost.total
+            if math.isfinite(price) and (price > 0 or (
+                price == 0 and any(getattr(self.model.cost, key) > 0 for key in ("input", "output", "cacheRead", "cacheWrite"))
+            )):
+                return {**self.receipt, "estimated_cost_usd": price}
+        return self.receipt
 
 
 def _parseChunkUsage(rawUsage: Mapping[str, Any], model: Model) -> Usage:

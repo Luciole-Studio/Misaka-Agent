@@ -8,9 +8,11 @@ is left as it is. Only that field changes. By default this reports what it would
 """
 from __future__ import annotations
 
+import hashlib
 import json
-import shutil
+import secrets
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from misaka.config import home
@@ -59,31 +61,166 @@ def _repaired(raw):
     return json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
 
 
-def run(*, apply=False, root=None, say=print):
-    root = Path(root or sessions_root())
-    backup = home.home() / "state" / f"lcm-repair-{time.strftime('%Y%m%d-%H%M%S')}"
-    changed = entries = busy = 0
+@dataclass(frozen=True)
+class RepairPlan:
+    root: Path
+    files: tuple[dict, ...]
+    entries: int
+    busy: int
+    workspace: Path | None = None
+    invalid: int = 0
+
+    @property
+    def changed(self) -> int:
+        return len(self.files)
+
+    def public(self) -> dict:
+        digest = hashlib.sha256(json.dumps(
+            [{"path": item["path"], "sha256": item["sha256"], "entries": item["entries"]}
+             for item in self.files], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {
+            "read_only": True,
+            "plan_digest": digest,
+            "target": str(self.root),
+            "workspace": str(self.workspace) if self.workspace is not None else None,
+            "files": [
+                {"path": str(Path(item["path"]).relative_to(self.root)), "entries": item["entries"]}
+                for item in self.files
+            ],
+            "changed_files": self.changed,
+            "changed_entries": self.entries,
+            "busy_files": self.busy,
+            "invalid_files": self.invalid,
+        }
+
+
+def _in_workspace(lines, workspace: Path) -> bool:
+    """Use the session header or its native project marker, never message contents."""
+    try:
+        header = json.loads(lines[0])
+    except (ValueError, IndexError, TypeError):
+        return False
+    if not isinstance(header, dict):
+        return False
+    cwd = header.get("cwd")
+    if isinstance(cwd, str):
+        try:
+            if Path(cwd).expanduser().resolve() == workspace:
+                return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+    if not any(b'"lcm-project"' in line for line in lines):
+        return False
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if (isinstance(entry, dict) and entry.get("type") == "custom"
+                and entry.get("customType") == "lcm-project"):
+            value = (entry.get("data") or {}).get("workspace")
+            if isinstance(value, str):
+                try:
+                    if Path(value).expanduser().resolve() == workspace:
+                        return True
+                except (OSError, RuntimeError, ValueError):
+                    pass
+    return False
+
+
+def plan(*, root=None, workspace=None) -> RepairPlan:
+    """Inspect session archives without changing them or invoking a model."""
+    root = Path(root or sessions_root()).resolve()
+    workspace = Path(workspace).expanduser().resolve() if workspace is not None else None
+    files = []
+    busy = invalid = 0
     for path in sorted(root.rglob("*.jsonl")):
-        lines = path.read_bytes().splitlines(keepends=True)
-        fixed = {index: line for index, raw in enumerate(lines) if (line := _repaired(raw)) is not None}
+        try:
+            from misaka.core.session_history import read_bytes
+            lines = read_bytes(path).splitlines(keepends=True)
+        except OSError:
+            invalid += 1
+            continue
+        if workspace is not None:
+            try:
+                header = json.loads(lines[0])
+            except (ValueError, IndexError, TypeError):
+                invalid += 1
+                continue
+            if not isinstance(header, dict) or not _in_workspace(lines, workspace):
+                continue
+        try:
+            fixed = {index: line for index, raw in enumerate(lines) if (line := _repaired(raw)) is not None}
+        except (ValueError, TypeError, AttributeError):
+            invalid += 1
+            continue
         if not fixed:
             continue
-        header = json.loads(lines[0])
-        if session_catalog.live_session(str(header.get("id") or "")) is not None:
+        try:
+            header = json.loads(lines[0])
+            session_id = str(header.get("id") or "") if isinstance(header, dict) else ""
+        except (ValueError, IndexError, TypeError):
             busy += 1
             continue
-        changed += 1
-        entries += len(fixed)
-        if apply:
-            target = backup / path.relative_to(root)
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            shutil.copy2(path, target)
-            atomic.write_bytes(path, b"".join(fixed.get(index, line) for index, line in enumerate(lines)), mode=0o600)
-    verb = "Named" if apply else "Would name"
-    say(f"{verb} the summaries of {entries} checkpoints in {changed} session files"
-        + (f"; {busy} in use, left alone" if busy else "") + ".")
-    if apply and changed:
-        say(f"The files as they were: {backup}")
-    elif changed:
-        say("Nothing was changed. Run `misaka lcm repair --apply` to do it.")
+        if session_catalog.live_session(session_id) is not None:
+            busy += 1
+            continue
+        files.append({"path": str(path), "lines": lines, "fixed": fixed, "entries": len(fixed),
+                      "sha256": hashlib.sha256(b"".join(lines)).hexdigest()})
+    return RepairPlan(root, tuple(files), sum(item["entries"] for item in files), busy,
+                      workspace, invalid)
+
+
+def apply_plan(plan: RepairPlan, *, say=print) -> int:
+    """Apply a previously previewed plan, copying every original file first."""
+    if not plan.files:
+        say("Named the summaries of 0 checkpoints in 0 session files.")
+        return 0
+    ready = []
+    for item in plan.files:
+        path = Path(item["path"])
+        # Validate every target before the first write, so a stale plan cannot leave a partial repair.
+        if not path.resolve().is_relative_to(plan.root) or path.is_symlink():
+            raise ValueError("Session repair target changed after preview")
+        from misaka.core.session_history import read_bytes
+        if hashlib.sha256(read_bytes(path)).hexdigest() != item["sha256"]:
+            raise ValueError("Session repair target changed after preview")
+        header = json.loads(item["lines"][0])
+        if session_catalog.live_session(str(header.get("id") or "")) is not None:
+            continue
+        ready.append(item)
+    if not ready:
+        say(f"Named the summaries of 0 checkpoints in 0 session files; {len(plan.files)} in use, left alone.")
+        return 0
+
+    backup = home.home() / "state" / f"lcm-repair-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+    for item in ready:
+        path = Path(item["path"])
+        target = backup / path.relative_to(plan.root)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic.write_bytes(target, b"".join(item["lines"]), mode=0o600)
+    changed_entries = 0
+    for item in ready:
+        path = Path(item["path"])
+        atomic.write_bytes(path, b"".join(item["fixed"].get(index, line)
+                                         for index, line in enumerate(item["lines"])), mode=0o600)
+        changed_entries += len(item["fixed"])
+    skipped = len(plan.files) - len(ready)
+    say(f"Named the summaries of {changed_entries} checkpoints in {len(ready)} session files"
+        + (f"; {skipped} in use, left alone" if skipped else "") + ".")
+    say(f"The files as they were: {backup}")
+    return 0
+
+
+def run(*, apply=False, root=None, say=print):
+    preview = plan(root=root)
+    if not apply:
+        say(f"Would name the summaries of {preview.entries} checkpoints in {preview.changed} session files"
+            + (f"; {preview.busy} in use, left alone" if preview.busy else "") + ".")
+        if preview.changed:
+            say("Nothing was changed. Run `misaka lcm repair --apply` to do it.")
+        return 0
+    if preview.changed:
+        return apply_plan(preview, say=say)
+    say("Named the summaries of 0 checkpoints in 0 session files.")
     return 0

@@ -17,18 +17,29 @@ import uuid
 from contextlib import contextmanager
 from types import ModuleType, SimpleNamespace
 
+from misaka.ai.utils.diagnostics import ProviderCallbackError
 from misaka.config import current_config
 from misaka.utils._abort_signal import AnyAbortSignal
 from misaka.utils.async_lifecycle import run_in_thread
 from misaka.utils.values import read_field
 
-from . import config_bridge, execution
+from . import capacity, config_bridge, execution, summary_budget, summary_observation
 
 _REGISTRY = contextvars.ContextVar("lcm_model_registry", default=None)
 _MODEL = contextvars.ContextVar("lcm_model", default=None)
 _SESSION = contextvars.ContextVar("lcm_auxiliary_session", default=None)
 _CWD = contextvars.ContextVar('lcm_auxiliary_cwd', default=None)
+_IN_RUNTIME = contextvars.ContextVar("lcm_host_runtime", default=False)
+_MANAGED = contextvars.ContextVar("lcm_managed", default=False)
 logger = logging.getLogger(__name__)
+
+
+class _StopLocalCallback(BaseException):
+    """Bypass Hermes' broad Exception handlers until the active host regains control."""
+
+    def __init__(self, error: ProviderCallbackError):
+        self.error = error
+        super().__init__("Local provider callback failed")
 
 
 @contextmanager
@@ -39,9 +50,17 @@ def runtime(ctx):
     model_token = _MODEL.set(read_field(ctx, "model"))
     session_token = _SESSION.set(session_id(ctx) or None)
     cwd_token = _CWD.set(read_field(ctx, 'cwd'))
+    runtime_token = _IN_RUNTIME.set(True)
+    managed_token = _MANAGED.set(bool(read_field(ctx, "lcm_managed", False)))
     try:
-        yield
+        route = tuple(read_field(_MODEL.get(), field) for field in ("provider", "id", "api", "baseUrl", "compat"))
+        with summary_budget.reuse_scope((_SESSION.get(), _CWD.get(), route)):
+            yield
+    except _StopLocalCallback as stopped:
+        raise stopped.error from stopped.error.cause
     finally:
+        _MANAGED.reset(managed_token)
+        _IN_RUNTIME.reset(runtime_token)
         _SESSION.reset(session_token)
         _CWD.reset(cwd_token)
         _MODEL.reset(model_token)
@@ -159,7 +178,7 @@ class _UnavailableClient(RuntimeError):
 
 async def _complete(messages, model, provider, temperature, max_tokens, timeout, *, task,
                     main_runtime, base_url, api_key, api_mode, route_info, latency_info, started,
-                    extra_body=None, reasoning_config=None, extra_headers=None, recovery=True):
+                    extra_body=None, reasoning_config=None, extra_headers=None, recovery=True, attempts=None):
     from misaka.ai.auth.resolve import AuthResolutionOverrides
     from misaka.ai.session_resources import cleanupSessionResources
     from misaka.ai.types import Context, SimpleStreamOptions, UserMessage
@@ -172,6 +191,8 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
     from . import routing
 
     execution.check_cancelled()
+    decision = summary_budget.current() if task == "compression" else None
+    attempts = attempts or summary_observation.current_attempts()
     registry = _REGISTRY.get() or ModelRegistry(await ModelRuntime.create())
     system, turns = [], []
     for message in messages or []:
@@ -187,8 +208,10 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
             raise ValueError(f"Unexpected LCM auxiliary message role: {role}")
     context = Context(systemPrompt="\n\n".join(system), messages=turns, tools=[])
     from .auxiliary import provider_error, recover
-    task_body = auxiliary_options._get_task_extra_body(task)
-    task_body.update(extra_body or {})
+    task_body = {}
+    if not _MANAGED.get():
+        task_body = auxiliary_options._get_task_extra_body(task)
+        task_body.update(extra_body or {})
     reasoning = reasoning_config if reasoning_config is not None else task_body.pop('reasoning', None)
     level = None
     if isinstance(reasoning, dict) and reasoning.get('enabled') is not False:
@@ -201,7 +224,7 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
             base_url=candidate.base_url, api_key=candidate.api_key, api_mode=candidate.api_mode,
             route_info=route_info, latency_info=latency_info, started=started,
             extra_body=task_body, reasoning_config=reasoning, extra_headers=extra_headers,
-            recovery=False)
+            recovery=False, attempts=attempts)
 
     selected = None
 
@@ -224,13 +247,24 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
             raise error
         raise _UnavailableClient(str(error)) from error
 
-    override = _model_route(model, registry)
-    if recovery:
+    if _MANAGED.get():
+        pinned = _MODEL.get()
+        if not pinned or task != "compression":
+            raise ValueError("Managed studies allow only the current model for context compression.")
+        # Global auxiliary routes and fallbacks do not inherit this run's grants.
+        recovery = False
+        provider, model = pinned.provider, pinned.id
+        base_url, api_key, configured_mode = pinned.baseUrl, None, None
+        main_runtime = {}
+        api_mode = extra_headers = None
+    elif recovery:
+        override = _model_route(model, registry)
         provider, model, base_url, api_key, configured_mode = auxiliary_policy._resolve_task_provider_model(
             task, provider or override.provider, override.model or None, base_url, api_key)
     else:
+        override = _model_route(model, registry)
         provider, model, configured_mode = provider or override.provider, override.model or None, api_mode
-    if provider == "custom":
+    if provider == "custom" and not _MANAGED.get():
         config = auxiliary_policy._get_auxiliary_task_config(task)
         named = str(config.get("provider") or "")
         candidates = [item for item in registry.getAll() if (not model or item.id == model)
@@ -244,10 +278,13 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
     api_mode = api_mode or configured_mode
     model = str(model or "")
     try:
-        provider, model = _route(model, provider, registry, main_runtime, defer_nous=True)
-        if route_provider != 'auto':
-            route_provider = provider
-        selected = resolve_model(provider, model, registry)
+        if _MANAGED.get():
+            selected = pinned
+        else:
+            provider, model = _route(model, provider, registry, main_runtime, defer_nous=True)
+            if route_provider != 'auto':
+                route_provider = provider
+            selected = resolve_model(provider, model, registry)
     except RuntimeError as error:
         return await unavailable(error)
     from .profiles import get_provider_profile
@@ -325,10 +362,38 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
             nonlocal remaining
             execution.check_cancelled()
             budget, remaining = remaining, timeout
+            streamed = not external and (
+                latency_info is not None or selected.api in {'anthropic-messages', 'openai-codex-responses'}
+                or _kimi_code_endpoint(selected.baseUrl)
+            )
+            hard_budget = auxiliary_options._aux_stream_total_ceiling(budget) if streamed else budget
+            if decision:
+                hard_budget = min(hard_budget, decision.remaining())
+                max_tokens = decision.remaining_output(max_tokens)
+                if hard_budget <= 0 or (max_tokens is not None and max_tokens <= 0):
+                    raise TimeoutError("Summary decision budget exhausted")
+            idle = min(60.0, budget, hard_budget) if streamed else None
+            with summary_observation.model_attempt(
+                attempts, task, selected, timeout, hard_budget, idle,
+                fallback=not recovery and not _MANAGED.get(), session_id=_SESSION.get(),
+            ) as timing:
+                try:
+                    reply = await dispatch(temperature, max_tokens, extra_body, hard_budget, idle, timing)
+                except (Exception, asyncio.CancelledError) as error:
+                    if decision and (timing.partial_content or timing.partial_response is not None
+                                     or isinstance(error, (TimeoutError, asyncio.CancelledError))):
+                        decision.charge(timing.partial_response, timing.output_limit or max_tokens)
+                    raise
+                if decision:
+                    decision.charge(reply, max_tokens)
+                    decision.paid_in_dispatch = True
+                return reply
+
+        async def dispatch(temperature, max_tokens, extra_body, hard_budget, idle, timing):
             if external:
                 from .acp import complete
-                async with asyncio.timeout(budget):
-                    return await complete(messages=messages, model=selected.id, timeout=budget,
+                async with asyncio.timeout(hard_budget) as timing.total:
+                    return await complete(messages=messages, model=selected.id, timeout=hard_budget,
                         cwd=_CWD.get(), signal=signal, temperature=temperature, max_tokens=max_tokens)
             attempt = AbortController()
             attempt_signal = AnyAbortSignal(attempt.signal, signal)
@@ -359,17 +424,25 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
                     headers['Authorization'] = f'Bearer {wire_key}'
                     wire_key = None
             try:
-                streamed = (latency_info is not None or selected.api in {'anthropic-messages', 'openai-codex-responses'}
-                            or _kimi_code_endpoint(selected.baseUrl))
-                hard_budget = auxiliary_options._aux_stream_total_ceiling(budget) if streamed else budget
-                async with asyncio.timeout(hard_budget):
+                async with asyncio.timeout(hard_budget) as timing.total:
                     def on_response(_response, _model):
                         if latency_info is not None:
                             latency_info.setdefault("time_to_first_progress_ms", _elapsed_ms(started))
 
+                    chat_reasoning = (decision is not None and selected.api == "openai-completions"
+                                      and read_field(selected, "reasoning", False))
+                    deepseek = (chat_reasoning and
+                                read_field(read_field(selected, "compat"), "thinkingFormat") == "deepseek")
+                    off_map = read_field(read_field(selected, "thinkingLevelMap"), "off")
+                    effort = level
+                    if (deepseek or (chat_reasoning and off_map == "none")) and reasoning is None:
+                        effort = None if decision.thinking == "off" else decision.thinking
+
                     def on_payload(payload, wire_model):
-                        if max_tokens is None:
+                        from misaka.core.platform import metering
+                        if max_tokens is None and not metering.metered():
                             _omit_default_output_limit(payload, wire_model)
+                        native_cap = summary_budget.output_cap(payload)
                         if wire_model.api in _RESPONSES_APIS:
                             _responses_cache(payload, wire_model, main_runtime, cache_id,
                                              system_prompt=context.systemPrompt)
@@ -382,11 +455,15 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
                                             if key != 'extra_headers'})
                             body = auxiliary_options._merge_aux_extra_body(body, projection, reasoning, wire_model.provider)
                         payload.update(body)
+                        summary_budget.preserve_cap(payload, native_cap, max_tokens)
                         _one_kimi_reasoning_control(payload, wire_model, sent_by_pi)
+                        if decision:
+                            summary_budget.check_payload(payload, wire_model, max_tokens, deepseek, timing)
                         return payload
 
                     options = SimpleStreamOptions(
-                        maxTokens=max_tokens, temperature=temperature, reasoning=level, timeoutMs=int(timeout * 1000),
+                        maxTokens=max_tokens, temperature=temperature, reasoning=effort,
+                        timeoutMs=max(1, int((hard_budget if decision else timeout) * 1000)),
                         apiKey=wire_key, headers=headers or None, env=auth.get("env"),
                         cacheRetention="none", sessionId=request_id, signal=attempt_signal, maxRetries=0,
                         transport="sse",
@@ -396,15 +473,14 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
                     if latency_info is not None:
                         latency_info.setdefault("provider_dispatch_ms", _elapsed_ms(started))
                     stream = _provider_stream(registry, wire_model, context, options)
-                    if streamed:
+                    if idle is not None:
                         iterator = stream.__aiter__()
                         loop = asyncio.get_running_loop()
-                        idle = min(60.0, budget)
                         progress_deadline = loop.time() + idle
                         saw_content = False
                         while True:
                             try:
-                                async with asyncio.timeout_at(progress_deadline):
+                                async with asyncio.timeout_at(progress_deadline) as timing.idle:
                                     event = await anext(iterator)
                             except StopAsyncIteration:
                                 break
@@ -415,12 +491,15 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
                             substantive = (kind in {'text_delta', 'thinking_delta', 'toolcall_delta'}
                                            and bool(read_field(event, 'delta'))) or kind == 'toolcall_start'
                             if substantive:
-                                saw_content = True
+                                saw_content = timing.partial_content = True
                                 progress_deadline = loop.time() + idle
                                 on_response(None, selected)
                     response = await stream.result()
+                    if (read_field(read_field(response, "usage"), "output") or read_field(response, "content")):
+                        timing.partial_response = response
                     execution.check_cancelled()
                     if response.stopReason == "aborted":
+                        timing.status = "aborted"
                         raise asyncio.CancelledError(response.errorMessage or "Auxiliary request aborted")
                     if response.stopReason == "error":
                         cause = getattr(stream, "error_cause", None)
@@ -430,6 +509,8 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
                                 raise cause
                             raise error from cause
                         raise RuntimeError(response.errorMessage or "Auxiliary request failed")
+                    if response.stopReason == "length":
+                        timing.status = "length"
                     return _response(response)
             except Exception as error:
                 failed = True
@@ -530,6 +611,8 @@ async def _complete(messages, model, provider, temperature, max_tokens, timeout,
                 candidate, candidate_model, label = step.args
                 try:
                     return await call_candidate(candidate, candidate_model, label)
+                except ProviderCallbackError:
+                    raise
                 except Exception as candidate_error:
                     if not isinstance(candidate_error, _UnavailableClient) and not policy._is_auth_error(candidate_error):
                         raise
@@ -705,16 +788,38 @@ def call_llm(*, task="", messages=None, temperature=None, max_tokens=None, timeo
         if max_tokens is not None and int(max_tokens) <= 0:
             raise ValueError("Auxiliary output limit must be positive")
         started = time.monotonic()
+        decision = summary_budget.current() if task == "compression" else None
         semaphore = _acquire_sync_aux_semaphore(task)
         if semaphore is not None:
-            while not semaphore.acquire(timeout=0.05):
+            while not semaphore.acquire(timeout=min(0.05, max(0, decision.remaining())) if decision else 0.05):
                 execution.check_cancelled()
+                if decision and decision.remaining() <= 0:
+                    raise TimeoutError("No summary capacity available before deadline")
         try:
-            return run_coro(_complete(messages, str(model or ""), str(provider or ""), temperature,
-                None if max_tokens is None else int(max_tokens), deadline, task=task,
-                main_runtime=dict(main_runtime or {}), base_url=base_url, api_key=api_key, api_mode=api_mode,
-                route_info=route_info, latency_info=latency_info, started=started,
-                extra_body=extra_body, reasoning_config=reasoning_config, extra_headers=extra_headers))
+            async def invoke():
+                # Include auth, backoff and failover in the deadline. _complete still
+                # owns cancellation and waits for the producer before returning.
+                left = decision.remaining() if decision else None
+                if left is not None and left <= 0:
+                    raise TimeoutError("Summary deadline exhausted")
+                async with asyncio.timeout(left):
+                    return await _complete(messages, str(model or ""), str(provider or ""), temperature,
+                        None if max_tokens is None else int(max_tokens), deadline, task=task,
+                        main_runtime=dict(main_runtime or {}), base_url=base_url, api_key=api_key, api_mode=api_mode,
+                        route_info=route_info, latency_info=latency_info, started=started,
+                        extra_body=extra_body, reasoning_config=reasoning_config, extra_headers=extra_headers)
+            return run_coro(invoke())
+        except ProviderCallbackError as error:
+            if decision and isinstance(error.cause, capacity.CapacityError):
+                # The local validation rejected this source before transmission.
+                # The deterministic path keeps the original available for expansion.
+                decision.reached = True
+                raise error.cause from error
+            # The pinned summary policy retries ordinary exceptions and counts them
+            # against model health. A local hook failure must stop the entire chain.
+            if task == "compression" and _IN_RUNTIME.get():
+                raise _StopLocalCallback(error) from error
+            raise
         finally:
             if semaphore is not None:
                 semaphore.release()
@@ -729,22 +834,32 @@ def install() -> None:
         sys.modules["agent.auxiliary_client"] = module
         if "agent" in sys.modules:
             sys.modules["agent"].auxiliary_client = module
-    _summaries_without_output_limit()
+    _install_summary_policy()
 
 
-def _summaries_without_output_limit() -> None:
-    """A summary asks for no output limit, as Hermes' own compressor does (``_generate_summary`` in
-    ``native/context_compressor.py``). Upstream sizes its limit for the text, but adaptive thinking
-    spends the same limit: the text came back cut, which upstream accepts, or empty, which opens
-    the route's circuit. Only this call: ``lcm_expand_query`` shares its task and promises its
-    caller a limit."""
+def _install_summary_policy() -> None:
+    """Native compression shares one deadline and output budget across model choices.
+
+    Preserve the historical uncapped host shim for standalone vendor users. Expansion
+    tools dispatch directly and retain their own caller-provided limits.
+    """
     from ..vendor import escalation
     original = escalation._call_llm_for_summary
     if getattr(original, "misaka_no_output_limit", False):
         return
 
     def summarize(prompt, _max_tokens, **kwargs):
-        return original(prompt, None, **kwargs)
+        return original(prompt, _max_tokens if escalation._active_decision.get() else None, **kwargs)
 
     summarize.misaka_no_output_limit = True
     escalation._call_llm_for_summary = summarize
+
+    # These modules may have already imported the policy by name before host installation.
+    policy = escalation.summarize_with_escalation
+    observed = summary_observation.summary_result(policy, _StopLocalCallback)
+    measured = summary_budget.bounded(observed, escalation._active_decision)
+    escalation.summarize_with_escalation = measured
+    for name in ("engine", "rollup_builder"):
+        module = sys.modules.get(f"{escalation.__package__}.{name}")
+        if getattr(module, "summarize_with_escalation", None) is policy:
+            module.summarize_with_escalation = measured

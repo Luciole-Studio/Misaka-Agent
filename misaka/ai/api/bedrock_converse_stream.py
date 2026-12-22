@@ -420,7 +420,7 @@ def stream(
             output.errorMessage = _formatBedrockError(thrown)
             if output.stopReason == "error":
                 _appendBedrockFailureDiagnostic(output, thrown, responseRequestId)
-                recordProviderFailure(output, thrown, stage=stage, request_id=responseRequestId)
+                recordProviderFailure(output, error, stage=stage, request_id=responseRequestId)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
         finally:

@@ -327,14 +327,17 @@ def validateToolArguments(tool: Tool, toolCall: ToolCall) -> Any:
 
     errors = "\n".join(f"  - {_formatValidationPath(error)}: {error.message}" for error in errorList) or "Unknown validation error"
 
-    errorMessage = f'Validation failed for tool "{toolCall.name}":\n{errors}\n\nReceived arguments:\n{_receivedArguments(toolCall.arguments)}'
+    errorMessage = f'Validation failed for tool "{toolCall.name}":\n{errors}\n\nReceived arguments:\n{_receivedArguments(toolCall.arguments, toolCall.name)}'
 
     raise ValueError(errorMessage)
 
 
-def _receivedArguments(arguments: Any) -> str:
+def _receivedArguments(arguments: Any, name: str = "") -> str:
     """MISAKA fork: ``JSON.stringify(toolCall.arguments, null, 2)``; a value that is not JSON is shown as Python
     shows it."""
+    if name.startswith(("misaka_research_", "misaka_card_")) and isinstance(arguments, dict):
+        fields = ", ".join(str(k)[:48] for k in list(arguments)[:20])
+        return "Fields: " + fields + ". Check the validation errors above. Previous calls remain in the conversation."
     try:
         return jsonStringify(arguments, 2)
     except Exception:  # noqa: BLE001 - not JSON: show it anyway
@@ -345,6 +348,18 @@ def _validatePydanticToolArguments(tool: Tool, toolCall: ToolCall) -> Any:
     """MISAKA fork: the TypeBox branch, for a pydantic model class."""
     args = deepcopy(toolCall.arguments)
     schema = typeboxSchema(tool.parameters)
+    if toolCall.name == "misaka_research_dispose_objections" and isinstance(args, dict):
+        # Some providers encode the entire list in a string. Validate every decoded entry.
+        import json
+
+        raw = args.get("dispositions")
+        if isinstance(raw, str):
+            try:
+                items = json.loads(raw)
+            except (ValueError, RecursionError):
+                items = None
+            if isinstance(items, list):
+                args["dispositions"] = items
     _normalizeOptionalNulls(args, schema)
     Convert(schema, args)        # upstream: `Value.Convert(tool.parameters, args)`, which converts `args` in place
     try:
@@ -357,7 +372,7 @@ def _validatePydanticToolArguments(tool: Tool, toolCall: ToolCall) -> Any:
             or "Unknown validation error"
         )
         raise ValueError(
-            f'Validation failed for tool "{toolCall.name}":\n{errors}\n\nReceived arguments:\n{_receivedArguments(toolCall.arguments)}'
+            f'Validation failed for tool "{toolCall.name}":\n{errors}\n\nReceived arguments:\n{_receivedArguments(toolCall.arguments, toolCall.name)}'
         ) from error
     # Upstream accepts only what `validator.Check(args)` accepts. Pydantic's lax mode also takes values TypeBox's Check
     # refuses ("yes" for a boolean, which `Value.Convert` leaves as it is), so the converted arguments are checked
@@ -366,9 +381,10 @@ def _validatePydanticToolArguments(tool: Tool, toolCall: ToolCall) -> Any:
     if errorList:
         errors = "\n".join(f"  - {_formatValidationPath(error)}: {error.message}" for error in errorList)
         raise ValueError(
-            f'Validation failed for tool "{toolCall.name}":\n{errors}\n\nReceived arguments:\n{_receivedArguments(toolCall.arguments)}'
+            f'Validation failed for tool "{toolCall.name}":\n{errors}\n\nReceived arguments:\n{_receivedArguments(toolCall.arguments, toolCall.name)}'
         )
-    return validated.model_dump(mode="python")
+    # A missing edit field and an explicit null have different meanings at dispatch.
+    return validated.model_dump(mode="python", exclude_unset=toolCall.name == "misaka_research_report")
 
 
 __all__ = ["validateToolArguments", "validateToolCall"]

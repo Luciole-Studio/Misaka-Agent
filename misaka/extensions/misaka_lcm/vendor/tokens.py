@@ -4,6 +4,7 @@ Uses tiktoken when available, falls back to char-based estimate.
 """
 
 import logging
+import os
 import threading
 from functools import lru_cache
 from typing import Any, Dict, List
@@ -38,6 +39,9 @@ _ENCODER_FIRST_WAIT_S = 2.0
 
 def _load_encoder():
     """The (possibly network-backed) tiktoken load. Patchable in tests."""
+    # In offline mode even a cache miss must not initiate a vocabulary download.
+    if os.environ.get("MISAKA_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return None
     import tiktoken
     return tiktoken.get_encoding("cl100k_base")
 

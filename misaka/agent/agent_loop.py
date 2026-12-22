@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, fields, is_dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -43,6 +44,7 @@ from misaka.agent.types import (
     TurnEndEvent,
     TurnStartEvent,
 )
+from misaka.ai.context_diagnostics import context_event
 from misaka.ai.runtime_observation import (
     has_observation_sink,
     observation_context,
@@ -71,6 +73,12 @@ from misaka.utils.js import UNDEFINED, errorMessage, jsRound, startTask
 from misaka.utils.values import maybe_await, read_field, signal_aborted
 
 type AgentEventSink = Callable[[AgentEvent], Awaitable[None] | None]
+
+# An owning workflow can bound recovery for its own phase. The default Pi loop
+# keeps re-requesting complete arguments after a failed batch.
+truncated_tool_recovery: ContextVar[Callable[[frozenset[str]], tuple[str, bool]] | None] = ContextVar(
+    "truncated_tool_recovery", default=None
+)
 
 
 def agentLoop(
@@ -255,20 +263,27 @@ async def _runLoop(
                 newMessages.append(message)
             pendingMessages = []
 
-            requestUpdate = (
-                await maybe_await(
-                    config.prepareRequest(
-                        PrepareRequestContext(
-                            context=currentContext,
-                            model=config.model,
-                            thinkingLevel=config.reasoning if config.reasoning is not None else "off",
-                        ),
-                        signal,
+            request_id = uuid4().hex if has_observation_sink() else None
+            context_event("context_prepare", request_id=request_id, status="started")
+            try:
+                requestUpdate = (
+                    await maybe_await(
+                        config.prepareRequest(
+                            PrepareRequestContext(
+                                context=currentContext,
+                                model=config.model,
+                                thinkingLevel=config.reasoning if config.reasoning is not None else "off",
+                            ),
+                            signal,
+                        )
                     )
+                    if config.prepareRequest
+                    else None
                 )
-                if config.prepareRequest
-                else None
-            )
+            except (Exception, asyncio.CancelledError) as error:
+                context_event("context_prepare", request_id=request_id,
+                              status="aborted" if isinstance(error, asyncio.CancelledError) or signal_aborted(signal) else "error")
+                raise
             if requestUpdate:
                 currentContext = requestUpdate.context or currentContext
                 config = replace(
@@ -278,12 +293,12 @@ async def _runLoop(
                 )
 
             # Stream assistant response
-            request_id = uuid4().hex if has_observation_sink() else None
             if request_id is None:
                 message = await _streamAssistantResponse(currentContext, config, signal, emit, streamFunction)
             else:
                 started = time.perf_counter()
-                with observation_context(request_id=request_id, auxiliary=False):
+                with observation_context(request_id=request_id, auxiliary=False, purpose="main"):
+                    context_event("context_prepare", status="ready", provider=config.model.provider, model=config.model.id)
                     observe("model_started", provider=config.model.provider, model=config.model.id)
                     try:
                         message = await _streamAssistantResponse(currentContext, config, signal, emit, streamFunction, request_id)
@@ -349,7 +364,8 @@ async def _runLoop(
             if signal_aborted(signal) or action == "end":
                 await _emit(emit, AgentEndEvent(messages=newMessages))
                 return
-            if action == "settle" and toolBatchTerminated:
+            if action == "settle" and (toolBatchTerminated or (
+                    toolCalls and message.stopReason == "length" and truncated_tool_recovery.get() is not None)):
                 await _emit(emit, AgentEndEvent(messages=newMessages, toolBatchTerminated=True,
                                                settleBeforeQueuedMessages=True))
                 return
@@ -500,6 +516,19 @@ async def _streamAssistantResponse(
     # Convert to LLM-compatible messages (AgentMessage[] → Message[])
     llmMessages = list(await maybe_await(config.convertToLlm(messages)))
 
+    # prepareRequest can restore a checkpoint *after* the normal tool delta was
+    # emitted. Recheck the actual projection without changing the saved branch
+    # or reintroducing tools that the context transform intentionally omitted.
+    declared = getCurrentTools(llmMessages)
+    if declared:
+        available = {tool.name: tool for tool in context.tools or ()}
+        visible = [available[name] for tool in declared if (name := read_field(tool, "name")) in available]
+        delta = getToolStateChanges(declared, visible)
+        if delta.toolsRemoved:
+            llmMessages.append(_withToolChanges(SystemMessage(content="", timestamp=0), delta))
+            context_event("context_cleaning", reason="tool_permissions_rechecked",
+                          counts={"removed": len(delta.toolsRemoved), "updated": len(delta.toolsAdded)})
+
     llmContext = normalizeContext(
         Context(
             messages=[
@@ -609,6 +638,10 @@ async def _failToolCallsFromTruncatedMessage(
     whose arguments parse and validate but are silently incomplete. None of them
     are safe to execute; report each as an error so the model can re-issue them.
     """
+    advice = "Re-issue the tool call with complete arguments."
+    terminate = False
+    if recovery := truncated_tool_recovery.get():
+        advice, terminate = recovery(frozenset(call.name for call in toolCalls))
     messages: list[ToolResultMessage] = []
     for toolCall in toolCalls:
         await _emit(
@@ -620,7 +653,7 @@ async def _failToolCallsFromTruncatedMessage(
             toolCall=toolCall,
             result=_createErrorToolResult(
                 f'Tool call "{toolCall.name}" was not executed: the response hit the output token limit, so its '
-                "arguments may be truncated. Re-issue the tool call with complete arguments."
+                f"arguments may be truncated. {advice}"
             ),
             isError=True,
         )
@@ -628,7 +661,7 @@ async def _failToolCallsFromTruncatedMessage(
         toolResultMessage = _createToolResultMessage(finalized)
         await _emitToolResultMessage(toolResultMessage, emit)
         messages.append(toolResultMessage)
-    return _ExecutedToolCallBatch(messages=messages, terminate=False)
+    return _ExecutedToolCallBatch(messages=messages, terminate=terminate)
 
 
 async def _executeToolCalls(

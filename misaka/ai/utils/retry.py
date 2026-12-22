@@ -352,6 +352,9 @@ def isRetryableAssistantError(message: AssistantMessage) -> bool:
         return False
     if message.retryStop is not None or isLocalProviderCallbackFailure(message):
         return False
+    if any(getattr(item, "type", None) == "managed_request_unconfirmed" for item in getattr(message, "diagnostics", None) or ()):
+        # A persisted message may be missing the ephemeral retryStop field.
+        return False
     if message.retryTransient:
         return True
     errorMessage = message.errorMessage

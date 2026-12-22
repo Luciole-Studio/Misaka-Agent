@@ -74,10 +74,10 @@ _CONFIGURATION_UPDATE_REQUEST_EFFORT = "medium"
 # is a Sign in with ChatGPT access token.
 def _isChatGPTSignIn(model: Model, apiKey: str | None) -> bool:
     return (
-        model.provider == "openai"
+        (model.provider == "openai" or model.provider.startswith("desktop-chatgpt-"))
         and model.baseUrl == "https://api.openai.com/v1"
         and apiKey is not None
-        and not apiKey.startswith("sk-")
+        and (model.provider.startswith("desktop-chatgpt-") or not apiKey.startswith("sk-"))
     )
 
 
@@ -259,6 +259,8 @@ def stream(
             nextParams = await callProviderCallback("onPayload", onPayload, params, model) if onPayload else None
             if nextParams is not None:
                 params = nextParams
+            if model.provider.startswith("desktop-chatgpt-"):
+                params = _planRequest(params)
             requestOptions = {
                 **({"signal": _option(options, "signal")} if _option(options, "signal") else {}),
                 **({"timeout": _option(options, "timeoutMs")} if _option(options, "timeoutMs") is not None else {}),
@@ -324,6 +326,14 @@ def stream(
                 if "subscription_sharing_usage_limit_exceeded" in errorMessage
                 else errorMessage
             )
+            if model.provider.startswith("desktop-chatgpt-"):
+                code = getattr(error, "status_code", None)
+                output.errorMessage = {
+                    401: "ChatGPT 授权已失效，请重新登录。",
+                    403: "此 ChatGPT 账户未授权当前模型，请检查订阅。",
+                    429: "ChatGPT 订阅或用量受限，请检查 ChatGPT 的用量设置。",
+                }.get(code, "ChatGPT 请求未完成，请检查授权和用量。没有切换至付费 API。")
+                error = RuntimeError(output.errorMessage)
             recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()
@@ -394,7 +404,26 @@ def _createClient(
         apiKey=apiKey,
         baseURL=model.baseUrl,
         defaultHeaders=headers,
+        **({"managed": True} if model.provider.startswith("desktop-chatgpt-") else {}),
     )
+
+
+def _planRequest(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Only the stateless streaming subset supported by ChatGPT plan sharing."""
+    kept = {key: params[key] for key in ("model", "input", "instructions", "reasoning", "include", "text")
+            if key in params}
+    items = []
+    for message in kept["input"]:
+        if message.get("role") == "system":
+            message = {**message, "role": "developer"}
+        if message.get("type") == "tool_search_call":
+            raise ValueError("Tool search is not available on ChatGPT plans")
+        items.append(message)
+    if tools := params.get("tools"):
+        if any(tool.get("type") not in ("function", "custom") for tool in tools):
+            raise ValueError("Unsupported ChatGPT plan tool")
+        items.insert(0, {"role":"developer", "type":"additional_tools", "tools": tools})
+    return {**kept, "input": items, "store": False, "stream": True}
 
 
 def _buildParams(

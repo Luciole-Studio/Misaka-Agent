@@ -33,11 +33,12 @@ BUDGET_TOKEN_FIELDS = (
     "budget_granted", "budget_cap", "budget_used", "budget_remaining", "budget_held",
 )
 _FIELDS = _GROUPED_FIELDS | set(BUDGET_TOKEN_FIELDS) | {
-    "execution_id", "session_id", "turn", "request_id", "attempt", "status_code", "status",
-    "stop_reason", "reason", "provider", "model", "duration_ms", "call_id", "entry_id", "tool",
+    "phase", "research_mode", "execution_id", "session_id", "turn", "request_id", "attempt", "status_code", "status",
+    "stop_reason", "reason", "provider", "model", "reported_model", "duration_ms", "call_id", "entry_id", "tool",
     "read_only", "nested", "count", "retry_number", "delay_ms", "success", "card_id", "node_id",
     "generation", "card_attempt", "budget_scope", "budget_leased", "http_attempts", "auxiliary",
-    "retry_source", "failure_count",
+    "retry_source", "failure_count", "purpose", "parent_request_id", "previous_request_id", "estimated_cost_usd",
+    "wire_call_id", "source_request_id",
 }
 
 
@@ -68,13 +69,22 @@ def trace_folders(run_id: str) -> tuple[str, ...]:
 
 
 _STRING_FIELDS = {"session_id", "execution_id", "request_id", "call_id", "entry_id", "card_id", "node_id",
-                  "mode", "segment", "tool", "status", "stop_reason", "reason", "provider", "model", "retry_source",
-                  "budget_scope"}
+                  "wire_call_id", "source_request_id",
+                  "mode", "segment", "phase", "research_mode", "tool", "status", "stop_reason", "reason", "provider", "model", "retry_source",
+                  "budget_scope", "purpose", "parent_request_id", "previous_request_id", "reported_model"}
 _INTEGER_FIELDS = {"turn", "attempt", "status_code", "count", "retry_number", "failure_count", "generation",
                    "card_attempt", "http_attempts", *BUDGET_TOKEN_FIELDS}
 _BOOLEAN_FIELDS = {"success", "read_only", "nested", "auxiliary", "budget_leased"}
 _MAPPING_FIELDS = {"raw", "normalized", "usage", "counts"}
 _LIST_FIELDS = {"issues", "present"}
+_ALWAYS_OBSERVED = {
+    "budget_unconfirmed",
+    "request_payload",
+    "context_retrieval",
+    "context_citations",
+    "context_lcm_result",
+}
+_CITATION = re.compile(r"\[(lcm:\d+:\d+-\d+|\d+:\d+)\]")
 
 def within_trace_dir(path, parent):
     try:
@@ -105,7 +115,7 @@ def _valid_row(row):
             return False
         if field in _LIST_FIELDS and (not isinstance(value, list) or not all(isinstance(item, str) for item in value)):
             return False
-        if field in {"duration_ms", "delay_ms"} and (not _finite_number(value) or value < 0):
+        if field in {"duration_ms", "delay_ms", "estimated_cost_usd"} and (not _finite_number(value) or value < 0):
             return False
     return True
 
@@ -266,7 +276,7 @@ def _append(scope: Scope, kind: str, fields: dict, *, sync: bool = False) -> Non
             continue
         if name == "session_id":
             row[name] = value if _valid_session_id(value) else None
-        elif name == "call_id":
+        elif name in {"call_id", "wire_call_id"}:
             row[name] = _call_id(value)
         else:
             row[name] = _clean(value)
@@ -298,6 +308,10 @@ def scope_event(kind: str, **metadata) -> None:
 
 
 class SessionTrace:
+    @property
+    def track_context(self) -> bool:
+        return self.scope.diagnostics or bool(re.fullmatch(r"r_[0-9a-f]{10,32}", self.scope.run_id or ""))
+
     def __init__(self, session_id: str | None, *, scope: Scope | None = None):
         self.scope = scope or current_scope(session_id) or Scope(session_id, False)
         self.session_id = session_id
@@ -318,6 +332,25 @@ class SessionTrace:
                                   "turn": self.turn, **fields}, sync=sync)
 
     def observe(self, kind: str, fields: dict) -> None:
+        if (kind == "study_call" and fields.get("status") == "refused"
+                and fields.get("reason") in {"closeout_reserved", "call_cap"}):
+            # The managed call guard runs after token admission, before provider dispatch.
+            self.write("budget_refused", **fields)
+            return
+        if kind in _ALWAYS_OBSERVED:
+            if kind != "request_payload" and not fields.get("request_id"):
+                fields = {**fields, "request_id": self.request_id}
+            self.write(kind, **fields)
+            return
+        if kind.startswith("context_"):
+            if self.scope.diagnostics or (self.track_context and kind in {
+                "context_sdk_params", "context_cleaning", "context_publication", "context_preflight",
+                "context_sdk_submit",
+            }):
+                self.write(kind, **fields)
+            return
+        if kind in {"model_started", "model_finished", "provider_usage"} and "purpose" not in fields and "auxiliary" in fields:
+            fields = {**fields, "purpose": "auxiliary" if fields["auxiliary"] else "main"}
         if kind == "model_started":
             if not fields.get("auxiliary"):
                 self.request_id = fields.get("request_id")
@@ -391,6 +424,19 @@ class SessionTrace:
     def receipt(self, message, entry_id: str | None):
         if read_field(message, "role") == "assistant":
             if request_id := read_field(message, "requestId"):
+                if read_field(message, "stopReason") not in {"error", "aborted"}:
+                    content = read_field(message, "content", []) or []
+                    if isinstance(content, str):
+                        text = content
+                    else:
+                        text = "".join(read_field(block, "text", "") for block in content
+                                       if read_field(block, "type") == "text")
+                    citations = set(_CITATION.findall(text))
+                    self.write("context_citations", request_id=request_id, counts={
+                        "citations": len(citations),
+                        "lcm_citations": sum(value.startswith("lcm:") for value in citations),
+                        "page_citations": sum(not value.startswith("lcm:") for value in citations),
+                    })
                 self.write("model_receipt_saved", request_id=request_id, entry_id=entry_id)
         elif read_field(message, "role") == "toolResult":
             call_id = read_field(message, "toolCallId")

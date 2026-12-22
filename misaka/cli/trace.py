@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import closing
 
 from misaka.config import home
+from misaka.core.request_usage import summarize_requests as _usage
 from misaka.core.runtime_trace import (
     BUDGET_TOKEN_FIELDS,
     read_trace,
@@ -27,6 +28,12 @@ def parser_options(parser):
     show = commands.add_parser("show", help="Show one recorded run or session")
     show.add_argument("run_id")
     show.add_argument("--json", action="store_true")
+    analysis = commands.add_parser("analyze", help="Group confirmed usage and request changes")
+    analysis.add_argument("run_id")
+    analysis.add_argument("--by", choices=("card", "phase", "context"), default="context")
+    output = analysis.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--csv", action="store_true", help="Export one metadata row per logical request")
     commands.add_parser("last", help="Show the most recently updated trace")
 
 
@@ -120,74 +127,6 @@ def _operations(events):
     return list(calls.values())
 
 
-def _usage(events):
-    requests = {}
-    for row in events:
-        request_id = row.get("request_id")
-        if not request_id:
-            continue
-        if row["event"] == "model_started":
-            requests.setdefault(request_id, {})
-        elif row["event"] in {"model_finished", "provider_usage", "budget_refused", "circuit_rejected"}:
-            requests.setdefault(request_id, {})[row["event"]] = row
-        elif row["event"] == "http_observable":
-            requests.setdefault(request_id, {}).setdefault("observed_http", 0)
-        elif row["event"] == "http_attempt":
-            facts = requests.setdefault(request_id, {})
-            facts["observed_http"] = facts.get("observed_http", 0) + 1
-    totals = {name: 0 for name in ("input", "output", "cache_read", "cache_write", "total")}
-    reported = missing = partial = conflicting = refused = circuit_refused = 0
-    http_attempts = observed_http = without_raw = unfinished_http = 0
-    for facts in requests.values():
-        end = facts.get("model_finished", {})
-        if isinstance(end.get("http_attempts"), int):
-            observed_http += 1
-            http_attempts += end["http_attempts"]
-        elif "observed_http" in facts:
-            observed_http += 1
-            unfinished_http += 1
-            http_attempts += facts["observed_http"]
-        if facts.get("budget_refused"):
-            refused += 1
-            continue
-        if facts.get("circuit_rejected"):
-            circuit_refused += 1
-            continue
-        source = facts.get("provider_usage")
-        if source is None:
-            without_raw += 1
-            usage = end.get("usage")
-        elif source.get("status") == "reported":
-            if source.get("issues"):  # Version 1 initially labeled conflicts as reported.
-                conflicting += 1
-                continue
-            usage = source.get("normalized")
-        elif source.get("status") == "conflicting":
-            conflicting += 1
-            continue
-        else:
-            usage = None
-            if source.get("status") == "partial":
-                partial += 1
-                continue
-        if not isinstance(usage, dict):
-            missing += 1
-            continue
-        values = [usage.get(name) for name in totals]
-        if any(type(value) is not int or value < 0 for value in values) or sum(values[:-1]) != values[-1]:
-            conflicting += 1
-            continue
-        reported += 1
-        for name in totals:
-            totals[name] += usage.get(name, 0)
-    return {"requests": len(requests), "http_attempts": http_attempts if observed_http else None,
-            "requests_with_http_counts": observed_http, "reported": reported, "partial": partial, "missing": missing,
-            "conflicting": conflicting, "circuit_refused": circuit_refused,
-            "unfinished_http_counts": unfinished_http,
-            "without_provider_usage_details": without_raw, "budget_refused": refused,
-            "reported_tokens": totals if reported else None}
-
-
 def _board_evidence(con, run_id):
     from misaka.core.platform.tasks import is_retry_stop
 
@@ -272,11 +211,87 @@ def _read_board(run_id):
         return None, evidence, True
 
 
+def _context_requests(events, receipts):
+    """One row per observed preparation or SDK payload, joined to its validated receipt."""
+    rows = {}
+    for event in events:
+        key, kind = event.get("request_id"), event["event"]
+        if not key:
+            continue
+        if kind.startswith("context_"):
+            row = rows.setdefault(key, {"request_id": key, "sdk_submissions": 0, "http_attempts": None})
+            if kind == "context_prepare":
+                row["prepare"] = event.get("status")
+            elif kind == "context_preflight":
+                row["preflight"] = event.get("status")
+                row["candidate_tokens"] = (event.get("counts") or {}).get("candidate_tokens")
+            elif kind == "context_source":
+                row["objective_entry"] = event.get("entry_id")
+                if event.get("reason") == "objective_changed":
+                    row.setdefault("changes", []).append("objective_changed")
+            elif kind == "context_publication":
+                row["published_entry"] = event.get("entry_id")
+                if event.get("reason"):
+                    row.setdefault("changes", []).append(event["reason"])
+            elif kind.endswith(("_attempt", "_result")):
+                field = kind.removeprefix("context_") + "s"
+                row.setdefault(field, []).append({k: event[k] for k in
+                    ("status", "duration_ms", "counts", "parent_request_id") if k in event})
+            elif kind == "context_cleaning":
+                row.setdefault("repairs", []).append({"reason": event.get("reason"), "counts": event.get("counts", {})})
+            elif kind == "context_sdk_params":
+                row["sdk_params"] = {field: event[field] for field in ("status", "previous_request_id", "counts", "duration_ms")
+                                     if field in event}
+            elif kind == "context_sdk_submit":
+                row["sdk_submissions"] += 1
+        elif key in rows:
+            row = rows[key]
+            if kind == "http_observable":
+                row["http_attempts"] = row["http_attempts"] or 0
+            elif kind == "http_attempt":
+                row["http_attempts"] = (row["http_attempts"] or 0) + 1
+            elif kind == "model_finished" and event.get("http_attempts") is not None:
+                row["http_attempts"] = event["http_attempts"]
+    for receipt in receipts:
+        if (row := rows.get(receipt["request_id"])) is not None:
+            row["usage"] = receipt
+    for row in rows.values():
+        # Only Chat Completions currently captures final SDK parameters. Distinguish
+        # absent instrumentation from a request stopped before reaching a provider.
+        params = row.get("sdk_params", {})
+        status = params.get("status")
+        counts = params.get("counts") or {}
+        changes = row.setdefault("changes", [])
+        if status and status != "unavailable":
+            row["coverage"] = "sdk_params"
+        elif row.get("prepare") in {"error", "aborted"} and not row["sdk_submissions"]:
+            row["coverage"] = "preparation_only"
+        else:
+            row["coverage"] = "partial"
+            if not row["sdk_submissions"]:
+                row["sdk_submissions"] = None
+        if status in {"append", "branch_changed", "route_changed", "changed"}:
+            changes.append("model_changed" if counts.get("model_changed") else status)
+        for key in ("tools_content_changed", "tools_reordered", "tools_key_order_only",
+                    "payload_hook_changed", "options_changed"):
+            if counts.get(key):
+                changes.append({"tools_content_changed": "tools_changed",
+                                "payload_hook_changed": "payload_hook"}.get(key, key))
+        if "system_first_change" in counts:
+            changes.append("system_changed")
+        changes.extend(repair["reason"] for repair in row.get("repairs", ()) if repair.get("reason"))
+        row["changes"] = list(dict.fromkeys(changes))
+    return list(rows.values())
+
+
 def report(run_id):
     events, incomplete = read_trace(run_id)
     budget, board_events, board_incomplete = _read_board(run_id)
+    usage = _usage(events, include_details=True)
     return {"run_id": run_id, "recording": "incomplete" if incomplete else "present" if events else "unavailable",
-            "events": events, "operations": _operations(events), "usage": _usage(events), "budget": budget,
+            "events": events, "operations": _operations(events), "usage": usage, "budget": budget,
+            "context_requests": _context_requests(events, usage["provider_confirmed"]["receipts"]),
+            "context_events": [ev for ev in events if ev["event"].startswith("context_") and not ev.get("request_id")],
             "board_events": board_events, "board_incomplete": board_incomplete}
 
 
@@ -297,6 +312,16 @@ def run(argv):
         data = report(run_id)
     except ValueError as error:
         parser.error(str(error))
+    if args.op == "analyze":
+        from misaka.cli.trace_analysis import analyze, render
+        result = analyze(data, args.by)
+        if args.csv:
+            from misaka.cli.trace_analysis import write_csv
+            import sys
+            write_csv(result, sys.stdout)
+            return 0
+        print(json.dumps(result, ensure_ascii=True) if args.json else render(result))
+        return 0
     if getattr(args, "json", False):
         print(json.dumps(data, ensure_ascii=True))
         return 0

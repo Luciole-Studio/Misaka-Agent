@@ -353,3 +353,24 @@ async def test_folds_openai_compatible_updates_into_the_system_prompt_without_na
     assert [value["function"]["name"] for value in payload["tools"]] == ["late_tool"]
     assert [message["role"] for message in payload["messages"]] == ["system", "user"]
     assert payload["messages"][0]["content"] == "base prompt\n\nupdated guidance\n\n<rules>\nnew rules\n</rules>"
+
+
+@pytest.mark.parametrize(("api", "provider", "capability"), [
+    ("openai-completions", "moonshotai", "supportsMidConvoToolAdditions"),
+    ("openai-responses", "openai", "supportsAdditionalTools"),
+])
+async def test_payload_folds_only_through_the_final_removal(api, provider, capability):
+    model = Model(**modelBase, id="local", name="local", api=api, provider=provider,
+                  compat={"supportsMidConvoSystemMessages": True, capability: True})
+    transcript = Context(messages=[
+        *context.messages, UserMessage(content="after removal", timestamp=3),
+        SystemMessage(content="extra guidance", toolsAdded=[tool("last")], timestamp=4),
+    ])
+    payload = await capturePayload(model, transcript)
+    def names(declarations):
+        return [d.get("function", d)["name"] for d in declarations]
+    assert names(payload["tools"]) == ["late_tool"]
+    rows = payload.get("messages") or payload["input"]
+    assert [names(row["tools"]) for row in rows if row.get("tools")] == [["last"]]
+    assert next(i for i, r in enumerate(rows) if r.get("tools")) > max(
+        i for i, r in enumerate(rows) if r.get("role") == "user")

@@ -474,3 +474,22 @@ async def test_a_built_in_api_is_metered_once_called_directly_or_through_the_reg
     finally:
         api_registry.unregisterApiProviders("lazy-metered-test")
     assert metered == ["lazy-metered-test", "lazy-metered-test"]
+
+
+def test_expired_lease_charges_once_and_days_do_not_reset_the_cap(board, monkeypatch):
+    from types import SimpleNamespace
+
+    con, run = board.con, board.run
+    clock = [1_700_000_000]
+    monkeypatch.setattr(budget, "time", SimpleNamespace(time=lambda: clock[0]))
+    lease = budget.lease_request(con, 5_000, run, 1, need=1_000, want=4_000)["lease"]
+    clock[0] += 2 * 86_400  # Crosses two calendar days and the lease TTL.
+    assert budget.reserved(con, task_id=run) == 0
+    assert budget.spent(con, task_ids={run}) == 4_000
+    assert budget.reserved(con, task_id=run) == 0
+    assert budget.settle_request(con, lease, run, 1, 1_200) is False
+    assert budget.spent(con, task_ids={run}) == 4_000
+    # At midnight the cap still has only the 1_000 tokens left after the expired lease.
+    granted = budget.lease_request(con, 5_000, run, 1, need=1_000, want=3_000)
+    assert granted["status"] == "granted" and granted["tokens"] == 1_000
+    assert budget.lease_request(con, 5_000, run, 1, need=1, want=1)["status"] == "wait"

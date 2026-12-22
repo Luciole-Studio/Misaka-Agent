@@ -17,10 +17,13 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
+from misaka.ai.context_diagnostics import context_event, observe_objective
 from misaka.core.platform.prompt_guard import MARKER, untrusted
 from misaka.core.virtual_models import isVirtualModel
 from misaka.utils.values import read_field, signal_aborted
@@ -28,7 +31,9 @@ from misaka.utils.values import read_field, signal_aborted
 from ..vendor import aux_session
 from ..vendor.reconcile import _PRESERVED_OBJECTIVE_CONTEXT_PREFIX
 from . import (
+    anchors,
     calls,
+    capacity,
     config_bridge,
     entry_rows,
     execution,
@@ -38,6 +43,7 @@ from . import (
     llm,
     rollups,
     storage,
+    summary_budget,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,6 +54,9 @@ _SHOWN_HINT = re.compile(r"\[Expand for details: ([^\n]*)\]\s*$")
 _ENGINES: dict[tuple[str, str], object] = {}
 _REGISTRY_LOCK = threading.RLock()
 _LOCKS = WeakValueDictionary()
+_REPLAY_SCAFFOLDS = ContextVar("misaka_lcm_replay_scaffolds", default=None)
+_REPLAY_ORIGINALS = ContextVar("misaka_lcm_replay_originals", default=None)
+_ASSEMBLY = ContextVar("misaka_lcm_assembly", default=None)
 
 
 @contextmanager
@@ -99,9 +108,60 @@ def engine(ctx=None):
                     with execution.worker_owner(self):
                         return super().handle_tool_call(*args, **kwargs)
 
-                def _assemble_context(self, *args, **kwargs):
+                def _overflow_recovery_assembly_cap(self, *args, **kwargs):
+                    policy = _ASSEMBLY.get()
+                    if policy is not None:
+                        return max(1, policy.cap - policy.overhead)
+                    return super()._overflow_recovery_assembly_cap(*args, **kwargs)
+
+                def _assemble_context(self, system_msg, tail_messages, *args, **kwargs):
                     with execution.worker_owner(self):
-                        return super()._assemble_context(*args, **kwargs)
+                        policy = _ASSEMBLY.get()
+                        if policy is not None:
+                            return _assemble_budgeted(self, system_msg, tail_messages, policy)
+                        return super()._assemble_context(system_msg, tail_messages, *args, **kwargs)
+
+                def _is_replayed_context_scaffold_message(self, msg):
+                    source = msg.get(ingest.SOURCE)
+                    marked = _REPLAY_SCAFFOLDS.get()
+                    if type(source) is int and marked is not None:
+                        return source in marked
+                    if entry_rows.KEY in msg:
+                        return False
+                    return super()._is_replayed_context_scaffold_message(msg)
+
+                def _latest_user_context_anchor(self, messages, selected_tail):
+                    # Compaction keeps a separate copy of the pre-cut messages as
+                    # anchor candidates. A generated user-shaped summary in that copy
+                    # must never be promoted to a new task, even on the next cleanup.
+                    candidates = []
+                    for row in reversed(messages):
+                        if not isinstance(row, dict):
+                            continue
+                        if self._is_replayed_context_scaffold_message(row):
+                            if row.get("role") == "user":
+                                break
+                            continue
+                        candidates.append(row)
+                    return super()._latest_user_context_anchor(candidates[::-1], selected_tail)
+
+                def _preserved_objective_context_content(self, message):
+                    # A user may paste a previous summary verbatim as a new question.
+                    marked = _REPLAY_SCAFFOLDS.get()
+                    source = message.get(ingest.SOURCE)
+                    if entry_rows.KEY in message or (marked is not None and type(source) is int and source not in marked):
+                        return ""
+                    return super()._preserved_objective_context_content(message)
+
+                def _sanitize_tool_pairs(self, messages, *, insert_missing_tool_stubs=True):
+                    scaffolds = _REPLAY_SCAFFOLDS.get()
+                    if scaffolds is not None:
+                        ordered = ingest.order_closed_tool_results(messages, scaffolds, _REPLAY_ORIGINALS.get())
+                        if ordered is not messages:
+                            context_event("context_cleaning", reason="reordered_tool_results")
+                        messages = ordered
+                    return super()._sanitize_tool_pairs(
+                        messages, insert_missing_tool_stubs=insert_missing_tool_stubs)
 
                 def _build_proactive_recall_message(self, *args, **kwargs):
                     return None
@@ -183,7 +243,9 @@ def _readable(database) -> bool:
         return True
     connection = None
     try:
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        # A literal '#' in a workspace name is a URI fragment delimiter.
+        # Opening the truncated path made a healthy cache look corrupt.
+        connection = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)
         connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
         return True
     except sqlite3.DatabaseError:
@@ -401,6 +463,7 @@ def freeze_context(ctx, transcript):
     session_id = ingest.session_id(ctx)
     return SimpleNamespace(
         cwd=read_field(ctx, 'cwd'), lcm_project=str(storage.project(ctx)), lcm_source=storage.source(ctx),
+        lcm_managed=read_field(ctx, "lcm_managed", False),
         sessionManager=SimpleNamespace(getSessionId=lambda: session_id,
                                        getSessionFile=lambda: transcript.session_file,
                                        getEntries=lambda: transcript.entries,
@@ -727,6 +790,7 @@ def start(ctx) -> str:
                         if entries[i]['type'] == 'compaction'), 0)
             first_priced = len(messages) - len(buildSessionContext(entries[cut:]).messages) if cut else 0
             built._usage_anchor = None
+            built._misaka_usage_route = None
             for index in range(len(messages) - 1, first_priced - 1, -1):
                 message = messages[index]
                 reported = read_field(message, 'usage')
@@ -779,6 +843,7 @@ def usage(message, ctx) -> None:
             anchor = capture_usage_anchor(data['prompt_tokens'], data['completion_tokens'], messages)
             if anchor is not None:
                 built._usage_anchor = anchor
+                built._misaka_usage_route = getattr(built, "_misaka_request_route", None)
         built.update_from_response(data)
 
 
@@ -803,9 +868,12 @@ class Prepared:
     compress: bool
     replay_changed: bool
     scaffolds: frozenset = frozenset()
+    route: str = ""
+    overhead: int = 0
+    extra_costs: dict | None = None
 
 
-def _aligned(native, original_native):
+def _aligned(native, original_native, mismatched=None):
     """The live view with its positions in the saved view -- reconciled, never refused.
 
     Raising here (2026-09-18, B11) failed every turn of a session after one aborted
@@ -822,20 +890,23 @@ def _aligned(native, original_native):
     if positions is not None:
         return native, positions
     detail = ingest.describe_mismatch(native, original_native)
-    if len(native) == len(original_native):
+    live, saved = ingest.source_messages(native), ingest.source_messages(original_native)
+    if len(native) == len(original_native) and len(live) == len(saved):
+        if mismatched is not None:
+            mismatched.update(i for i, (a, b) in enumerate(zip(live, saved)) if a != b)
         logger.warning('LCM live context and transcript disagree; keeping the live messages '
                        'with one-for-one positions (%s)', detail)
-        return native, list(range(len(native)))
+        return native, list(range(len(live)))
     logger.warning('LCM live context and transcript disagree in length; sending the transcript '
                    'view for this turn (%s)', detail)
-    return original_native, list(range(len(original_native)))
+    return original_native, list(range(len(saved)))
 
 
 def _custom(message):
     return read_field(message, 'role') == 'custom'
 
 
-def prepare(event, ctx, *, transcript=None):
+def prepare(event, ctx, *, transcript=None, request_views=None, managed_pages=None):
     """Original engine policy, without consulting Pi thresholds or cut points."""
     from misaka.core.session_manager import buildSessionContext
 
@@ -844,36 +915,39 @@ def prepare(event, ctx, *, transcript=None):
     native = read_field(event, 'messages')
     if native is None:
         native = original_native
-    native, positions = _aligned(native, original_native)
+    mismatched = set()
+    native, positions = _aligned(native, original_native, mismatched)
     built = bound_engine(ctx)
     messages = _messages(transcript, built)
     built.ingest(messages)
     replay_changed = len(positions) != len(messages)
     replay = ingest.Replay(native)
     checkpoint = _checkpoint(transcript)
-    scaffolds = frozenset()
+    scaffolds = {i for i, m in enumerate(replay.originals)
+                 if read_field(m, "role") in {"branchSummary", "compactionSummary"}}
+    corrections = {}
     if checkpoint is not None:
         metadata = ((checkpoint.get('details') or {}).get('lcm') or {}).get('nativeMetadata', {})
         if not isinstance(metadata, dict):
             raise ValueError('Invalid native compression checkpoint metadata')
-        active_positions = {source: index for index, source in enumerate(positions)}
+        active_positions, generated, corrections = anchors.map_positions(checkpoint, replay, positions)
+        scaffolds.update(generated)
         for index, values in metadata.items():
             index = int(index)
             if (index < 0 or index >= len(checkpoint.get('contextMessages') or [])
                     or not isinstance(values, dict) or not set(values) <= ingest.NATIVE_METADATA
                     or any(type(value) is not bool for value in values.values())):
                 raise ValueError('Invalid native compression checkpoint metadata')
-            if index in active_positions:
+            if index in active_positions and active_positions[index] not in mismatched:
                 replay.messages[active_positions[index]].update(values)
-        scaffolds = frozenset(active_positions[index] for index in checkpoint.get('contextSummaries') or ()
-                              if index in active_positions)
+    scaffolds = frozenset(scaffolds)
     if replay_changed:
         if built._consecutive_ingest_failures:
             raise RuntimeError('LCM retry checkpoint originals were not persisted')
         cleaned = built._cached_active_replay_messages(messages)
         if cleaned is None and not built._bypasses_lcm_context_management():
             raise RuntimeError('LCM retry checkpoint has no matching ingest replay')
-    messages = [{**original, 'content': messages[source]['content'],
+    messages = [original if source in mismatched else {**original, 'content': messages[source]['content'],
                  **({'timestamp': messages[source]['timestamp']}
                     if _custom(replay.originals[original[ingest.SOURCE]]) and 'timestamp' in messages[source] else {})}
                 for original, source in zip(replay.messages, positions)]
@@ -882,21 +956,82 @@ def prepare(event, ctx, *, transcript=None):
                      for row, source in zip(messages, positions)]
         built._ingest_cursor = len(messages)
         built._remember_active_replay_messages(messages, ingest.preserve_sources(messages, projected))
+    for index, text in corrections.items():
+        messages[index] = {**messages[index], "content": text}
+        context_event("context_cleaning", reason="duplicate_summary", counts={"position": index})
     from ..native.request_pressure import _preflight_request_tokens
-    pressure = SimpleNamespace(_usage_anchor=getattr(built, '_usage_anchor', None),
-                               tools=read_field(event, 'tools'), api_mode=built.api_mode,
+    system_prompt = read_field(event, "systemPrompt", "") or ""
+    tools = read_field(event, "tools")
+    model = read_field(ctx, "model")
+    route = capacity.route_id(model, system_prompt, tools)
+    anchor = getattr(built, "_usage_anchor", None)
+    if getattr(built, "_misaka_usage_route", None) != route:
+        anchor = None
+    built._misaka_request_route = route
+    pressure = SimpleNamespace(_usage_anchor=anchor, tools=tools, api_mode=built.api_mode,
                                provider=built.provider, model=built.model, base_url=built.base_url)
-    tokens = _preflight_request_tokens(pressure, messages, read_field(event, 'systemPrompt', '') or '')
+    tokens = _preflight_request_tokens(pressure, messages, system_prompt)
+    extra_costs = {}
+    wire = capacity.chat_tokens(model, native, system_prompt, tools, replay=messages, extra_costs=extra_costs)
+    overhead = capacity.payload_tokens({"system": system_prompt, "tools": tools})
+    if wire is not None:
+        from ..vendor.tokens import count_messages_tokens
+        # A provider anchor covers its real prompt. Without one, prefer the
+        # adapter's rendered request to an unrelated generic character estimate.
+        tokens = max(tokens, wire) if pressure._request_pressure_anchored else wire
+        overhead = max(overhead, wire - count_messages_tokens(messages) - sum(extra_costs.values()))
     reason = read_field(event, 'reason', 'manual')
+    defer = False
+    if (reason == "threshold" and read_field(event, "allowCompression", True)
+            and not replay_changed and replay.unchanged(messages) and not built._consecutive_ingest_failures
+            and not built._bypasses_lcm_context_management()):
+        from functools import partial
+
+        from . import request_pages
+
+        cap = built._effective_assembly_token_cap() or built.context_length
+        threshold = min(built.threshold_tokens, cap)
+        if threshold > 0 and tokens >= threshold * 0.8:
+            if request_views is not None:
+                # Size the same reversible excerpt view that managed research will send.
+                # Keep native and the ingest replay intact for checkpoints and recall.
+                candidate = native
+                if managed_pages is not None:
+                    from misaka.core.research.navigation import project_reads
+
+                    candidate = project_reads(native)
+                pages = request_pages.collect(built, candidate, tools, scoped=managed_pages is not None)
+                if pages:
+                    project = partial(request_pages.project, pages=pages)
+                    candidate = project(candidate, managed={} if managed_pages is not None else None)
+                if candidate is not native:
+                    if wire is None:
+                        # Use the same provider estimator on both views. A previous full-history
+                        # usage anchor cannot certify a shorter request.
+                        gauge = SimpleNamespace(**{**vars(pressure), "_usage_anchor": None})
+                        before = _preflight_request_tokens(gauge, messages, system_prompt)
+                        shorter = _preflight_request_tokens(gauge, ingest.upstream_messages(candidate), system_prompt)
+                    else:
+                        before = wire
+                        shorter = capacity.chat_tokens(model, candidate, system_prompt, tools)
+                    if shorter is not None and shorter < before:
+                        if pages:
+                            request_views.append(partial(project, record=True, managed=managed_pages))
+                        reduced = max(shorter, tokens - (before - shorter))
+                        defer = reduced < threshold and reduced < cap * 0.9
+            if not defer and request_pages.cooling(transcript.branch, tokens, cap):
+                defer = True
+                context_event("context_cleaning", reason="summary_cooldown")
     with _summary_scope(built, transcript=transcript):
-        if not read_field(event, 'allowCompression', True):
+        if not read_field(event, 'allowCompression', True) or defer:
             messages = built._ingest_messages(messages)
             wants = False
         else:
             wants = reason in {'manual', 'overflow'} or built.should_compress(tokens)
         if read_field(event, 'preflight', False):
             key = turn_key(transcript)
-            if not wants and read_field(event, 'allowCompression', True):
+            observe_objective(key)
+            if not wants and read_field(event, 'allowCompression', True) and not defer:
                 if key != getattr(built, '_misaka_preflight_turn', None):
                     wants = built.should_compress_preflight(messages)
                 else:
@@ -905,7 +1040,71 @@ def prepare(event, ctx, *, transcript=None):
     if not wants and replay.unchanged(messages) and not replay_changed:
         return None
     return Prepared(built, transcript, replay, messages, read_field(ctx, 'model'), int(tokens),
-                    reason, read_field(event, 'customInstructions'), wants, replay_changed, scaffolds)
+                    reason, read_field(event, 'customInstructions'), wants, replay_changed, scaffolds, route, overhead, extra_costs)
+
+
+def _assembly_policy(prepared, checkpoint):
+    # The selected session branch owns the prior presentation. A new user/research turn
+    # or changed route makes that choice ineligible, even if the DAG is unchanged.
+    get_cap = getattr(prepared.built, "_effective_assembly_token_cap", None)
+    cap = get_cap() if get_cap else None
+    if cap is None:
+        return None
+    previous_objective = True
+    if checkpoint is not None:
+        for entry in reversed(prepared.transcript.branch):
+            if entry["id"] == checkpoint["id"]:
+                break
+            if ingest.is_task_message(entry if entry["type"] == "custom_message" else entry.get("message")):
+                previous_objective = False
+                break
+    objective = turn_key(prepared.transcript)
+    anchor = None
+    prior = ((checkpoint or {}).get("details") or {}).get("lcm", {}).get("layout")
+    if (isinstance(prior, dict) and previous_objective and objective
+            and prior.get("anchor") and prior.get("objective") == objective):
+        from misaka.core.session_manager import projectContextEntry
+
+        branch = prepared.transcript.branch
+        entry = next(e for e in reversed(branch) if e["id"] == objective)
+        edit = next((e for e in reversed(branch) if e.get("type") == "context_edit"
+                     and e.get("targetId") == objective), None)
+        rows = ingest.upstream_messages(projectContextEntry(entry, edit))
+        if len(rows) == 1 and rows[0].get("role") == "user":
+            candidate = prepared.built._build_preserved_objective_summary_part(rows[0])
+            if capacity._fingerprint(candidate) == prior["anchor"]:
+                anchor = candidate
+    return capacity.Assembly(checkpoint, objective, prepared.route, cap, prepared.overhead,
+                             capacity.headroom_ratio(), previous_objective, anchor,
+                             requires_leading_user=read_field(prepared.model, "api") != "openai-completions",
+                             extra_costs=prepared.extra_costs)
+
+
+def _assemble_budgeted(built, leading, tail, policy):
+    """Native replay uses a single user scaffold, then intact assistant/tool groups."""
+    frontier = sorted(built._summary_frontier_nodes(), key=lambda record: -record.depth)
+    frames = []
+    for node in frontier:
+        frame = _frame_shown(built, node, ())
+        # A cache rebuild can give a node a new local id. Keep the verified displayed
+        # frame and the existing local_nodes mapping, never stale summary text.
+        if "\n" + node.summary + "\n[Expand for details:" not in frame:
+            frame = _node_text(node)
+        frames.append((node.node_id, frame))
+    anchor_source = getattr(built, "_pending_context_anchor_messages", None)
+    if anchor_source is None:
+        anchor_source = tail
+    marks = _REPLAY_SCAFFOLDS.get() or ()
+    # Retain branch summaries and older non-LCM scaffolds. Only the checkpoint's
+    # own generated frame is replaced by the newly selected DAG projection.
+    previous = policy.checkpoint or {}
+    lcm = (previous.get("details") or {}).get("lcm") or {}
+    generated = (previous.get("contextMessages") or [None])[0]
+    raw = [m for m in tail if not (m.get(ingest.SOURCE) in marks and lcm.get("nodes")
+                                    and read_field(generated, "content") == m.get("content"))]
+    clean = built._sanitize_active_context_messages(
+        built._stub_large_tool_results_for_active_replay(raw), insert_missing_tool_stubs=False)
+    return policy.render(built, leading, clean, frames, anchor_source)
 
 
 def compact(prepared):
@@ -923,12 +1122,21 @@ def compact(prepared):
                 logger.warning('LCM frontier of %s has sources outside the transcript archive; '
                                'skipping this compaction.', built.current_session_id)
                 return None
+        policy = _assembly_policy(prepared, _checkpoint(prepared.transcript)) if prepared.compress else None
+        selection = _ASSEMBLY.set(policy)
+        scope = _REPLAY_SCAFFOLDS.set(prepared.scaffolds)
+        originals = _REPLAY_ORIGINALS.set(prepared.replay.originals)
         try:
-            compressed = (built.compress(prepared.messages, current_tokens=prepared.tokens,
-                                         focus_topic=prepared.focus, force=prepared.reason == 'manual')
-                          if prepared.compress else prepared.messages)
+            with summary_budget.retry_scope(built, prepared.transcript, prepared.route):
+                compressed = (built.compress(prepared.messages, current_tokens=prepared.tokens,
+                                             focus_topic=prepared.focus, force=prepared.reason == 'manual')
+                              if prepared.compress else prepared.messages)
         except AuxiliaryExplicitCancellation as error:
             raise asyncio.CancelledError('Native context compression cancelled') from error
+        finally:
+            _REPLAY_ORIGINALS.reset(originals)
+            _REPLAY_SCAFFOLDS.reset(scope)
+            _ASSEMBLY.reset(selection)
         if prepared.replay.unchanged(compressed) and not prepared.replay_changed:
             return None
         frontier = built._summary_frontier_nodes()
@@ -968,6 +1176,14 @@ def compact(prepared):
         if not prepared.replay_changed and flags_after == flags_before and prepared.replay.same_view(messages):
             return None
         details = {'lcm': {'nodes': records, 'scaffolds': scaffolds}}
+        if not prepared.compress:
+            details["contextChange"] = "replay_updated"
+        elif built.last_compression_status in ("sanitized", "overflow_recovery"):
+            details["contextChange"] = built.last_compression_status
+        if policy is not None and policy.layout is not None:
+            details["lcm"]["layout"] = policy.layout
+            if policy.layout.get("budget"):
+                details["contextBudget"] = policy.layout["budget"]
         if native_metadata:
             details['lcm']['nativeMetadata'] = native_metadata
     rollups.nudge(built)

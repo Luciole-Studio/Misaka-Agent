@@ -6,11 +6,11 @@ MISAKA fork: messages are pydantic models, so an object spread is ``model_copy(u
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from misaka.ai.api.tool_replay import reconcile_tool_batches
 from misaka.ai.types import (
     AssistantMessage,
     ImageContent,
@@ -101,28 +101,17 @@ def transformMessages(
     """Normalize tool call ID for cross-provider compatibility.
     OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
     Anthropic APIs require IDs matching ^[a-zA-Z0-9_-]+$ (max 64 chars)."""
-    # Build a map of original tool call IDs to normalized IDs
-    toolCallIdMap: dict[str, str] = {}
     # Normalize null/undefined content from untyped callers (custom tools, hand-built
     # histories, old session files) so downstream code can rely on the type contract.
     normalizedMessages = [
         msg.model_copy(update={"content": []}) if getattr(msg, "content", None) is None else msg for msg in messages
     ]
-    imageAwareMessages = _downgradeUnsupportedImages(normalizedMessages, model)
+    # Tools must be reconciled in the native view. Downconversion can erase
+    # distinctions in IDs, signatures, status and image-only evidence.
+    batches = reconcile_tool_batches(normalizedMessages, model, normalizeToolCallId)
+    imageAwareMessages = _downgradeUnsupportedImages(batches, model)
 
-    # First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
     def transform(msg: Any) -> Any:
-        # System and user messages pass through unchanged
-        if msg.role == "system" or msg.role == "user":
-            return msg
-
-        # Handle toolResult messages - normalize toolCallId if we have a mapping
-        if msg.role == "toolResult":
-            normalizedId = toolCallIdMap.get(msg.toolCallId)
-            if normalizedId and normalizedId != msg.toolCallId:
-                return msg.model_copy(update={"toolCallId": normalizedId})
-            return msg
-
         # Assistant messages need transformation check
         if msg.role == "assistant":
             assistantMsg: AssistantMessage = msg
@@ -159,12 +148,6 @@ def transformMessages(
                     if not isSameModel and toolCall.thoughtSignature:
                         normalizedToolCall = toolCall.model_copy(update={"thoughtSignature": None})
 
-                    if not isSameModel and normalizeToolCallId:
-                        normalizedId = normalizeToolCallId(toolCall.id, model, assistantMsg)
-                        if normalizedId != toolCall.id:
-                            toolCallIdMap[toolCall.id] = normalizedId
-                            normalizedToolCall = normalizedToolCall.model_copy(update={"id": normalizedId})
-
                     return [normalizedToolCall]
 
                 return [block]
@@ -174,78 +157,7 @@ def transformMessages(
             return assistantMsg.model_copy(update={"content": transformedContent})
         return msg
 
-    transformed = [transform(msg) for msg in imageAwareMessages]
-
-    # Second pass: insert synthetic empty tool results for orphaned tool calls
-    # This preserves thinking signatures and satisfies API requirements
-    result: list[MessageValue] = []
-    pendingToolCalls: list[ToolCall] = []
-    existingToolResultIds: set[str] = set()
-    # System messages are transparent to tool-call accounting: one that lands between a tool
-    # call and its results is held back and emitted after the results (synthetic ones
-    # included), so it never causes a duplicate result for a call that is answered later.
-    heldSystemMessages: list[MessageValue] = []
-
-    def closePendingToolCalls() -> None:
-        nonlocal pendingToolCalls, existingToolResultIds
-        if len(pendingToolCalls) > 0:
-            for tc in pendingToolCalls:
-                if tc.id not in existingToolResultIds:
-                    result.append(
-                        ToolResultMessage(
-                            role="toolResult",
-                            toolCallId=tc.id,
-                            toolName=tc.name,
-                            content=[TextContent(type="text", text="No result provided")],
-                            isError=True,
-                            timestamp=time.time_ns() // 1_000_000,
-                        )
-                    )
-            pendingToolCalls = []
-            existingToolResultIds = set()
-        result.extend(heldSystemMessages)
-        heldSystemMessages.clear()
-
-    for msg in transformed:
-        if msg.role == "assistant":
-            # If we have pending orphaned tool calls from a previous assistant, insert synthetic results now
-            closePendingToolCalls()
-
-            # Skip errored/aborted assistant messages entirely.
-            # These are incomplete turns that shouldn't be replayed:
-            # - May have partial content (reasoning without message, incomplete tool calls)
-            # - Replaying them can cause API errors (e.g., OpenAI "reasoning without following item")
-            # - The model should retry from the last valid state
-            assistantMsg = msg
-            if assistantMsg.stopReason == "error" or assistantMsg.stopReason == "aborted":
-                continue
-
-            # Track tool calls from this assistant message
-            toolCalls = [b for b in assistantMsg.content if b.type == "toolCall"]
-            if len(toolCalls) > 0:
-                pendingToolCalls = toolCalls
-                existingToolResultIds = set()
-
-            result.append(msg)
-        elif msg.role == "toolResult":
-            existingToolResultIds.add(msg.toolCallId)
-            result.append(msg)
-        elif msg.role == "system":
-            if len(pendingToolCalls) > 0:
-                heldSystemMessages.append(msg)
-            else:
-                result.append(msg)
-        elif msg.role == "user":
-            # A new user turn interrupts tool flow - insert synthetic results for orphaned calls
-            closePendingToolCalls()
-            result.append(msg)
-        else:
-            result.append(msg)
-
-    # If the conversation ends with unresolved tool calls, synthesize results now.
-    closePendingToolCalls()
-
-    return result
+    return [transform(msg) for msg in imageAwareMessages]
 
 
 __all__ = ["SplitErrorToolResult", "splitErrorToolResultImages", "transformMessages"]

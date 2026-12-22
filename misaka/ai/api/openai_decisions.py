@@ -38,6 +38,7 @@ from misaka.ai.types import (
     ClassifierResult,
     ClassifierScoreAnswer,
 )
+from misaka.ai.utils.diagnostics import recordProviderFailure, trackProviderRequest
 from misaka.ai.utils.error_body import formatProviderError, normalizeProviderError
 from misaka.utils.js import jsonStringify, objectEntries
 from misaka.utils.values import signal_aborted
@@ -200,10 +201,14 @@ async def classify(
         timestamp=time.time_ns() // 1_000_000,
     )
 
+    stage = "prepare_payload"
+    tracker = trackProviderRequest(model.provider)
+    tracker.__enter__()
     try:
         context = context if isinstance(context, ClassifierContext) else ClassifierContext.model_validate(context)
         if model.api != "openai-decisions":
             raise RuntimeError(f"Unsupported classifier API: {model.api}")
+        stage = "connect"
         body = await postClassifierRequest(
             _LABEL,
             urljoin(f"{model.baseUrl.rstrip('/')}/", "decisions"),
@@ -216,6 +221,7 @@ async def classify(
             options,
             _NO_RETRY_STATUSES,
         )
+        stage = "response_headers"
         if not isRecord(body):
             raise RuntimeError(f"{_LABEL} returned an unexpected response")
         # Set before parsing answers: a request with malformed or refused answers was still billed.
@@ -228,7 +234,10 @@ async def classify(
         output.answers = {}
         output.stopReason = "aborted" if signal_aborted(_option(options, "signal")) else "error"
         output.errorMessage = _errorMessage(error)
+        recordProviderFailure(output, error, stage=stage)
         return output
+    finally:
+        tracker.__exit__(None, None, None)
 
 
 __all__ = ["classify"]

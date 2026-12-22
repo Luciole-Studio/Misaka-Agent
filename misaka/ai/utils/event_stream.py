@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
+from misaka.ai.runtime_observation import request_identity
 from misaka.ai.types import AssistantMessage, AssistantMessageEvent
+from misaka.ai.utils.diagnostics import recordReplaySubmission
 from misaka.utils.js import UNDEFINED, jsRound
 
 
@@ -128,6 +133,27 @@ class EventStream[T, R]:
         return None
 
 
+@dataclass
+class StreamTiming:
+    request_id: str | None = None
+    first_content_at: float | None = None
+    first_text_at: float | None = None
+
+
+_timing: ContextVar[StreamTiming | None] = ContextVar("assistant_stream_timing", default=None)
+
+
+@contextmanager
+def capture_stream_timing() -> Iterator[StreamTiming]:
+    """Follow one dispatch across lazy stream wrappers into the metered provider."""
+    timing = StreamTiming()
+    token = _timing.set(timing)
+    try:
+        yield timing
+    finally:
+        _timing.reset(token)
+
+
 class AssistantMessageEventStream(EventStream[AssistantMessageEvent, AssistantMessage]):
     """Event stream of one assistant response. It also times the response: the final message (`done` or `error` event,
     or the result passed to `end()`) gets `durationMs`, measured with a monotonic clock from the stream's creation,
@@ -137,6 +163,9 @@ class AssistantMessageEventStream(EventStream[AssistantMessageEvent, AssistantMe
     def __init__(self) -> None:
         self._startedAt = time.time_ns() // 1_000_000
         self._startedAtMonotonic = time.perf_counter()
+        self._timing = _timing.get()
+        if self._timing is not None and self._timing.request_id is None:
+            self._timing.request_id = request_identity()
         self.error_cause: BaseException | None = None
         self._producer: asyncio.Task[Any] | None = None
 
@@ -150,7 +179,17 @@ class AssistantMessageEventStream(EventStream[AssistantMessageEvent, AssistantMe
         super().__init__(lambda event: event.type in ("done", "error"), extractResult)
 
     def push(self, event: AssistantMessageEvent, *, cause: BaseException | None = None) -> None:
+        if self._timing is not None and self._timing.first_content_at is None and not self._done and (
+            event.type == "toolcall_start"
+            or (event.type in {"text_delta", "thinking_delta", "toolcall_delta"} and event.delta)
+        ):
+            self._timing.first_content_at = time.monotonic()
+        if (self._timing is not None and self._timing.first_text_at is None
+                and not self._done and event.type == "text_delta" and event.delta):
+            self._timing.first_text_at = time.monotonic()
         if event.type == "done":
+            if not self._done:
+                recordReplaySubmission(event.message)
             self._time(event.message)
         elif event.type == "error":
             self._time(event.error)
@@ -204,4 +243,4 @@ def spawn_stream_task(coro: Any, *, stream: AssistantMessageEventStream | None =
     return task
 
 
-__all__ = ["AssistantMessageEventStream", "EventStream", "createAssistantMessageEventStream"]
+__all__ = ["AssistantMessageEventStream", "EventStream", "capture_stream_timing", "createAssistantMessageEventStream"]

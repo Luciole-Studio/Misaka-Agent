@@ -35,6 +35,7 @@ import json
 import logging
 import sqlite3
 
+from misaka.ai.runtime_observation import observe
 from misaka.core.extensions.types import ToolDefinition
 from misaka.core.platform.prompt_guard import untrusted
 from misaka.core.platform.toolkit import tool_definition
@@ -229,10 +230,62 @@ def _deliver(name: str, output: str, engine=None) -> str:
     return _json(_within_budget(name, payload))
 
 
+def _retrieval_counts(name: str, payload) -> dict | None:
+    """Content-free counters for recall tools; absent measurements stay absent."""
+    if name == "lcm_expand":
+        if not isinstance(payload, dict) or payload.get("error"):
+            return {"errors": 1}
+        return {"hits": 1, "misses": 0} if payload.get("source_type") == "raw_message" else None
+    if name not in {"lcm_grep", "lcm_recall", "lcm_retrieve", "lcm_compile_evidence"}:
+        return None
+    if not isinstance(payload, dict):
+        return {"errors": 1}
+    if payload.get("error"):
+        return {"errors": 1}
+    hits = None
+    for key in ("total_results", "returned_results", "returned", "total"):
+        value = payload.get(key)
+        if type(value) is int and value >= 0:
+            hits = value
+            break
+    if hits is None:
+        for key in ("results", "hits", "evidence", "messages"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                hits = len(value)
+                break
+    citations = set()
+
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {"citation", "citations", "evidence_refs", "selected_refs"}:
+                    if isinstance(item, str):
+                        citations.add(item)
+                    elif isinstance(item, list):
+                        citations.update(ref for ref in item if isinstance(ref, str))
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(payload)
+    counts = {"citations": len(citations)}
+    if hits is not None:
+        counts.update(hits=hits, misses=int(hits == 0))
+    return counts
+
+
 def _answer(name: str, args: dict, transcript, ctx) -> str:
     built = context_engine.bound_engine(ctx)
     messages = context_engine._messages(transcript, built) if transcript is not None else None
     output = str(built.handle_tool_call(name, context_engine.local_nodes(built, args), messages=messages))
+    try:
+        counts = _retrieval_counts(name, json.loads(output))
+    except ValueError:
+        counts = None
+    if counts is not None:
+        observe("context_retrieval", status="error" if counts.get("errors") else "ok", counts=counts)
     return fence.refence(_deliver(name, output, built), engine=built, tool_name=name)
 
 
