@@ -100,7 +100,13 @@ Agents use the same index through their tools: `doc_list`, `doc_outline`, `doc_r
 node or page range), `doc_find` (literal text), `doc_page_image` (a page of a PDF, a DjVu or a deck,
 or one figure or embedded picture, as an image, for figures, tables, maps, slides and scans) and `doc_add`. `doc_verify` finds the page and character offset
 where a quotation occurs and returns a hash for it; given the page it is cited on, it says when
-the quotation is on another page instead. It shows where the words are; whether they
+the quotation is on another page instead. Matching ignores extraction artefacts -- line-break
+hyphens, soft hyphens, NFKC compatibility forms and whitespace -- but a quotation in the page's
+own kana script is preferred: hiragana and katakana are also folded together, and a match found
+only that way is labelled a kana-folded match (`"match": "folded"`, `kana_folded: true`), with the
+page's own wording shown and the hash still computed from the quotation as written, so the
+query's kana is never passed off as the original. `doc_find` marks a kana-folded page the same
+way. It shows where the words are; whether they
 support the claim is for the red team and Last Order to judge. On an OCR page, a
 match means the quotation matches what OCR read. In a research run, every quotation a finding
 cites from a document is looked for on its page whenever Last Order, the red team or the

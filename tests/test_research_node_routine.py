@@ -70,14 +70,16 @@ def _script(lab, *, reviews, alternatives, dispositions, decide, cards_failed=No
             if row["id"] not in scope or row["status"] == "done":
                 continue
             payload = {"summary": "done", "artifacts": [], "artifact_digests": {}, "findings": []}
-            if row["research_kind"] == "red_team":
-                payload["issues"] = reviews[row["generation"]]
-                critique = Path(row["output_dir"], runs.versioned("critique.md", row["generation"]))
+            if row["research_kind"] in {"red_team", "divergence"}:
+                name = "critique.md" if row["research_kind"] == "red_team" else "divergence.md"
+                critique = Path(row["output_dir"], runs.versioned(name, row["generation"]))
                 critique.parent.mkdir(parents=True, exist_ok=True)
                 critique.write_text(f"Critique of version {row['generation']}\n", encoding="utf-8")
                 rel = str(critique.relative_to(row["workspace"]))
                 payload["artifacts"] = [rel]
                 payload["artifact_digests"] = {rel: hashlib.sha256(critique.read_bytes()).hexdigest()}
+            if row["research_kind"] == "red_team":
+                payload["issues"] = reviews[row["generation"]]
             if row["research_kind"] == "divergence":
                 payload["alternatives"] = (alternatives[row["generation"]] if isinstance(alternatives, dict)
                                            else alternatives)

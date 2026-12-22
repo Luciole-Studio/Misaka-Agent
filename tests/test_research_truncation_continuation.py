@@ -122,6 +122,8 @@ def test_the_conclusion_and_the_dissolution_ask_for_continuation():
             patch.object(planner, "task_sources", return_value={}), \
             patch.object(planner, "findMostRecentSession", return_value=None), \
             patch.object(planner.runs, "plan_round", return_value=1), \
+            patch.object(planner.runs, "member_objections", return_value=[]), \
+            patch.object(planner.runs, "pending_objection_commitments", return_value=[]), \
             patch.object(planner, "_call", return_value=(None, "Conclusion", None)) as call:
         planner.synthesize(object(), run, {"research_plan_approval": False}, SimpleNamespace(session=None),
                            node, [], followup=None, round=1, left=0)

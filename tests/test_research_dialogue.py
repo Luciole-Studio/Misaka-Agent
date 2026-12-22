@@ -234,7 +234,7 @@ async def test_the_runners_continue_a_card_the_way_the_sister_tools_do(lab):
         poll=lambda: 0 if exited else None, pid=1))
     await headless.continue_card("t_1", "go on", expected_generation=3)
     [argv] = spawned
-    assert argv[:-1] == [*node_module.CARD_ARGV, "t_1", "--say-file"] and "t_1" in headless.flying
+    assert argv[:-1] == [*node_module.CARD_ARGV, "t_1", "--expected-generation", "3", "--say-file"] and "t_1" in headless.flying
     assert readPromptFile(argv[-1]) == "go on"
     exited.append(True)
     headless._reap()
@@ -257,7 +257,8 @@ async def test_a_review_brief_too_long_for_a_command_line_reaches_the_card_whole
         "from pathlib import Path\n"
         "from misaka.cli import research_node\n"
         "received = Path(sys.argv[1])\n"
-        "def main_card(task_id, *, say):\n"
+        "def main_card(task_id, *, say, expected_generation):\n"
+        "    assert expected_generation == 1\n"
         "    assert task_id == 't_1'\n"
         "    received.write_bytes(say.encode('utf-8'))\n"
         "    return 0\n"
@@ -272,7 +273,7 @@ async def test_a_review_brief_too_long_for_a_command_line_reaches_the_card_whole
         await headless.continue_card("t_1", brief, expected_generation=1)
         proc = headless.flying["t_1"]
         argv = proc.args
-        assert argv[:-1] == [*child_argv, "t_1", "--say-file"]
+        assert argv[:-1] == [*child_argv, "t_1", "--expected-generation", "1", "--say-file"]
         assert len(subprocess.list2cmdline(argv)) < 32767 < len(brief)
         assert await asyncio.to_thread(proc.wait, 20) == 0
         assert received.read_bytes() == brief.encode("utf-8")
@@ -400,3 +401,66 @@ def test_the_final_report_is_written_from_indexed_documents_one_command_per_part
     assert report.prepare(con, run, cfg, worker)["id"] == draft["id"] and len(seen) == 5
     review = report.review_body(con, run, draft)
     assert draft["sha256"] in review and "doc_read" in review and "declared_findings" not in review
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_red_team_cannot_finish_with_a_node_level_copy_or_an_earlier_version(lab, version):
+    from misaka.core.network.worker import IncompleteSubmission
+    from misaka.core.research.owner import ResearchOwner
+
+    con = lab.con
+    _, tid = _red_card(lab)
+    card = dict(tasks.get(con, tid))
+    if version == 2:
+        tasks.add_event(con, tid, "research_review", {"round": 2, "from_generation": 1}, generation=1)
+        card["generation"] = 2
+    card["status"] = "running"
+    owner = ResearchOwner()
+    context = owner.card(con, tid)
+    output = Path(card["output_dir"])
+    output.mkdir(parents=True, exist_ok=True)
+    name = runs.versioned("critique.md", version)
+    target = output / name
+    wrong = output.parent.parent / name
+    wrong.write_text("In the node, not the card", encoding="utf-8")
+    root = Path(card["workspace"])
+    payload = {"artifacts": [wrong.relative_to(root).as_posix()]}
+    def receipt(kind):
+        return {"issues": []} if kind == "research_critique" else None
+    if version > 1:
+        (output / "critique.md").write_text("previous", encoding="utf-8")
+    with pytest.raises(IncompleteSubmission, match=name):
+        owner.submission(con, card, context, payload, receipt)
+    target.write_bytes(wrong.read_bytes())
+    payload["artifacts"].append(target.relative_to(root).as_posix())
+    owner.submission(con, card, context, payload, receipt)
+    assert payload["issues"] == []
+
+
+def test_done_review_needs_the_version_registered_for_this_card(lab):
+    import hashlib
+
+    con, run = lab.con, lab.run
+    root, tid = _red_card(lab)
+    row = dict(tasks.get(con, tid))
+    row["status"] = "done"
+    path = Path(row["output_dir"], "critique.md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# Reviewed\n", encoding="utf-8")
+    relative = path.relative_to(Path(row["workspace"])).as_posix()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def submit(name):
+        tasks.add_event(con, tid, "submitted", {"artifacts": [name], "artifact_digests": {name: digest},
+                                                "issues": []}, generation=row["generation"])
+
+    submit("nodes/critique.md")
+    assert not workflow._review_file_matches(con, run, root, row, 1)
+    submit(relative)
+    assert not workflow._review_file_matches(con, run, root, row, 1)
+    runs.register_file(con, run["id"], "critique", "review", str(path), sha256=digest,
+                       branch_id=root["id"], task_id=tid)
+    assert workflow._review_file_matches(con, run, root, row, 1)
+    assert not workflow._review_file_matches(con, run, root, row, 2)
+    path.write_text("unrecorded", encoding="utf-8")
+    assert not workflow._review_file_matches(con, run, root, row, 1)

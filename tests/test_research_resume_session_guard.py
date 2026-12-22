@@ -207,6 +207,7 @@ async def test_recovery_tool_does_not_claim_unacknowledged_resume(chat, tmp_path
     research_recovery.register(harn)
     chat.ctx.submitCoreCommand = Mock(return_value=None)
 
+    await hooks["session_start"]({}, chat.ctx)
     tool = tools["misaka_research_resume_assistant"]
     result = await tool.execute("t1", {"user_confirmed": True}, None, None, chat.ctx)
     assert result["details"]["resumed"] is False
@@ -286,7 +287,8 @@ async def test_real_session_handoff_waits_for_settle_and_lease_commit(board, tmp
         parts=[CatalogPart(), SisterCapabilitiesPart(str(tmp_path), []), part], sessionManager=manager,
         extensionFactories=[research_recovery.register, abort_after_tool],
     ) as harness:
-        harness.session.extensionRunner.uiContext = createTestUiContext(notify=lambda text, level: notices.append(text))
+        ui = createTestUiContext(notify=lambda text, level: notices.append(text))
+        await harness.session.bindExtensions({"uiContext": ui})
 
         def observe(event):
             if read_field(event, "type") == "agent_settled":

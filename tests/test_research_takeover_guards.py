@@ -570,7 +570,7 @@ async def test_child_window_endpoint_mismatch_fails_closed_as_unverified(board, 
     monkeypatch.setattr(
         session_control,
         "request",
-        AsyncMock(return_value={"id": "sess-child-m", "instance": "inst-OTHER"}),
+        AsyncMock(return_value={"id": "sess-child-m", "instance": "inst-OTHER", "accepting": True}),
     )
 
     check = await recovery.verify_takeover(board, run["id"])

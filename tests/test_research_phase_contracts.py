@@ -463,3 +463,127 @@ async def test_a_review_is_checked_against_its_own_file_before_it_is_submitted(t
         await complete.execute("c", {"summary": "done"}, None, None, None)
         assert worker.declared_completion(con, tasks.get(con, tid)) is not None
         assert len(worker.build_submission(con, tasks.get(con, tid), "done")["alternatives"]) == 2
+
+
+async def test_divergence_review_uses_its_round_not_the_number_of_attempts(tmp_path, monkeypatch):
+    with closing(tasks.connect(str(tmp_path / "board.db"))) as con:
+        tid, out, note = _running_card(tmp_path, con, monkeypatch, "divergence")
+        await note.execute("c", {"text": "alternatives", "alternatives": [ALTERNATIVE]}, None, None, None)
+        tasks.add_event(con, tid, "divergence_review", {"round": 2, "version": 3, "from_generation": 0}, generation=1)
+        node = Path(out).parent.parent
+        (node / "divergence-2.md").write_text("old misplaced text", encoding="utf-8")
+        Path(out, "review.md").write_text("first pass", encoding="utf-8")
+        row = tasks.get(con, tid)
+        with pytest.raises(worker.IncompleteSubmission, match="divergence-2.md"):
+            worker.build_submission(con, row, "wrong directory")
+        Path(out, "divergence-2.md").write_text("rechecked", encoding="utf-8")
+        submission = worker.build_submission(con, row, "second pass")
+        assert submission["alternatives"] and any(n.endswith("divergence-2.md") for n in submission["artifacts"])
+
+
+@pytest.mark.parametrize("kind,event,first,current", [
+    ("red_team", "research_review", "critique.md", "critique-2.md"),
+    ("divergence", "divergence_review", "divergence.md", "divergence-2.md"),
+])
+def test_reclaim_rebuilds_the_current_review_without_accepting_stale_notes(
+    tmp_path, monkeypatch, kind, event, first, current
+):
+    import hashlib
+
+    from misaka.config import CFG
+
+    db = tmp_path / "board.db"
+    monkeypatch.setitem(CFG, "db", str(db))
+    with closing(tasks.connect(str(db))) as con:
+        tid, out, _ = _running_card(tmp_path, con, monkeypatch, kind)
+        context = runs.task_context(con, tid)
+        rid, node = context["run_id"], context["node_id"]
+        for idx in [1,2,3]:
+            runs.write_text(con, rid, "synthesis", "Report", f"synthesis-{idx}.md",
+                            f"Version {idx}", branch_id=node)
+        previous = Path(out, first)
+        previous.parent.mkdir(exist_ok=True, parents=True)
+        previous.write_text("Accepted first review", encoding="utf8")
+        runs.register_file(con, rid, "critique" if kind=="red_team" else kind, first, str(previous),
+                           task_id=tid, branch_id=node, sha256=hashlib.sha256(previous.read_bytes()).hexdigest())
+        tasks.add_event(con, tid, event, {"round":2,"version":3,"from_generation":1}, generation=1)
+        con.execute("UPDATE tasks SET generation=2,claim_lock='new-claim' WHERE id=?", (tid,))
+        row = tasks.get(con, tid)
+        worker.record_output_baseline(con, row)
+        Path(out, current).write_text("Saved current draft", encoding="utf8")
+        record = "research_critique" if kind == "red_team" else "research_divergence"
+        field = "issues" if kind == "red_team" else "alternatives"
+        tasks.add_event(con, tid, record, {field:[], "claim_lock":"old-claim"},generation=2)
+        con.commit()
+        prompt = worker.card_prompt({**dict(row), **worker.card_extras(con, row, include_materials=False)})
+        assert current in prompt and "review.md" not in prompt
+        assert ("synthesis-2.md" if kind == "red_team" else "synthesis-3.md") in prompt
+        assert "misaka_card_note" in prompt and "already" in prompt
+        assert worker.attempt_payload(con,row,record) is None
+        assert runs.frozen_refusal(str(previous))
+        assert not runs.frozen_refusal(str(Path(out,current)))
+        tasks.add_event(con,tid,record,{field:[],"claim_lock":"new-claim"},generation=2)
+        report = worker.build_submission(con,row,"Reviewed")
+        assert any(p.endswith(current) for p in report["artifacts"])
+        previous.write_text("Bad replacement",encoding="utf8")
+        with pytest.raises(worker.IncompleteSubmission, match="prior review"):
+            worker.build_submission(con,row,"Reviewed")
+
+
+def test_review_generation_comes_from_the_last_started_request(tmp_path, monkeypatch):
+    from misaka.core.research.owner import ResearchOwner
+
+    with closing(tasks.connect(str(tmp_path / "board.db"))) as con:
+        tid, _, _ = _running_card(tmp_path, con, monkeypatch, "red_team")
+        for n in (2, 3):
+            tasks.add_event(con,tid,"research_review",{"from_generation":n-1,"round":n},generation=1)
+        row = {**dict(tasks.get(con,tid)), "generation":2}
+        assert ResearchOwner._review_request(con, row, runs.task_context(con, tid))[0] == 2
+
+
+def test_stale_headless_continuation_cannot_claim_newer_work(tmp_path, monkeypatch):
+    from misaka.config import CFG
+    from misaka.core.network import dispatch
+    from misaka.core.research import node
+
+    db = tmp_path / "board.db"
+    monkeypatch.setitem(CFG, "db", str(db))
+    with closing(tasks.connect(str(db))) as con:
+        tid, _, _ = _running_card(tmp_path, con, monkeypatch, "red_team")
+        con.execute("UPDATE tasks SET generation=2,status='done' WHERE id=?", (tid,))
+        con.commit()
+    monkeypatch.setattr(dispatch, "run_task", lambda *a,**k:pytest.fail("Stale command reached the worker."))
+    assert node.main_card(tid,say="Old assignment",expected_generation=1)==1
+
+
+def test_versioned_reviews_survive_later_settlements(tmp_path, monkeypatch):
+    import hashlib
+
+    from misaka.core.research import workflow
+
+    with closing(tasks.connect(str(tmp_path / "board.db"))) as con:
+        tid, out, _ = _running_card(tmp_path, con, monkeypatch, "divergence")
+        context = runs.task_context(con, tid)
+        rid = context["run_id"]
+        p = Path(out,"divergence-2.md")
+        p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_text("Accepted round 2.", encoding="utf8")
+        runs.register_file(con, rid, "divergence", p.name, str(p), task_id=tid, branch_id=context["node_id"],
+                           sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+        tasks.add_event(con,tid,"divergence_review",{"round":3,"version":3,"from_generation":2})
+        workflow._clear_task_outputs(con,rid,tid)
+        assert [a["path"] for a in runs.artifacts(con,rid,task_id=tid)] == [str(p)]
+
+
+def test_legacy_review_child_must_match_a_pending_recorded_request(tmp_path, monkeypatch):
+    from misaka.core.research import node, workflow
+
+    with closing(tasks.connect(str(tmp_path / "board.db"))) as con:
+        tid, _, _ = _running_card(tmp_path, con, monkeypatch, "divergence")
+        tasks.add_event(con, tid, "divergence_review", {"from_generation":1,"round":2,"version":3})
+        row = tasks.get(con,tid)
+        monkeypatch.setattr(workflow, "_divergence_brief", lambda *a, **kw: "Exact task for round 2")
+        assert node._legacy_review_generation(con, row, "Exact task for round 2") == 1
+        assert node._legacy_review_generation(con, row, "Exact task for round 1") is None
+        con.execute("UPDATE tasks SET generation=2 WHERE id=?", (tid,))
+        assert node._legacy_review_generation(con, tasks.get(con,tid), "Exact task for round 2") is None
