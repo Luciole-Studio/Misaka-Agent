@@ -757,7 +757,10 @@ def package(
         if output.is_relative_to(runtime):
             raise ValueError("Write the installer outside the runtime.")
         verify_runtime(runtime, plan.agent_version, plan.target)
-        subprocess.run([commands["pnpm"], "run", "build"], cwd=gui, env=env, check=True)
+        # The isolated build home has a different pnpm store. Do not reinstall or
+        # purge frozen dependencies while preparing the release.
+        subprocess.run([commands["node"], "node_modules/vite/bin/vite.js", "build", "apps/web"],
+                       cwd=gui, env=env, check=True)
         env.update(
             MISAKA_BUNDLE_DIR=str(runtime),
             MISAKA_OUTPUT_DIR=str(output),

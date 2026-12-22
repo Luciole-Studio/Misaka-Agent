@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/desktop-linux.yml
       - release/desktop/update-public-key.txt
+      - scripts/build_desktop.py
+      - gui/apps/desktop/build/pack.mjs
 
 permissions:
   contents: read
