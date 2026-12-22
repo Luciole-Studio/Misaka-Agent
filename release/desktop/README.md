@@ -15,13 +15,19 @@
 
 ## 签名与复验
 
-把三个原生主机产出的 desktop-manifest 系列清单、安装程序和 AppImage 放在同一目录，保留各主机完整的构建目录用于复验。使用固定 GUI 提交的 build/attest.mjs，在独立发行环境中设置 MISAKA_RELEASE_KEY_FILE 指向受保护的 Ed25519 签名文件。密钥不得进入源码、日志或构建产物。将命令中的 artifacts 替换为上述汇总目录。
+当前优先提供 Linux x64 或 Windows x64 与 Linux x64 的组合。原有完整三平台清单仍可验证。桌面预演只接受 desktop-pilot-vX.Y.Z，正式发行只接受 desktop-vX.Y.Z。独立 CLI 使用 vX.Y.Z。
+
+1. 从已审查的发行提交核对 [Ed25519 更新公钥](update-public-key.txt)，再将其内容设置为 MISAKA_UPDATE_PUBLIC_KEY。首次信任须通过项目维护者独立确认指纹。不要从待验证的更新包中取公钥。当前公钥的 DER SHA-256 为 `f65e0f8dd402164bb0329a2c90892720da4eda2eee7ee87f064b32b342ea1f38`。签名私钥只保留在发行者的受保护环境，不放入仓库、CI、安装包或日志。
+2. [Linux 候选构建](../../.github/workflows/desktop-linux.yml)只使用公钥。它检查随包 CLI、桌面启动、deb 版本和 AppImage，上传临时构建产物供发行者核对。下载后比对工作流实际执行的提交、版本及各文件摘要。构建成功后仍须在受控签名机上为实际文件签署更新清单。
+3. Windows 使用 Windows SDK 的 SignTool、已安装的受信代码签名证书和可信时间戳。配置 MISAKA_WINDOWS_CERT_SHA1 和 MISAKA_SIGNTOOL，确认主程序、随包 CLI、安装器和卸载器均签署。联合清单签署还要在 Windows x64 上验证实际安装器签名、证书指纹、时间戳及 SHA-256。签名证书不可用时只能将 Windows 构建留作内部验证。
+4. 将本次选定的安装包和对应 desktop-manifest 文件放到同一空目录，检查版本和提交一致。使用该提交的签名程序，设置 MISAKA_RELEASE_KEY_FILE 指向受保护的密钥文件，或设为 `-` 并从本地非交互管道提供 PKCS8 DER。每个目录仅生成一次 desktop-update.json。选择下列一条命令执行。
 
 ```sh
-node gui/apps/desktop/build/attest.mjs sign artifacts stable
+node gui/apps/desktop/build/attest.mjs sign artifacts stable linux
+node gui/apps/desktop/build/attest.mjs sign artifacts stable windows-linux
 ```
 
-把 desktop-update.json 放回每台主机同一版本的构建目录。分别运行 `python scripts/build_desktop.py --verify-only --require-signed --gui-dir gui --output-dir ../candidate`。此检查同时要求原生签名和三端清单。签名或校验失败则停止发行。内测使用独立的 pilot 参数与对应密钥。检查脚本不发布任何文件。
+Linux 组合必须同时包含 deb 和 AppImage。联合组合还必须包含 Windows Setup.exe。客户端拒绝未选择的平台、缺件、无效签名和降级。保留各平台本机的完整构建目录，将 desktop-update.json 放回对应目录，按平台执行 `python scripts/build_desktop.py --verify-only --require-signed --gui-dir gui --output-dir ../candidate`。签名或校验失败即停止正式发行。内测密钥与正式密钥应独立保管。检查脚本不会发布文件。
 
 更新客户端只查询 [Luciole-Studio/Misaka-Agent 的 GitHub Releases](https://github.com/Luciole-Studio/Misaka-Agent/releases)，签名清单也必须绑定该仓库。正式通道使用 desktop-vX.Y.Z，内测使用 desktop-pilot-vX.Y.Z 且标为预发行。发布文件名沿用校验后的文件名，不应覆盖同名发布。每次正式发布保留上一可用版本。更新前确认所有稿件已保存并完成当前任务。Windows 打开自选路径安装程序，macOS 打开已核对的 DMG，Linux deb 交给系统安装工具，AppImage 在现有版本旁放置已验证的新文件。平台权限与系统确认仍由用户处理。
 

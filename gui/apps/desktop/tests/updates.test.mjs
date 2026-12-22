@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,7 +55,7 @@ test("authorization and imported backgrounds are strictly scoped", () => {
   assert.equal(skin(dir), "");
 });
 
-async function fixture() {
+async function fixture(profile = "all", signed = true) {
   const root = fixtures();
   const entry = (name) => {
     const data = Buffer.from("demo/" + name);
@@ -66,6 +67,8 @@ async function fixture() {
     ["darwin", "arm64", "macos-arm64.dmg", "developer-id-notarized", "desktop-manifest-macos-arm64.json"],
     ["linux", "x64", "linux-x64.deb", "ed25519-manifest", "desktop-manifest-linux-x64.json"]
   ]) {
+    if (profile !== "all" && (platform === "darwin" || (platform === "win32" && profile === "linux")))
+      continue;
     const prefix = "Misaka-Desktop-0.10.0-";
     writeFileSync(
       join(root, manifest),
@@ -84,7 +87,25 @@ async function fixture() {
       })
     );
   }
-  return { root, envelope: await attest(root, "stable", publicKey, keys.privateKey) };
+  if (!signed) return { root };
+  // A synthetic feed exercises the client without bypassing Windows certificate checks in the signer.
+  if (profile === "windows-linux") {
+    const manifests = {};
+    const assets = [];
+    for (const name of ["desktop-manifest.json", "desktop-manifest-linux-x64.json"]) {
+      const bytes = readFileSync(join(root, name));
+      const record = JSON.parse(bytes);
+      manifests[name] = { signature: record.signature, sha256: createHash("sha256").update(bytes).digest("hex") };
+      assets.push(record.installer);
+      if (record.portable) assets.push(record.portable);
+    }
+    return { root, envelope: signedFixture({
+      schema: 2, channel: "stable", repository: "Luciole-Studio/Misaka-Agent", apiMajor: 1,
+      profile, manifests, assets, version: "0.10.0", agentVersion: "0.19.31",
+      agentCommit: "a".repeat(40), guiCommit: "b".repeat(40)
+    }) };
+  }
+  return { root, envelope: await attest(root, "stable", publicKey, keys.privateKey, profile) };
 }
 
 test("production updates bind both commits, channel, platform, filename, payload and version", async () => {
@@ -211,3 +232,117 @@ test("the installed application must contain the same release key as the signed 
   assert.throws(()=>verifyEmbeddedRelease(path,"0.5.0",publicKey))
   assert.throws(()=>verifyEmbeddedRelease(path,version,""))
 })
+
+
+const linuxOptions = { ...options, platform: "linux" };
+const macOptions = { ...options, platform: "darwin", arch: "arm64" };
+const decode = envelope => JSON.parse(Buffer.from(envelope.message, "base64").toString("utf8"));
+function signedFixture(body) {
+  const bytes = Buffer.from(JSON.stringify(body));
+  return { message: bytes.toString("base64"), signature: sign(null, bytes, keys.privateKey).toString("base64") };
+}
+
+for (const profile of ["windows-linux", "linux"]) {
+  test(profile + " binds exactly its native assets and rejects excluded clients", async () => {
+    const { root, envelope } = await fixture(profile);
+    const feed = decode(envelope);
+    assert.equal(feed.profile, profile);
+    assert.equal(feed.assets.length, profile === "linux" ? 2 : 3);
+    assert.match(signedUpdate(envelope, linuxOptions, feed.version).asset.name, /\.deb$/);
+    assert.match(signedUpdate(envelope, { ...linuxOptions, portable: true }, feed.version).asset.name, /\.AppImage$/);
+    assert.throws(() => signedUpdate(envelope, macOptions, feed.version), /platform/);
+    if (profile === "linux") {
+      assert.throws(() => signedUpdate(envelope, options, feed.version), /platform/);
+    } else {
+      assert.match(signedUpdate(envelope, options, feed.version).asset.name, /Setup\.exe$/);
+    }
+    const { checkRelease } = await import("../build/attest.mjs");
+    await checkRelease(root, envelope, linuxOptions, profile);
+    await assert.rejects(checkRelease(root, envelope, macOptions), /platform/);
+    await assert.rejects(checkRelease(root, envelope, linuxOptions, "all"));
+    const sidecar = join(root, "desktop-manifest-linux-x64.json");
+    writeFileSync(sidecar, readFileSync(sidecar, "utf8") + " ");
+    await assert.rejects(checkRelease(root, envelope, linuxOptions), /manifest/i);
+    const updater = new DesktopUpdater(fixtures(), macOptions, () => assert.fail("unavailable update"),
+      async url => url.endsWith(".json") ? envelope : rows, async () => assert.fail("download"));
+    updater.setNetwork(true);
+    await updater.due();
+    assert.equal(updater.status().phase, "failed");
+    assert.equal(updater.status().available, "");
+    assert.equal(await updater.installer(), undefined);
+  });
+}
+
+test("partial updates reject mixed targets, hidden downgrades and incomplete companion assets", async () => {
+  const { envelope } = await fixture("windows-linux");
+  const feed = decode(envelope);
+  for (const mutate of [
+    x => { x.profile = "linux"; },
+    x => { x.profile = "windows"; },
+    x => { x.schema = 1; },
+    x => { x.assets.pop(); },
+    x => { x.assets[1] = x.assets[0]; },
+    x => { x.assets.at(-1).sha256 = "invalid"; },
+    x => { x.assets[1].signature = "unsigned-internal"; },
+    x => { x.manifests["desktop-manifest.json"].signature = "unsigned-internal"; },
+    x => { delete x.manifests["desktop-manifest.json"]; },
+    x => { x.channel = "pilot"; },
+    x => { x.agentVersion = ""; }
+  ]) {
+    const candidate = structuredClone(feed);
+    mutate(candidate);
+    assert.throws(() => signedUpdate(signedFixture(candidate), options, feed.version));
+  }
+  const legacy = decode((await fixture()).envelope);
+  assert.equal(legacy.schema, 1);
+  legacy.assets.pop();
+  assert.throws(() => signedUpdate(signedFixture(legacy), options, legacy.version));
+  assert.throws(() => signedUpdate(envelope, { ...options, version: feed.version }, feed.version));
+  const { root } = await fixture("linux", false);
+  for (const choice of ["all", "windows", "mac", "", "windows-linux"]) {
+    await assert.rejects(attest(root, "stable", publicKey, keys.privateKey, choice));
+  }
+  await assert.rejects(attest(root, "pilot", publicKey, keys.privateKey, "linux"));
+  writeFileSync(join(root, "Misaka-Desktop-0.10.0-windows-x64-Setup.exe"), "extra");
+  await assert.rejects(attest(root, "stable", publicKey, keys.privateKey, "linux"), /unexpected/i);
+});
+
+test("the signing CLI reads an ephemeral PKCS8 DER key over stdin and refuses a mismatched identity", async () => {
+  const { root } = await fixture("linux", false);
+  const der = keys.privateKey.export({ type: "pkcs8", format: "der" });
+  function run(input, extra = []) {
+    return spawnSync(process.execPath, ["build/attest.mjs", "sign", root, "stable", "linux", ...extra], {
+      input, encoding: "utf8", env: { SystemRoot: process.env.SystemRoot, TEMP: tmpdir(), TMP: tmpdir(),
+        MISAKA_UPDATE_PUBLIC_KEY: publicKey, MISAKA_RELEASE_KEY_FILE: "-" }
+    });
+  }
+  try {
+    assert.notEqual(run(Buffer.from("malformed")).status, 0);
+    assert.notEqual(run(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" })).status, 0);
+    assert.notEqual(run(der, ["extra"]).status, 0);
+    const result = run(der);
+    assert.equal(result.status, 0, result.stderr);
+    const envelope = JSON.parse(readFileSync(join(root, "desktop-update.json"), "utf8"));
+    assert.match(signedUpdate(envelope, linuxOptions, "0.10.0").asset.name, /\.deb$/);
+    assert.notEqual(run(der).status, 0);
+  } finally {
+    der.fill(0);
+  }
+});
+
+
+test("the two-platform signer rejects an unsigned Setup even with a matching sidecar", async () => {
+  const { root } = await fixture("windows-linux", false);
+  const der = keys.privateKey.export({ type: "pkcs8", format: "der" });
+  try {
+    const result = spawnSync(process.execPath, ["build/attest.mjs", "sign", root, "stable", "windows-linux"], {
+      input: der, encoding: "utf8", env: { SystemRoot: process.env.SystemRoot, TEMP: tmpdir(), TMP: tmpdir(),
+        MISAKA_UPDATE_PUBLIC_KEY: publicKey, MISAKA_RELEASE_KEY_FILE: "-", MISAKA_WINDOWS_CERT_SHA1: "1".repeat(40) }
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /verifyWindowsSetup/);
+    assert.throws(() => readFileSync(join(root, "desktop-update.json")), { code: "ENOENT" });
+  } finally {
+    der.fill(0);
+  }
+});

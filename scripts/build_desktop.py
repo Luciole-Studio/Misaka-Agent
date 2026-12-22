@@ -53,9 +53,10 @@ def check_version(version: str) -> None:
         raise ValueError("Expected a numeric three-component version.")
 
 
-def check_tag(tag: str, version: str) -> None:
-    if tag != f"v{version}":
-        raise ValueError("The tag must match the target project version.")
+def check_tag(tag: str, version: str, *, distribution: bool) -> None:
+    prefix = "desktop-v" if distribution else "desktop-pilot-v"
+    if tag != f"{prefix}{version}":
+        raise ValueError(f"Expected desktop tag {prefix}{version} for this channel.")
 
 
 def check_commit(commit: str, name: str) -> None:
@@ -827,7 +828,7 @@ def main(argv: list[str] | None = None) -> int:
         help="desktop staging directory, separate from CLI archives",
     )
     parser.add_argument(
-        "--tag", help="verify the exact v<version> Agent tag and pinned GUI"
+        "--tag", help="verify the desktop channel tag and pinned source commit"
     )
     parser.add_argument(
         "--existing-assets",
@@ -867,7 +868,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.tag is not None:
             if gui_input is None:
                 check_commit(config["gui_commit"], "GUI")
-            check_tag(args.tag.removeprefix("desktop-"), version)
+            check_tag(args.tag, version, distribution=distribution)
             tagged = git(
                 ROOT, "rev-parse", "--verify", f"refs/tags/{args.tag}^{{commit}}"
             )
@@ -930,7 +931,7 @@ def main(argv: list[str] | None = None) -> int:
                     check=True,
                 )
             elif distribution:
-                print("Native stage only. The three-platform signed update manifest is still required.")
+                print("Native stage only. A signed update manifest for the selected platforms is still required.")
             print(f"Verified {target} installer, payload and checksums.")
         else:
             print(

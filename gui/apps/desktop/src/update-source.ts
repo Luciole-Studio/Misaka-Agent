@@ -77,52 +77,103 @@ export function latest(rows: unknown, options: UpdateOptions) {
   return version;
 }
 
-function format(opts: UpdateOptions) {
-  if (opts.platform === "win32" && opts.arch === "x64") return "windows-x64-Setup.exe";
-  if (opts.platform === "darwin" && opts.arch === "arm64") return "macos-arm64.dmg";
-  if (opts.platform === "linux" && opts.arch === "x64")
-    return opts.portable ? "linux-x64.AppImage" : "linux-x64.deb";
-  throw new Error("platform");
+const windows = {
+  platform: "win32", arch: "x64", manifest: "desktop-manifest.json",
+  signature: "authenticode", formats: ["windows-x64-Setup.exe"]
+};
+const linux = {
+  platform: "linux", arch: "x64", manifest: "desktop-manifest-linux-x64.json",
+  signature: "ed25519-manifest", formats: ["linux-x64.deb", "linux-x64.AppImage"]
+};
+const mac = {
+  platform: "darwin", arch: "arm64", manifest: "desktop-manifest-macos-arm64.json",
+  signature: "developer-id-notarized", formats: ["macos-arm64.dmg"]
+};
+
+// Keep one allowlist for the signing job and all update clients. A missing
+// companion file must fail verification even on a different operating system.
+export function releaseTargets(profile: unknown, channel: Channel) {
+  if (channel !== "stable" && channel !== "pilot") throw new Error("channel");
+  if (profile === "all") return [windows, linux, mac];
+  if (channel === "stable" && profile === "windows-linux") return [windows, linux];
+  if (channel === "stable" && profile === "linux") return [linux];
+  throw new Error("platform selection");
+}
+
+function exactFields(value: unknown, fields: string[]) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every(name => Object.hasOwn(value, name));
+}
+
+function digest(value: unknown) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
 // Authenticate the original bytes before considering any URL, version or filename.
-export function signedUpdate(envelope: unknown, options: UpdateOptions, version: string): Candidate {
+export function verifiedFeed(envelope: unknown, options: UpdateOptions) {
   const { message, signature } = envelope as { message: string; signature: string };
   if (typeof message !== "string" || typeof signature !== "string" || !options.publicKey)
     throw new Error("untrusted");
   const key = createPublicKey({ key: Buffer.from(options.publicKey, "base64"), format: "der", type: "spki" });
   const data = Buffer.from(message, "base64");
+  const proof = Buffer.from(signature, "base64");
   if (
-    key.asymmetricKeyType !== "ed25519" ||
-    data.length > 64 * 1024 ||
-    !verify(null, data, key, Buffer.from(signature, "base64"))
+    key.asymmetricKeyType !== "ed25519" || data.length > 64 * 1024 ||
+    message !== data.toString("base64") || signature !== proof.toString("base64") ||
+    !verify(null, data, key, proof)
   )
     throw new Error("signature");
   const feed = JSON.parse(data.toString("utf8"));
+  const fields = ["schema", "repository", "channel", "apiMajor", "version", "agentCommit",
+    "guiCommit", "agentVersion", "assets"];
+  if (feed.schema === 2) fields.push("profile", "manifests");
   if (
+    !exactFields(feed, fields) ||
     feed.repository !== repository ||
     feed.channel !== options.channel ||
-    feed.version !== version ||
-    compare(version, options.version) <= 0 ||
-    feed.schema !== 1 ||
+    typeof feed.version !== "string" || compare(feed.version, options.version) <= 0 ||
+    typeof feed.agentVersion !== "string" || !semver.test(feed.agentVersion) ||
+    (feed.schema !== 1 && feed.schema !== 2) ||
     feed.apiMajor !== 1 ||
     !Array.isArray(feed.assets) ||
-    !/^(?!0{40})[a-f0-9]{40}$/.test(feed.agentCommit) ||
-    !/^(?!0{40})[a-f0-9]{40}$/.test(feed.guiCommit)
+    typeof feed.agentCommit !== "string" || !/^(?!0{40})[a-f0-9]{40}$/.test(feed.agentCommit) ||
+    typeof feed.guiCommit !== "string" || !/^(?!0{40})[a-f0-9]{40}$/.test(feed.guiCommit)
   )
     throw new Error("incompatible");
-  const name = "Misaka-Desktop-" + version + "-" + format(options);
-  const assets = feed.assets.filter((item: Asset) => item.name === name);
-  const asset = assets[0];
-  if (
-    assets.length !== 1 ||
-    !Number.isSafeInteger(asset.bytes) ||
-    asset.bytes < 1 ||
-    asset.bytes > 4 * 1024 ** 3 ||
-    typeof asset.sha256 !== "string" ||
-    !/^[0-9a-f]{64}$/.test(asset.sha256)
-  )
-    throw new Error("asset");
+  // Schema 1 only represented the complete three-platform release.
+  const profile = feed.schema === 1 ? "all" : feed.profile;
+  const targets = releaseTargets(profile, feed.channel);
+  if (feed.schema === 2) {
+    if (profile === "all" || !exactFields(feed.manifests, targets.map(t => t.manifest)))
+      throw new Error("manifest selection");
+    for (const t of targets) {
+      const record = feed.manifests[t.manifest];
+      if (!exactFields(record, ["signature", "sha256"]) ||
+          record.signature !== t.signature || !digest(record.sha256))
+        throw new Error("manifest signature");
+    }
+  }
+  const start = "Misaka-Desktop-" + feed.version + "-";
+  const expected = new Set(targets.flatMap(t => t.formats.map(format => start + format)));
+  for (const asset of feed.assets) {
+    if (!exactFields(asset, ["name", "bytes", "sha256"]) || !expected.delete(asset.name) ||
+        !Number.isSafeInteger(asset.bytes) || asset.bytes < 1 || asset.bytes > 4 * 1024 ** 3 ||
+        !digest(asset.sha256))
+      throw new Error("asset");
+  }
+  if (expected.size) throw new Error("missing release asset");
+  const platform = targets.find(t => t.platform === options.platform && t.arch === options.arch);
+  if (!platform) throw new Error("platform excluded from this release");
+  return { feed, profile, platform };
+}
+
+export function signedUpdate(envelope: unknown, options: UpdateOptions, version: string): Candidate {
+  const { feed, platform } = verifiedFeed(envelope, options);
+  if (feed.version !== version) throw new Error("incompatible");
+  const suffix = platform.formats[options.portable ? 1 : 0];
+  if (!suffix) throw new Error("unsupported package format");
+  const name = "Misaka-Desktop-" + version + "-" + suffix;
+  const asset = feed.assets.find((item: Asset) => item.name === name);
   return { version, asset, tag: prefix(options.channel) + version };
 }
 const hosts = new Set([
@@ -284,7 +335,6 @@ export class DesktopUpdater {
         this.phase = "current";
         return;
       }
-      this.version = version;
       if (!this.options.publicKey) this.phase = "unverified";
       else {
         const tag = prefix(this.options.channel) + version;
@@ -296,6 +346,7 @@ export class DesktopUpdater {
         this.entry = signedUpdate(envelope, this.options, version);
         this.phase = "available";
       }
+      this.version = version;
     } catch {
       this.phase = "failed";
       return;

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing desktop-vX.Y.Z prerelease tag in the monorepo
+        description: Existing desktop-pilot-vX.Y.Z prerelease tag in the monorepo
         type: string
         required: true
 

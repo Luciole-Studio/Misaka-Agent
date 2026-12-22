@@ -13,20 +13,24 @@ from scripts import build_release as release
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_wrong_tag_rejected():
+@pytest.mark.parametrize("stable", [False, True])
+def test_desktop_release_tag_matches_channel_and_version(stable):
     from scripts import build_desktop as desktop
 
-    version = release.project_version()
-    desktop.check_tag("v" + version, version)
-    for wrong in (
-        version,
-        "v" + version + "-rc1",
-        "main",
-        "v0.19.30",
-        "../v" + version,
-    ):
+    version = desktop.versions()["desktop_version"]
+    pilot, release_tag = "desktop-pilot-v" + version, "desktop-v" + version
+    expected, other = (release_tag, pilot) if stable else (pilot, release_tag)
+    desktop.check_tag(expected, version, distribution=stable)
+    for wrong in (version, "v" + version, other, expected + "-rc1", "main", "../" + expected):
         with pytest.raises(ValueError, match="tag"):
-            desktop.check_tag(wrong, version)
+            desktop.check_tag(wrong, version, distribution=stable)
+
+
+def test_cli_publication_ignores_desktop_prereleases():
+    workflow = (ROOT / ".github/workflows/release.yml").read_text()
+    assert workflow.count("startsWith(github.event.release.tag_name, 'v')") == 2
+    rehearsal = (ROOT / ".github/workflows/desktop-release.yml").read_text()
+    assert "desktop-pilot-vX.Y.Z" in rehearsal
 
 
 def test_asset_names_disjoint():
