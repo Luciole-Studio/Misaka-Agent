@@ -1672,6 +1672,9 @@ async def test_sends_only_response_input_deltas_in_websocket_cached_mode(fetchMo
         model, normalizeContext(firstContext), {"apiKey": mockToken(), "sessionId": "session-1", "transport": "websocket-cached"}
     ).result()
 
+    # Previewing the assistant's tool call for the socket cache sends no placeholder.
+    assert not any(d.type == "tool_replay_submitted" for d in first.diagnostics or [])
+
     secondContext = normalizeContext(
         Context(
             systemPrompt=firstContext.systemPrompt,

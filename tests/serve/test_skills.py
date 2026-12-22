@@ -484,3 +484,37 @@ def test_gui_skill_state_survives_service_reopen(tmp_path):
         assert execute(client, path, "restore-backup", {"name": backup_id},
                        confirmation=rollback["confirmation"])["result"]["success"]
         assert original.read_bytes() == demo_bytes
+
+
+def test_remote_reads_that_install_files_declare_local_writes():
+    for name in ("hub-install", "hub-update", "hub-snapshot-import", "sync-pull", "org-pull"):
+        assert set(catalog_core.get(name).permissions) == {"local.read", "local.write", "network.read"}
+    assert "local.write" not in catalog_core.get("hub-update-check").permissions
+
+
+def test_install_accepts_resolved_short_name_but_checks_reviewed_identity(monkeypatch):
+    from types import SimpleNamespace
+
+    from misaka.core.skills import distribution
+    from misaka.core.skills.vendor import skills_hub, skills_hub_install, skills_hub_search
+
+    full = "owner/repo/skills/demo"
+    bundle = SimpleNamespace(identifier=full, name="demo", source="github", metadata={}, files={"SKILL.md": BODY})
+    source = SimpleNamespace(inspect=lambda _: None, fetch=lambda identifier: bundle if identifier == full else None)
+    monkeypatch.setattr(skills_hub_search, "unified_search", lambda *_args, **_kwargs: [bundle])
+    monkeypatch.setattr(skills_hub, "HubLockFile", lambda: SimpleNamespace(get_installed=lambda _: None))
+    seen = []
+
+    def stop_at_quarantine(item):
+        seen.append(item.identifier)
+        raise RuntimeError("reached quarantine")
+
+    monkeypatch.setattr(skills_hub_install, "quarantine_bundle", stop_at_quarantine)
+    with pytest.raises(RuntimeError, match="reached quarantine"):
+        distribution._install("demo", sources=[source])
+    with pytest.raises(ValueError, match="identity"):
+        distribution._install("demo", sources=[], bundle=bundle)
+    source.fetch = lambda _: SimpleNamespace(identifier="other/repo/demo")
+    with pytest.raises(ValueError, match="identity"):
+        distribution._install("demo", sources=[source])
+    assert seen == [full]

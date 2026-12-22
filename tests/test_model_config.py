@@ -167,3 +167,19 @@ async def test_invalid_utf8_is_replaced_as_node_reads_it(tmp_path):
 
     assert config.getError() is None
     assert config.getProvider("p").name == "caf�"
+
+
+async def test_main_catalog_recognizes_same_file_alias_but_not_a_copy(tmp_path, monkeypatch):
+    from misaka.config import home
+    from misaka.core import chatgpt
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    primary = home.path("models")
+    primary.parent.mkdir(parents=True, exist_ok=True)
+    primary.write_text('{"providers":{}}', encoding="utf8")
+    alias, clone = tmp_path / "link.json", tmp_path / "copy.json"
+    alias.hardlink_to(primary)
+    clone.write_bytes(primary.read_bytes())
+    monkeypatch.setattr(chatgpt, "providers", lambda: {"account": {"baseUrl": "https://example.invalid"}})
+    assert (await ModelConfig.load(str(alias))).getProviderIds() == ["account"]
+    assert (await ModelConfig.load(str(clone))).getProviderIds() == []

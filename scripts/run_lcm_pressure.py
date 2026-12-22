@@ -18,10 +18,7 @@ from misaka.ai.utils.transcript import normalizeContext
 from misaka.core.messages import convertToLlm
 from misaka.core.session_manager import SessionManager
 from misaka.extensions.misaka_lcm.host import context_engine as ce
-from misaka.extensions.misaka_lcm.host import ingest, storage
-from misaka.extensions.misaka_lcm.native.request_pressure import (
-    _preflight_request_tokens,
-)
+from misaka.extensions.misaka_lcm.host import storage
 from misaka.extensions.misaka_lcm.vendor import engine as vendor
 
 WINDOW = 32_000
@@ -29,11 +26,11 @@ FACT = "Bulletin-04 recorded the indigo gauge at 47."
 QUESTION = "Which gauge and value did Bulletin-04 report?"
 
 
-def measure(built, native):
-    rows = ingest.Replay(native).messages
-    route = SimpleNamespace(_usage_anchor=None, tools=[], api_mode=built.api_mode,
-                            provider=built.provider, model=built.model, base_url=built.base_url)
-    return _preflight_request_tokens(route, rows, "")
+def measure(model, native):
+    """Use the same rendered chat request as preflight for this unanchored fixture."""
+    from misaka.extensions.misaka_lcm.host.capacity import chat_tokens
+
+    return chat_tokens(model, native, "", [])
 
 
 def history(characters):
@@ -49,16 +46,16 @@ def history(characters):
     return rows
 
 
-def calibrated_history(built, target):
+def calibrated_history(model, target):
     low, high = 0, target * 5
     while low < high:
         middle = (low + high) // 2
-        if measure(built, history(middle)) < target:
+        if measure(model, history(middle)) < target:
             low = middle + 1
         else:
             high = middle
     rows = history(low)
-    actual = measure(built, rows)
+    actual = measure(model, rows)
     if abs(actual - target) > 4:
         raise RuntimeError(f"Requested {target} tokens; product estimator measured {actual}")
     return rows
@@ -77,7 +74,7 @@ def one_case(directory, percent, basis):
     budget = built._effective_assembly_token_cap()
     denominator = WINDOW if basis == "window" else budget
     target = round(denominator * percent / 100)
-    rows = calibrated_history(built, target)
+    rows = calibrated_history(model, target)
     entries = [manager.appendMessage(row) for row in rows]
     manager.rewrite_file()
     summary_sources = []
@@ -92,7 +89,7 @@ def one_case(directory, percent, basis):
                 built, "_overflow_recovery_assembly_cap", wraps=built._overflow_recovery_assembly_cap) as recovery:
             for _ in range(2):
                 visible = manager.buildSessionProjection().messages
-                before = measure(built, visible)
+                before = measure(model, visible)
                 count_before, calls_before = len(summary_sources), recovery.call_count
                 start = time.perf_counter()
                 prepared = ce.prepare({"reason": "threshold", "preflight": True, "allowCompression": True,
@@ -104,7 +101,7 @@ def one_case(directory, percent, basis):
                                                           details=result.details, contextMessages=result.contextMessages,
                                                           contextSummaries=result.contextSummaries)
                 elapsed = time.perf_counter() - start
-                after = measure(built, manager.buildSessionProjection().messages)
+                after = measure(model, manager.buildSessionProjection().messages)
                 passes.append({"preflight_tokens": before, "pressure_pct": round(100 * before / denominator, 3),
                                "engine_decided_to_compress": prepared.compress if prepared else False,
                                "published_checkpoint": checkpoint, "result": result.summary if result else None,

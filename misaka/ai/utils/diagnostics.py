@@ -71,7 +71,7 @@ _QUOTED_SECRET_RE = re.compile(
 # A quote in the value has extra escaping. Each literal trailing backslash
 # adds two runs of (delimiter escape + one slash) before the true end.
 _ESCAPED_SECRET_RE = re.compile(
-    rf"""(?P<key>(?P<slash>\\+)["']{_SECRET_FIELDS}(?P=slash)["']\s*:\s*(?P=slash)(?P<quote>["']))"""
+    rf"""(?P<key>(?<!\\)(?P<slash>\\+)["']{_SECRET_FIELDS}(?P=slash)["']\s*:\s*(?P=slash)(?P<quote>["']))"""
     r"""[^\r\n]*?(?:(?<!\\)(?:(?P=slash)\\(?P=slash)\\)*(?P<end>(?P=slash)(?P=quote))|(?=[\r\n]|$))""",
     re.IGNORECASE,
 )
@@ -240,7 +240,9 @@ def markIncompleteToolFragment() -> None:
 
 def stageReplayPlaceholder(wire_id: str, identity: str, text: str) -> None:
     """A projection alone is not evidence that a provider ever saw this placeholder."""
-    if (ledger := _PROVIDER_RETRY_LEDGER.get()) is not None:
+    # Freeze the submitted set at dispatch. A later socket-cache preview of the
+    # response describes the next conversation state, never this request's input.
+    if (ledger := _PROVIDER_RETRY_LEDGER.get()) is not None and not ledger.attempts:
         ledger.placeholders[wire_id] = (identity, text)
 
 

@@ -167,6 +167,7 @@ class AssistantMessageEventStream(EventStream[AssistantMessageEvent, AssistantMe
         if self._timing is not None and self._timing.request_id is None:
             self._timing.request_id = request_identity()
         self.error_cause: BaseException | None = None
+        self._received_content = False
         self._producer: asyncio.Task[Any] | None = None
 
         def extractResult(event: AssistantMessageEvent) -> AssistantMessage:
@@ -179,11 +180,13 @@ class AssistantMessageEventStream(EventStream[AssistantMessageEvent, AssistantMe
         super().__init__(lambda event: event.type in ("done", "error"), extractResult)
 
     def push(self, event: AssistantMessageEvent, *, cause: BaseException | None = None) -> None:
-        if self._timing is not None and self._timing.first_content_at is None and not self._done and (
+        if not self._done and (
             event.type == "toolcall_start"
             or (event.type in {"text_delta", "thinking_delta", "toolcall_delta"} and event.delta)
         ):
-            self._timing.first_content_at = time.monotonic()
+            self._received_content = True
+            if self._timing is not None and self._timing.first_content_at is None:
+                self._timing.first_content_at = time.monotonic()
         if (self._timing is not None and self._timing.first_text_at is None
                 and not self._done and event.type == "text_delta" and event.delta):
             self._timing.first_text_at = time.monotonic()
@@ -194,6 +197,9 @@ class AssistantMessageEventStream(EventStream[AssistantMessageEvent, AssistantMe
         elif event.type == "error":
             self._time(event.error)
             if not self._done:
+                # A local start or a failed connection alone is not proof of delivery.
+                if self._received_content:
+                    recordReplaySubmission(event.error)
                 self.error_cause = cause
         super().push(event)
 

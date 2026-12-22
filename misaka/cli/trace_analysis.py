@@ -133,7 +133,7 @@ def analyze(data, by="context"):
                     "edit": "edits",
                     "doc_find": "lookups",
                     "doc_read": "readings",
-                    "doc_verify": "citations",
+                    "doc_verify": "quotation_checks",
                     "misaka_card_complete": "completion_calls",
                 }.get(event.get("tool"))
                 if label:

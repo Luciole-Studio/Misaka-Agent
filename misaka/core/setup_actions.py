@@ -27,6 +27,7 @@ from misaka.core.model_runtime import ModelRuntime
 from misaka.core.network import roster
 from misaka.core.resolve_config_value import isCommandConfigValue
 from misaka.core.settings_manager import SettingsManager
+from misaka.utils.async_lifecycle import settle
 
 _FEATURED = (
     "deepseek", "openai", "anthropic", "google", "moonshotai-cn", "zai",
@@ -331,8 +332,12 @@ async def apply_setup(change: SetupChange) -> SetupStatus:
                 raise SetupProblem("此服务已由登录账户管理，请先处理现有账户。")
             # AuthStorage holds its lock and commits only after this returns.
             # Failed settings writes therefore leave the old key untouched.
-            await _set_default(manager, change)
+            # A queued settings write can outlive a cancelled flush. Settle it under
+            # the credential lock before deciding whether the rollback is needed.
+            _, cancelled = await settle(asyncio.create_task(_set_default(manager, change)))
             saved = True
+            if cancelled is not None:
+                raise cancelled
             return credential_with_key(current, new_key)
 
         try:
