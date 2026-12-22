@@ -1,0 +1,1337 @@
+{
+  "change": {
+    "kind": "interaction",
+    "objectId": "session_1",
+    "sequence": 7,
+    "serverInstanceId": "service_1",
+    "workspaceId": "workspace_1"
+  },
+  "hello": {
+    "agentVersion": "0.19.31",
+    "apiMajors": [
+      1
+    ],
+    "capabilities": [
+      "events",
+      "workspaces",
+      "reading",
+      "sessions",
+      "setup",
+      "research",
+      "lcm"
+    ],
+    "serverInstanceId": "service_1"
+  },
+  "interaction": {
+    "expiresAt": "2026-12-12T12:00:00Z",
+    "id": "interaction_1",
+    "kind": "question",
+    "ownerInstanceId": "owner_1",
+    "questions": [
+      {
+        "header": "研究范围",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "比对记载的日月。",
+            "label": "日期"
+          }
+        ],
+        "question": "想先核对哪一项？"
+      }
+    ],
+    "revision": 2,
+    "sessionId": "session_1",
+    "workspaceId": "workspace_1"
+  },
+  "lcmOperation": {
+    "backup": "the backup is the artifact",
+    "description": "Create a timestamped SQLite backup of the existing LCM cache.",
+    "effect": "write",
+    "executable": true,
+    "id": "lcm.backup",
+    "modelCalls": "none",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "permission": "paired-session+confirmation",
+    "requiresConfirmation": true,
+    "requiresSession": false,
+    "restore": "stop LCM and restore the reported .sqlite3 file"
+  },
+  "lcmPlan": {
+    "backup": "the backup is the artifact",
+    "calls": 0,
+    "confirmation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "data": {
+      "databaseExists": true,
+      "databaseSize": 4096
+    },
+    "executable": true,
+    "impact": "Creates one timestamped .sqlite3 file; existing backups are not replaced.",
+    "modelCalls": "none",
+    "operation": "lcm.backup",
+    "permission": "paired-session+confirmation",
+    "planDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "readOnly": false,
+    "requestId": "request_1",
+    "requiresConfirmation": true,
+    "restore": "stop LCM and restore the reported .sqlite3 file",
+    "sessionId": null,
+    "status": "preview",
+    "target": "project_cache/lcm.db",
+    "workspaceId": "workspace_1"
+  },
+  "lcmReceipt": {
+    "backupPath": "project_cache/backups/lcm-20261215_120000.sqlite3",
+    "calls": 0,
+    "data": {
+      "backup_size": 4096,
+      "ok": true
+    },
+    "modelCalls": "none",
+    "operation": "lcm.backup",
+    "planDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "readOnly": false,
+    "requestId": "request_1",
+    "sessionId": null,
+    "status": "completed",
+    "target": "project_cache/lcm.db",
+    "workspaceId": "workspace_1"
+  },
+  "lcmUsage": {
+    "contextRequests": [
+      {
+        "network_attempts": 1,
+        "payload": {
+          "estimated_input": 95
+        },
+        "purpose": "main",
+        "request_id": "logical_request_1",
+        "retrieval": {
+          "citations": 2,
+          "errors": 0,
+          "events": 2,
+          "hits": 3,
+          "misses": 1
+        }
+      }
+    ],
+    "contextUsage": [
+      {
+        "cacheMiss": 40,
+        "estimatedCostUsd": null,
+        "estimatedInput": 95,
+        "outputIncludesReasoning": true,
+        "purpose": "chat",
+        "reportedCacheRead": 60,
+        "reportedCacheWrite": 0,
+        "reportedInput": 40,
+        "reportedOutput": 20,
+        "reportedReasoning": null,
+        "sentInput": 100
+      }
+    ],
+    "recording": "present",
+    "sessionId": "session_1",
+    "usage": {
+      "cache_miss_tokens": 40,
+      "citations": {
+        "citations": 2,
+        "events": 1,
+        "lcm_citations": 2,
+        "page_citations": 0
+      },
+      "compression": {
+        "events": 1,
+        "source_tokens": 500
+      },
+      "missing": 1,
+      "provider_confirmed": {
+        "cache_miss": 40,
+        "estimated_cost_usd": null,
+        "priced_requests": 0,
+        "reasoning": 0,
+        "reasoning_missing": 1,
+        "reasoning_observed": 0,
+        "requests": 1,
+        "sent_input": 100,
+        "tokens": 120,
+        "unpriced_requests": 1
+      },
+      "reasoning_tokens": null,
+      "reported": 1,
+      "requests": 2,
+      "retrieval": {
+        "citations": 2,
+        "errors": 0,
+        "events": 2,
+        "hits": 3,
+        "misses": 1
+      },
+      "sent_input_tokens": 100
+    },
+    "usageTrace": {
+      "missing": 1,
+      "reported": 1,
+      "requests": 2
+    },
+    "workspaceId": "workspace_1"
+  },
+  "receipt": {
+    "requestId": "request_1",
+    "status": "accepted"
+  },
+  "serviceCatalog": {
+    "coverage": {
+      "mcp": {
+        "read": 6,
+        "restricted": 0,
+        "supported": 13,
+        "total": 13,
+        "write": 7
+      },
+      "web": {
+        "read": 7,
+        "restricted": 9,
+        "supported": 11,
+        "total": 20,
+        "write": 13
+      }
+    },
+    "defaultAccess": "read-only",
+    "mcp": [
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "confirmed-receipt",
+        "guiPath": "/connections",
+        "id": "mcp.accounts.add",
+        "parameters": [
+          {
+            "choices": [
+              "github",
+              "notion",
+              "obsidian",
+              "zotero",
+              "folder",
+              "generic"
+            ],
+            "description": "",
+            "name": "provider",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "account",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "url",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "path",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "credentialRef",
+            "required": false,
+            "secret": true,
+            "type": "string"
+          }
+        ],
+        "permission": "external-write",
+        "recipients": [
+          "selected-provider"
+        ],
+        "recovery": "添加生成账户回执；失败不发布半成品连接。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "mcp.accounts.list",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "只读本机账户、选择和授权摘要，不输出凭据。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "confirmed-receipt",
+        "guiPath": "/connections",
+        "id": "mcp.accounts.select",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "tool",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "选择写入回执；重连或撤权后选择失效并拒绝调用。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "provider",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "confirmed-receipt",
+        "guiPath": "/connections",
+        "id": "mcp.accounts.reconnect",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "external-read",
+        "recipients": [
+          "selected-provider"
+        ],
+        "recovery": "重新发现工具并替换连接版本；旧待确认操作失效。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "confirmed-receipt",
+        "guiPath": "/connections",
+        "id": "mcp.accounts.revoke",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "撤销本机凭据；下一次调用拒绝，进行中的调用按未知结果处理。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "mcp.tools.search",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "query",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "只检索本机工具目录；主动远端检索必须另行预览确认。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "mcp.tools.preview",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "tool",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "args",
+            "required": true,
+            "secret": false,
+            "type": "object"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "role",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "生成绑定账户、参数、权限、费用和内容摘要的回执，不调用工具。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "provider",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "mcp.tools.confirm",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "id",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "digest",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "external-write",
+        "recipients": [
+          "selected-account"
+        ],
+        "recovery": "只执行一次；重复同内容返回原回执，未知结果禁止自动重发。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "provider",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "mcp.tools.reconcile",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "id",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "digest",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "external-read",
+        "recipients": [
+          "selected-account"
+        ],
+        "recovery": "先查目标回执；无法证明内容一致时保持未知，不重放写入。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "mcp.tools.lookup",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "id",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "按回执编号读取本机操作状态和脱敏结果。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "mcp.tools.import",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "path",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local-project"
+        ],
+        "recovery": "导入生成材料与操作回执；重复内容复用原版本。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "confirmed-receipt",
+        "guiPath": "/connections",
+        "id": "mcp.roles.grant",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "role",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [
+              "read",
+              "write"
+            ],
+            "description": "",
+            "name": "access",
+            "required": true,
+            "secret": false,
+            "type": "array"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "授权逐次确认；只扩到指定账户和角色。",
+        "service": "mcp",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "confirmed-receipt",
+        "guiPath": "/connections",
+        "id": "mcp.roles.revoke",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "connection",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "",
+            "name": "role",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "撤销后下一次调用立即拒绝；不撤回已发生的远端副作用。",
+        "service": "mcp",
+        "status": "supported"
+      }
+    ],
+    "providers": [
+      {
+        "accounts": [
+          "add",
+          "list",
+          "select",
+          "reconnect",
+          "revoke"
+        ],
+        "credentialStorage": "system-vault",
+        "defaultAccess": "read-only",
+        "id": "github",
+        "offline": "unavailable",
+        "recovery": "只读工具可重连；写入未开放，未知结果不重放。",
+        "tools": [
+          "search_repositories",
+          "search_code",
+          "search_issues",
+          "issue_read",
+          "get_file_contents"
+        ],
+        "writeApproval": true
+      },
+      {
+        "accounts": [
+          "add",
+          "list",
+          "select",
+          "reconnect",
+          "revoke"
+        ],
+        "credentialStorage": "system-vault",
+        "defaultAccess": "read-only",
+        "id": "notion",
+        "offline": "unavailable",
+        "recovery": "OAuth 回调后保存；写入未知先回查，不自动重发。",
+        "tools": [
+          "notion-search",
+          "notion-fetch",
+          "notion-create-pages"
+        ],
+        "writeApproval": true
+      },
+      {
+        "accounts": [
+          "add",
+          "list",
+          "select",
+          "reconnect",
+          "revoke"
+        ],
+        "credentialStorage": "local-reference",
+        "defaultAccess": "read-only",
+        "id": "obsidian",
+        "offline": "local-only",
+        "recovery": "按路径和内容摘要回查；重连重新扫描本机库。",
+        "tools": [
+          "search_notes",
+          "read_note",
+          "create_note",
+          "import_file"
+        ],
+        "writeApproval": true
+      },
+      {
+        "accounts": [
+          "add",
+          "list",
+          "select",
+          "reconnect",
+          "revoke"
+        ],
+        "credentialStorage": "local-reference",
+        "defaultAccess": "read-only",
+        "id": "zotero",
+        "offline": "local-only",
+        "recovery": "使用本机授权与确定性条目键回查；未知不重放。",
+        "tools": [
+          "zotero.read",
+          "zotero.create",
+          "zotero.note"
+        ],
+        "writeApproval": true
+      },
+      {
+        "accounts": [
+          "add",
+          "list",
+          "select",
+          "reconnect",
+          "revoke"
+        ],
+        "credentialStorage": "local-reference",
+        "defaultAccess": "read-only",
+        "id": "folder",
+        "offline": "local-only",
+        "recovery": "只访问明确选择且未重定向的目录；导入按摘要复用。",
+        "tools": [
+          "search_files",
+          "read_file",
+          "import_file"
+        ],
+        "writeApproval": true
+      },
+      {
+        "accounts": [
+          "add",
+          "list",
+          "select",
+          "reconnect",
+          "revoke"
+        ],
+        "credentialStorage": "system-vault",
+        "defaultAccess": "read-only",
+        "id": "generic",
+        "offline": "unavailable",
+        "recovery": "未知结果先回查；服务无可靠回查能力时保持未知。",
+        "tools": [
+          "server-declared-read",
+          "server-declared-create-note-item"
+        ],
+        "writeApproval": true
+      }
+    ],
+    "unknownResultPolicy": "先查回执；无法核对时保持未知，不自动重发。",
+    "web": [
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "interactive",
+        "guiPath": "/connections",
+        "id": "web.configure",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "桌面返回可编辑目录；实际修改逐项预览，不启动交互终端。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "web.status",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "仅读取本机配置、凭据是否存在和进程离线状态，不测试远端。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.set",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "配置键，最多两层。",
+            "name": "key",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "新值；响应只显示脱敏预览。",
+            "name": "value",
+            "required": true,
+            "secret": true,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "确认前不写入；同请求编号同内容返回原回执，异内容拒绝。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.unset",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "key",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "确认前不写入；撤销后重新读取继承值。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "web.providers",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "只列已注册提供者及本机可用性，不发送检索词。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "provider",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.setup",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "provider",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [
+              "search",
+              "extract",
+              "both"
+            ],
+            "description": "",
+            "name": "capability",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [
+              "auto",
+              "free",
+              "paid"
+            ],
+            "description": "",
+            "name": "tier",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "本机凭据引用，不返回其值。",
+            "name": "credentialRefs",
+            "required": false,
+            "secret": false,
+            "type": "object"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "selected-provider"
+        ],
+        "recovery": "只保存选择；不自动安装依赖，OAuth 登录另走官方通道。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.enable",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "provider",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "确认后启用；不隐式选择替代提供者。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.disable",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "provider",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "确认后停用；不删除凭据或切换当前后端。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "web.accounts",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "只列本机账户标签和授权类型，不输出令牌。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "subscription",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "oauth",
+        "guiPath": "/connections",
+        "id": "web.login",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "account",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [
+              "xai"
+            ],
+            "description": "",
+            "name": "provider",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          },
+          {
+            "choices": [],
+            "description": "官方设备授权轮询票据。",
+            "name": "ticket",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "oauth",
+        "recipients": [
+          "official-provider"
+        ],
+        "recovery": "只走官方授权；取消或失败不保存不完整凭据。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.logout",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "account",
+            "required": false,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "确认后撤销本机授权；远端会话不由桌面接管。",
+        "service": "web",
+        "status": "supported"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "web.browser-status",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "只读路由状态；不附着或接管浏览器。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "web.browser-providers",
+        "parameters": [],
+        "permission": "local-read",
+        "recipients": [
+          "local"
+        ],
+        "recovery": "只读适配器目录；不启动云浏览器。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.browser-setup",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "provider",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "local-write",
+        "recipients": [
+          "browser-provider"
+        ],
+        "recovery": "桌面不写外部浏览器配置。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "provider",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.browser-install",
+        "parameters": [
+          {
+            "choices": [
+              "agent-browser",
+              "browser-use"
+            ],
+            "description": "",
+            "name": "provider",
+            "required": true,
+            "secret": false,
+            "type": "string"
+          }
+        ],
+        "permission": "external-write",
+        "recipients": [
+          "package-registry"
+        ],
+        "recovery": "桌面不自动下载或安装浏览器依赖。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.browser-connect",
+        "parameters": [
+          {
+            "choices": [],
+            "description": "",
+            "name": "endpoint",
+            "required": true,
+            "secret": true,
+            "type": "string"
+          }
+        ],
+        "permission": "external-write",
+        "recipients": [
+          "browser-session"
+        ],
+        "recovery": "桌面不接管外部浏览器或网关会话。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.browser-disconnect",
+        "parameters": [],
+        "permission": "local-write",
+        "recipients": [
+          "browser-session"
+        ],
+        "recovery": "桌面不终止外部浏览器；只读状态仍可查询。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "subscription",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "oauth",
+        "guiPath": "/connections",
+        "id": "web.gateway-login",
+        "parameters": [],
+        "permission": "oauth",
+        "recipients": [
+          "official-gateway"
+        ],
+        "recovery": "桌面不接管网关授权；耗尽不得转 API 计费。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "none",
+          "confirmation": true,
+          "note": ""
+        },
+        "executionMode": "preview-confirm",
+        "guiPath": "/connections",
+        "id": "web.gateway-logout",
+        "parameters": [],
+        "permission": "local-write",
+        "recipients": [
+          "gateway-session"
+        ],
+        "recovery": "桌面不撤销外部网关会话。",
+        "service": "web",
+        "status": "restricted"
+      },
+      {
+        "cost": {
+          "billing": "subscription",
+          "confirmation": false,
+          "note": ""
+        },
+        "executionMode": "read",
+        "guiPath": "/connections",
+        "id": "web.gateway-status",
+        "parameters": [],
+        "permission": "external-read",
+        "recipients": [
+          "gateway"
+        ],
+        "recovery": "桌面不主动探测网关额度或会话。",
+        "service": "web",
+        "status": "restricted"
+      }
+    ],
+    "writeFlow": [
+      "preview",
+      "confirmation",
+      "execute"
+    ]
+  },
+  "snapshot": {
+    "allowedActions": [
+      "abort"
+    ],
+    "error": "",
+    "id": "session_1",
+    "messages": [
+      {
+        "role": "user",
+        "sourceIds": [
+          "source_1"
+        ],
+        "text": "两份县志的记载有何不同？"
+      }
+    ],
+    "ownerInstanceId": "owner_1",
+    "preview": "",
+    "revision": 2,
+    "state": "working",
+    "title": "县志中的水灾",
+    "workspaceId": "workspace_1"
+  }
+}

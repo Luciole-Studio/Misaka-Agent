@@ -1,0 +1,44 @@
+{
+  "name": "misaka-gui",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite apps/web",
+    "build": "vite build apps/web",
+    "check": "node scripts/contracts.mjs --check && tsc --noEmit && node scripts/boundary.mjs && vitest run",
+    "check:i18n": "node scripts/check-i18n.mjs --report",
+    "check:i18n:strict": "node scripts/check-i18n.mjs --check",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "dist:win": "npm --prefix apps/desktop run dist:win"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/noto-sans-jp": "5.3.2",
+    "@fontsource-variable/noto-sans-sc": "5.3.2",
+    "@tanstack/react-query": "^5.90.0",
+    "katex": "^0.16.30",
+    "lucide-react": "^0.562.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@testing-library/react": "^16.3.0",
+    "@types/node": "^24.5.0",
+    "@types/react": "^19.1",
+    "@types/react-dom": "^19.1",
+    "@vitejs/plugin-react": "^5.1.0",
+    "jsdom": "^27.0.1",
+    "json-schema-to-typescript": "^15.0.4",
+    "prettier": "3.6.2",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.1",
+    "vitest": "^4.0.8"
+  }
+}
