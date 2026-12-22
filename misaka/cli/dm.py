@@ -104,7 +104,7 @@ def dm_session_dir(to):
     return sessions.dm_dir(to)
 
 
-def contact_session(to):
+def contact_session(to, *, folder=None):
     """``to``'s Bot Chat: the session in her dm folder holding the title, as Hermes finds a bot's by
     its exact title (``session_bot._target``), or None -- never started, or deleted, and the next
     turn starts one. A file there without the title is not it: a branch of it, a conversation opened
@@ -113,7 +113,8 @@ def contact_session(to):
     from misaka.core.platform.session import run_coro
     from misaka.core.session_manager import buildSessionInfo
 
-    folder = dm_session_dir(to)
+    metered = folder is not None
+    folder = folder or dm_session_dir(to)
     try:
         names = sorted(os.listdir(folder))
     except OSError:
@@ -123,7 +124,12 @@ def contact_session(to):
         if not name.endswith(".jsonl") or not os.path.isfile(path):
             continue
         info = run_coro(buildSessionInfo(path))
-        if info is not None and sessions.canonical_contact(path, info.name, info.parentSessionPath) == to:
+        if info is None or info.parentSessionPath:
+            continue
+        if metered:
+            if info.name == DM_TITLE and os.path.dirname(os.path.realpath(path)) == os.path.realpath(folder):
+                return path
+        elif sessions.canonical_contact(path, info.name, info.parentSessionPath) == to:
             return path
     return None
 
@@ -188,8 +194,43 @@ def _failure(result):
     return result["error"] or (IDLE_TIMEOUT_REASON if result["timed_out"] else None)
 
 
+def _metered_contact(to, charge):
+    """Give each paying workflow its own history. Recheck its Board even on a delayed wake."""
+    folder = dm_session_dir(to)
+    if not charge:
+        return folder, {}
+    import hashlib
+    from contextlib import closing
+
+    from misaka.core.platform import budget, tasks
+    from misaka.core.research import runs
+    from misaka.core.runtime_trace import valid_id
+
+    owner, generation, cap = charge
+    env = {"MISAKA_USAGE_TASK_ID": owner, "MISAKA_USAGE_GENERATION": generation,
+           "MISAKA_USAGE_TOKEN_CAP": str(cap) if cap >= 0 else ""}
+    account = hashlib.sha256(json.dumps(charge[:2]).encode()).hexdigest()[:24]
+    with closing(tasks.connect(CFG["db"])) as board:
+        if not budget.scope(board, owner):
+            raise ValueError("Cannot verify the sender's budget. The message remains queued.")
+        if board.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_cards'").fetchone():
+            row = board.execute("SELECT * FROM research_runs WHERE id=? OR id IN "
+                                "(SELECT run_id FROM research_cards WHERE task_id=?)", (owner, owner)).fetchone()
+            if row is not None:
+                run_id = row["id"]
+                if not valid_id(run_id) or not run_id.startswith("r_"):
+                    raise ValueError("Invalid research owner. The message remains queued.")
+                folder = os.path.join(sessions.sessions_root(), "research", f"{run_id}--contact-{to}")
+                env.update(MISAKA_TRACE_RUN_ID=run_id,
+                           MISAKA_TRACE_DIAGNOSTICS="1" if runs.diagnostics_enabled(row) else "0")
+                if owner != run_id:
+                    env.update(MISAKA_TRACE_CARD_ID=owner, MISAKA_TRACE_GENERATION=generation)
+                return os.path.join(folder, account), env
+    return os.path.join(folder, "workflows", account), env
+
+
 def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_TIMEOUT_SECONDS,
-                  task_id=None, generation=None, summary=None):
+                  task_id=None, generation=None, summary=None, *, preferred=None):
     """Queue ``message`` (when given) and deliver everything queued for ``to`` into its contact
     session in one turn. A message is a row first: the turn claims the rows and keeps them leased.
 
@@ -237,8 +278,12 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
                     task_id=task_id,
                     generation=generation,
                 )
-            rows = messages.pending(con, to, contact=True)
+            target = own or preferred
+            rows = sorted(messages.pending(con, to, contact=True, preferred=target), key=lambda row: row["id"])
             deliverable, discard = messages.delivery_plan(rows)
+            eligible = [r for r in rows if r["id"] in deliverable]
+            batch, charge = messages.contact_batch(con, eligible, preferred=own or preferred)
+            deliverable = {r["id"] for r in batch}
             leased = deliverable | discard
             won = messages.claim(
                 con,
@@ -251,6 +296,12 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
             messages.ack(con, list(discarded), token=token)
             leased -= discarded
             mine = [r for r in rows if r["id"] in leased and r["id"] in deliverable]
+            if target is not None and target not in leased:
+                row = con.execute("SELECT delivered_at FROM messages WHERE id=? AND to_addr=?", (target, to)).fetchone()
+                if row is not None and row["delivered_at"] is not None:
+                    return 0
+                print(f"Message #{target} is unavailable for delivery to {to}.", file=sys.stderr)
+                return 1
             if not mine:
                 print(f"Nothing is queued for {to}.")
                 return 0
@@ -300,8 +351,11 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
             cfg = current_config()
             prof, _model_default = chat.assembly(None if to == "last-order" else to, cfg)
             user_home = os.path.expanduser("~")
-            sess_dir = dm_session_dir(to)
+            sess_dir, metering = _metered_contact(to, charge)
             os.makedirs(sess_dir, exist_ok=True)
+
+            def current_session():
+                return contact_session(to, folder=sess_dir) if charge else contact_session(to)
             role = profiles.role_of(prof)
             from misaka.config import identity
             flags = []
@@ -319,18 +373,19 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
                 "MISAKA_PROFILE_DIR": prof,
                 "MISAKA_WORKSPACE": user_home,
                 "MISAKA_DM_CARD_ALLOWLIST": json.dumps(card_allowlist, separators=(",", ":")),
-                # Its model requests are recorded as they end (metering); a contact session is
-                # no research run's, so they are never capped.
+                # Billing never grants a sender's permissions or its card claim to a contact.
                 "MISAKA_USAGE_DB": os.path.expanduser(CFG["db"]),
                 "MISAKA_USAGE_TASK_ID": f"dm:{to}",
                 "MISAKA_USAGE_GENERATION": "0",
+                "MISAKA_USAGE_TOKEN_CAP": "",
             }
+            env.update(metering)
             from misaka.core.wiring import SessionSpec, assemble
 
             def turn(pinned=None):
                 # The Bot Chat is looked up only after taking the lock; a new one is named as
                 # Hermes titles the one it creates (``title_new_session(..., 'Bot Chat')``).
-                current = pinned or contact_session(to)
+                current = pinned or current_session()
                 where = ["--session", current] if current else ["--name", DM_TITLE]
                 session_assembly = assemble(SessionSpec(
                     profile_dir=prof,
@@ -356,7 +411,7 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
                 # one the first attempt ran in is gone or no longer the Bot Chat, it is refused and
                 # the first failure stands.
                 pinned = r.get("session_file")
-                current = contact_session(to)
+                current = current_session()
                 if pinned is None or (current and os.path.realpath(current) == os.path.realpath(pinned)):
                     r = turn(pinned)
                     failure = _failure(r) if r is not None else None
@@ -398,14 +453,15 @@ def _deliver_once(to, message=None, sender=None, model=None, idle_timeout=IDLE_T
 
 def _left_to_contact(to, consumed):
     """While ``to``'s contact session is running a turn, its inbox pump reads the row: watch for
-    it to be consumed instead of starting a second turn. True when the row was consumed, or the
-    session is still there after ``LIVE_WAIT_SECONDS`` and the row is its responsibility now;
-    False when no contact session is running, or it ended with the row still queued."""
+    it to be consumed before starting another turn. An active turn for a different account
+    cannot receive the row. After timeout, fall back to the serialized delivery path."""
     from misaka.core import session_catalog
     deadline = time.monotonic() + LIVE_WAIT_SECONDS
     while session_catalog.live_contact(to):
-        if consumed() or time.monotonic() >= deadline:
+        if consumed():
             return True
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(LIVE_POLL_SECONDS)
     return False
 
@@ -424,6 +480,8 @@ def deliver(to, message=None, sender=None, model=None, idle_timeout=IDLE_TIMEOUT
         )
     if message:
         raise ValueError("A message being waited on must already be queued.")
+    import contextlib
+
     from misaka.core.network import messages
 
     def consumed():
@@ -441,12 +499,17 @@ def deliver(to, message=None, sender=None, model=None, idle_timeout=IDLE_TIMEOUT
     retry_key = (to or "").strip().encode().hex()
     with _serial(f"retry-{retry_key}"):
         try:
-            if consumed() or _left_to_contact(to, consumed):
+            if consumed():
+                return 0
+            with contextlib.closing(messages.connect()) as mail:
+                charged = messages.contact_charge(mail, int(wait_message))
+            if not charged and _left_to_contact(to, consumed):
                 return 0
         except Exception as error:  # noqa: BLE001 - a mailbox check that fails leaves the delivery to run
             print(f"DM queue check failed: {type(error).__name__}: {error}", file=sys.stderr)
         try:
-            return _deliver_once(to, None, sender, model, idle_timeout, task_id, generation, summary)
+            return _deliver_once(to, None, sender, model, idle_timeout, task_id, generation, summary,
+                                 preferred=int(wait_message))
         except Exception as error:  # noqa: BLE001 - Hermes: an outcome nobody knows is not resent
             print(f"Delivery to {to} could not run: {type(error).__name__}: {error}. "
                   f"Message #{wait_message} stays queued.", file=sys.stderr)

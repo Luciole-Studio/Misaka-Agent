@@ -2606,7 +2606,7 @@ class InteractiveMode:
             finally:
                 with contextlib.suppress(Exception):
                     unregisterAbort()
-        if generation != self._extensionPromptGeneration:
+        if generation != self._extensionPromptGeneration or getattr(self, "isShuttingDown", False):
             self._extensionPromptLock.release()
             return None
         owner = object()
@@ -4219,6 +4219,9 @@ class InteractiveMode:
         if self.isShuttingDown:
             return await asyncio.shield(self._shutdownFuture) if self._shutdownFuture is not None else 0
         self.isShuttingDown = True
+        # Release a trust dialog held by a session transition before waiting for dispose.
+        if hasattr(self, "_extensionPromptGeneration"):
+            self._resetExtensionPrompts()
         # Keep signal handlers registered until terminal cleanup has completed.
 
         if self._pendingUserInputFuture is not None and not self._pendingUserInputFuture.done():

@@ -123,6 +123,8 @@ class PromptGovernanceTests(unittest.TestCase):
                             patch.object(planner, "position", return_value="- fixture option"), \
                             patch.object(planner, "errata_above", return_value=""), \
                             patch.object(planner, "task_sources", return_value={}), \
+                            patch.object(planner.runs, "member_objections", return_value=[]), \
+                            patch.object(planner.runs, "pending_objection_commitments", return_value=[]), \
                             patch.object(planner, "findMostRecentSession", return_value=None), \
                             patch.object(planner.runs, "plan_round", return_value=1), \
                             patch.object(planner, "_call", return_value=(None, "Conclusion", None)) as call:
@@ -186,6 +188,8 @@ class PromptGovernanceTests(unittest.TestCase):
             with self.subTest(round=round_number, left=left), \
                     patch.object(planner, "_lo_session", return_value="/fixture"), \
                     patch.object(planner, "task_sources", return_value={}), \
+                    patch.object(planner.runs, "member_objections", return_value=[]), \
+                    patch.object(planner.runs, "pending_objection_commitments", return_value=[]), \
                     patch.object(planner, "findMostRecentSession", return_value=None), \
                     patch.object(planner.runs, "plan_round", return_value=round_number), \
                     patch.object(planner, "_call", return_value=(None, "Conclusion", None)) as call:

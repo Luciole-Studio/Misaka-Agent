@@ -994,3 +994,150 @@ def test_a_node_s_window_reads_its_own_mail_and_leaves_the_card_notifications_to
     root = SessionSpec(profile_dir="/p", role="last_order", workspace="/w", kind="foreground",
                        sender="last-order", receive_messages=True)
     assert network.part(root).receive_notifications is True
+
+def test_contact_delivery_inherits_only_its_metered_sender(world, monkeypatch):
+    """A child can ask for help without being authorized to speak as the parent card."""
+    from misaka.cli import dm
+    from misaka.core.platform import budget
+    from misaka.core.platform import session as platform_session
+    from misaka.core.research import runs
+
+    tid = _running(world)
+    run = runs.create(world.board, workspace=world.workspace, question="Check two materials.")
+    runs.link_task(world.board,run["id"],tid,kind="research",node=runs.root(world.board,run["id"]),local_id="work")
+    world.board.commit()
+    assert budget.scope(world.board,tid) == {tid,run["id"]}
+    window = _live(world,_sid(),role="last-order",space=SPACE_T1)
+    private = messages.send(world.mail, "10032", "Personal question", sender="user")
+    with budget.usage_context(CFG["db"], tid, 1, 10900):
+        mid = messages.send(world.mail, "10032", "Work question", sender="general-purpose", sender_session=window)
+    calls = []
+
+    async def turn(flags, text, cwd, **kw):
+        calls.append((text,kw["env"]))
+        return {"text":"Noted", "error":None, "timed_out":False, "budget_usage":None}
+
+    monkeypatch.setattr(platform_session,"run_session",turn)
+    assert dm.deliver("10032",sender="general-purpose",wait_message=mid)==0
+    assert calls[0][1]["MISAKA_USAGE_TASK_ID"]==tid
+    assert calls[0][1]["MISAKA_USAGE_GENERATION"]=="1"
+    assert calls[0][1]["MISAKA_USAGE_TOKEN_CAP"]=="10900"
+    assert calls[0][1]["MISAKA_TRACE_RUN_ID"] == run["id"]
+    assert calls[0][1]["MISAKA_TRACE_CARD_ID"] == tid
+    assert "Work question" in calls[0][0] and "Personal question" not in calls[0][0]
+    assert [m["id"] for m in messages.pending(world.mail,"10032",contact=True)]==[private]
+    assert dm.deliver("10032",sender="user",wait_message=private)==0
+    assert calls[1][1]["MISAKA_USAGE_TASK_ID"]=="dm:10032"
+    assert "Personal question" in calls[1][0] and "Work question" not in calls[1][0]
+
+
+def test_contact_batches_keep_distinct_workflows_separate(world):
+    from misaka.core.platform import budget
+    from misaka.core.research import runs
+
+    ids = []
+    for question in ["First", "Second"]:
+        run = runs.create(world.board, workspace=world.workspace, question=question)
+        world.board.commit()
+        with budget.usage_context(CFG["db"],run["id"],1,1000):
+            ids.append(messages.send(world.mail,"10032",question,sender="last-order"))
+    rows=messages.pending(world.mail,"10032",contact=True)
+    selected,charge=messages.contact_batch(world.mail,rows,preferred=ids[1])
+    assert [m["id"] for m in selected]==[ids[1]] and charge[0]==run["id"]
+    assert messages.contact_batch(world.mail,rows,preferred=ids[0])[0][0]["id"]==ids[0]
+    assert messages.contact_batch(world.mail,rows,active=None)[0]==[]
+
+
+def test_contact_default_cap_stays_live_and_histories_are_separate(world, monkeypatch):
+    from misaka.cli import dm
+    from misaka.core.platform import budget
+    from misaka.core.research import runs
+
+    calls = _contact_turns(monkeypatch, None, None, None)
+    run = runs.create(world.board, workspace=world.workspace, question="Study alpha")
+    world.board.commit()
+    monkeypatch.setattr(budget, "default_cap", lambda: 10000)
+    with budget.usage_context(CFG["db"], run["id"], 1):
+        mid = messages.send(world.mail, "10032", "For research", sender="last-order")
+    monkeypatch.setattr(budget, "default_cap", lambda: 20000)
+    assert dm.deliver("10032", sender="last-order", wait_message=mid) == 0
+    assert calls[0]["env"]["MISAKA_USAGE_TOKEN_CAP"] == ""
+    flags = calls[0]["flags"]
+    assert f"{run['id']}--contact-10032" in flags[flags.index("--session-dir") + 1]
+    assert calls[0]["env"]["MISAKA_TRACE_RUN_ID"] == run["id"]
+    assert dm.deliver("10032", message="Personal", sender="user") == 0
+    assert "--session" not in calls[1]["flags"]
+    with budget.usage_context(CFG["db"], run["id"], 1):
+        again = messages.send(world.mail, "10032", "Same research", sender="last-order")
+    assert dm.deliver("10032", sender="last-order", wait_message=again) == 0
+    assert "--session" in calls[2]["flags"]
+    assert dm.contact_session("10032") not in calls[2]["flags"]
+
+
+def test_wake_targets_exact_message_past_backlog_and_cannot_take_wrong_lease(world, monkeypatch):
+    from misaka.cli import dm
+    from misaka.core.platform import budget
+    from misaka.core.research import runs
+
+    calls = _contact_turns(monkeypatch, None)
+    monkeypatch.setattr(messages, "PENDING_BATCH", 2)
+    for i in range(4):
+        messages.send(world.mail, "10032", str(i), sender="user")
+    run = runs.create(world.board, workspace=world.workspace, question="Study alpha")
+    world.board.commit()
+    with budget.usage_context(CFG["db"], run["id"], 1):
+        mid = messages.send(world.mail, "10032", "Over the limit", sender="last-order")
+    assert messages.claim(world.mail, [mid], token="other") == {mid}
+    assert dm.deliver("10032", sender="last-order", wait_message=mid) == 1
+    assert not calls
+    messages.unclaim(world.mail, [mid], token="other")
+    assert dm.deliver("10032", sender="last-order", wait_message=mid) == 0
+    assert calls[0]["env"]["MISAKA_USAGE_TASK_ID"] == run["id"]
+    assert _delivered(world, mid)
+
+
+def test_contact_reply_uses_the_sender_of_this_research(world):
+    from misaka.core.platform import budget
+    from misaka.core.research import runs
+
+    senders = []
+    for name in ["alpha", "beta"]:
+        run = runs.create(world.board, workspace=world.workspace, question=name)
+        world.board.commit()
+        writer = _live(world, _sid(), role="last-order", space=SPACE_T1)
+        with budget.usage_context(CFG["db"], run["id"], 1):
+            messages.send(world.mail, "10032", name, sender="last-order", sender_session=writer)
+        senders.append((run["id"], writer))
+    with budget.usage_context(CFG["db"], senders[0][0], 1):
+        assert _resolve("last-order", sender="10032", contact=True)["to_session"] == senders[0][1]
+    assert _resolve("last-order", sender="10032", contact=True)["to_session"] is None
+
+
+def test_busy_contact_timeout_requires_real_delivery(world, monkeypatch):
+    from misaka.cli import dm
+
+    monkeypatch.setattr(dm, "LIVE_WAIT_SECONDS", 0)
+    _live(world, _sid(), role="10036", kind="dm")
+    assert dm._left_to_contact("10036", lambda: False) is False
+
+def test_contact_replies_to_a_bot_use_the_recipient_queue(world):
+    sender = _live(world, _sid(), role="last-order", kind="dm")
+    messages.send(world.mail, "10032", "Hello", sender="last-order", sender_session=sender)
+    for addr in [sender, "last-order"]:
+        target = _resolve(addr, sender="10032", contact=True)
+        assert target["to_addr"] == "last-order"
+        assert target["to_session"] is None and target["to_task"] is None
+
+
+def test_contact_wake_carries_the_current_trace_over_worker_environment(monkeypatch):
+    from misaka.core.runtime_trace import trace_scope
+
+    spawned = []
+    monkeypatch.setenv("MISAKA_TRACE_RUN_ID", "other")
+    monkeypatch.setenv("MISAKA_TRACE_CARD_ID", "other-card")
+    monkeypatch.setattr(messages.subprocess, "Popen", lambda argv, **kw: spawned.append(kw))
+    with trace_scope("current-run", False):
+        messages.wake_contact("10032", 7, sender="last-order")
+    env = spawned[0]["env"]
+    assert env["MISAKA_TRACE_RUN_ID"] == "current-run"
+    assert "MISAKA_TRACE_CARD_ID" not in env

@@ -46,7 +46,11 @@ def connect(path, timeout=None):
     raises for one: FileNotFoundError, ConnectionRefusedError, TimeoutError."""
     if WINDOWS:
         return _pipe_connect(os.fspath(path), timeout)
-    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock = socket.socket(socket.AF_UNIX)
+    except PermissionError:
+        from misaka.utils import session_loopback
+        return session_loopback.connect(path, timeout)
     try:
         sock.settimeout(timeout)
         sock.connect(os.fspath(path))
@@ -56,10 +60,27 @@ def connect(path, timeout=None):
     return sock
 
 
+def _unix_disabled():
+    """Only an unavailable socket family permits fallback. Path permission errors remain fatal."""
+    try:
+        with socket.socket(socket.AF_UNIX):
+            return False
+    except PermissionError:
+        return True
+
+
 async def open_connection(path, *, limit):
     """``asyncio.open_unix_connection`` for a socket path, on every platform."""
     if not WINDOWS:
-        return await asyncio.open_unix_connection(path, limit=limit)
+        try:
+            return await asyncio.open_unix_connection(path, limit=limit)
+        except PermissionError:
+            if not _unix_disabled():
+                raise
+            from misaka.utils import session_loopback
+            sock = await asyncio.to_thread(session_loopback.connect, path, 5)
+            sock.setblocking(False)
+            return await asyncio.open_connection(sock=sock, limit=limit)
     sock = await asyncio.to_thread(_pipe_connect, os.fspath(path), 10)
     sock.setblocking(False)
     return await asyncio.open_connection(sock=sock, limit=limit)
@@ -69,7 +90,13 @@ async def start_server(callback, path, *, limit):
     """``asyncio.start_unix_server`` at a socket path, on every platform. On POSIX the caller
     still owns the file's mode; on Windows the pipe is created owner-only."""
     if not WINDOWS:
-        return await asyncio.start_unix_server(callback, path, limit=limit)
+        try:
+            return await asyncio.start_unix_server(callback, path, limit=limit)
+        except PermissionError:
+            if not _unix_disabled():
+                raise
+            from misaka.utils import session_loopback
+            return await session_loopback.start_server(callback, path, limit)
     return _PipeServer(callback, os.fspath(path), limit, asyncio.get_running_loop())
 
 

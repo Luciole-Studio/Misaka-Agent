@@ -355,7 +355,7 @@ Options:
   --use-theme <name[/name]>      Set the initial interactive theme for this run (not saved)
   --no-themes                    Disable theme discovery and loading
   --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading
-  --export <file>                Export session file to HTML and exit
+  --export <file>                Export to HTML, or specify a new .jsonl file for portable session data
   --list-models [search]         List available models (with optional fuzzy search)
   --verbose                      Force verbose startup (overrides quietStartup setting)
   --                             End of options: every remaining argument is a message

@@ -18,3 +18,8 @@ __pycache__/
 
 /docs/plans/
 /docs/audits/
+
+# Private development workspaces and personal launcher state
+/.work/
+/.runtime/
+/ms-test-*/

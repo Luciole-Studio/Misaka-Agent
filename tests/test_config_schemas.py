@@ -268,7 +268,7 @@ def test_settings_schema_describes_misakas_settings_not_pis():
     # Every product knob, typed as `product.setting()` casts it.
     for (section, key), cast in KNOBS.items():
         knob = properties[section]["properties"][key]
-        expected = {int: "integer", float: "number", bool: "boolean", str: "string", None: None}[cast]
+        expected = {int: "integer", float: "number", bool: "boolean", str: "string", list: "array", None: None}[cast]
         assert knob.get("type") == expected, (section, key)
     # What a role's own settings.json may hold.
     for key in ROLE_SETTING_KEYS:

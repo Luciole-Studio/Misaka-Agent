@@ -104,6 +104,24 @@ def test_a_credential_lands_in_the_env_section(web_home):
     assert json.loads(web_home.read_text())["env"]["TAVILY_API_KEY"] == "tvly-abc"
 
 
+def test_a_credential_can_be_a_local_environment_reference(web_home, monkeypatch):
+    monkeypatch.setenv("WEB_SECRET_REF", "referenced-secret")
+    config.set_config("env.TAVILY_API_KEY", "env:WEB_SECRET_REF")
+    assert config.provider_env("TAVILY_API_KEY") == "referenced-secret"
+    assert "referenced-secret" not in web_home.read_text()
+
+
+def test_a_credential_can_be_a_system_vault_reference(web_home, monkeypatch):
+    from misaka.core import system_vault
+
+    monkeypatch.setattr(
+        system_vault, "reveal", lambda provider, ref: "vault-secret"
+    )
+    config.set_config("env.TAVILY_API_KEY", "vault:misaka-protected-v1:dpapi:fixture")
+    assert config.provider_env("TAVILY_API_KEY") == "vault-secret"
+    assert "vault-secret" not in web_home.read_text()
+
+
 @posix.modes
 def test_the_file_holding_credentials_is_not_world_readable(web_home):
     config.set_config("env.TAVILY_API_KEY", "tvly-abc")

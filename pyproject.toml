@@ -48,6 +48,7 @@ google = ["google-genai>=1.0"]
 bedrock = ["boto3>=1.35"]
 providers = ["misaka[anthropic,openai,google,bedrock]"]
 browser = ["websockets>=15,<17", "cryptography>=43"]
+serve = ["starlette>=1.6,<2", "uvicorn>=0.52,<1", "pyjwt[crypto]>=2.10"]
 lcm-semantic = ["fastembed"]
 pageindex = []
 

@@ -65,6 +65,7 @@ LAYOUT: dict[str, Entry] = {
     "mcp_auth": Entry("credentials/mcp-auth.json", "secret", 0o600),
     "db": Entry("state/board.db", "state"),
     "messages_db": Entry("state/messages.db", "state"),
+    "desktop": Entry("state/desktop", "state"),
     "spaces": Entry("state/spaces.json", "state"),
     "trust": Entry("state/trust.json", "state"),
     "models_store": Entry("state/models-store.json", "state"),
@@ -108,10 +109,15 @@ LAYOUT: dict[str, Entry] = {
 }
 
 
+def default_cli_home() -> Path:
+    """Default independent CLI account, even when launched under a desktop profile."""
+    return Path.home() / DIR_NAME
+
+
 def configured_root() -> Path:
     """The configured spelling of the home, before resolving links."""
     override = os.environ.get(ENV_HOME, "").strip()
-    return Path(override).expanduser() if override else Path.home() / DIR_NAME
+    return Path(override).expanduser() if override else default_cli_home()
 
 
 def home() -> Path:

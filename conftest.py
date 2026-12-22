@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-_SESSION_HOME = tempfile.mkdtemp(prefix="mh-", dir="/tmp" if os.path.isdir("/tmp") else None)
+_SESSION_HOME = tempfile.mkdtemp(prefix="mh-", dir="/tmp" if os.name != "nt" and os.path.isdir("/tmp") else None)
 os.environ["MISAKA_HOME"] = _SESSION_HOME
 os.environ["MISAKA_OFFLINE"] = "1"
 if os.name == "nt":

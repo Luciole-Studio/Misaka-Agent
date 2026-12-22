@@ -143,6 +143,9 @@ def getShellEnv() -> dict[str, str]:
     from misaka.config.engine import bundle_root
 
     env = dict(os.environ)
+    # PowerShell reads this at process startup, before any command can opt out.
+    # Keep the setting on the child environment, including nested shells.
+    env.setdefault("POWERSHELL_TELEMETRY_OPTOUT", "1")
     if bundle_root() is not None:
         for name in _ARCHIVE_PYTHON_FLAGS:
             env.pop(name, None)

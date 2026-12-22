@@ -81,4 +81,12 @@ def commands() -> dict[str, Any]:
     return found
 
 
-__all__ = ["builtin_names", "commands", "discover"]
+def desktop_api(feature: str) -> Any | None:
+    """Look up an optional service adapter using only bundled discovery entry points."""
+    for mod in _modules():
+        if getattr(mod, "DESKTOP_FEATURE", None) == feature:
+            return mod.desktop_api()
+    return None
+
+
+__all__ = ["builtin_names", "commands", "desktop_api", "discover"]

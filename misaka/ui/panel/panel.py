@@ -1446,7 +1446,7 @@ def _current_session_owner(row, *, writer):
     return "unverified"
 
 
-def _session_open_mode(row, pane):
+def _session_open_mode(row, pane, *, notify=None):
     from misaka.core import session_catalog
 
     if row is None:
@@ -1465,20 +1465,28 @@ def _session_open_mode(row, pane):
         return "attach"
     if owner == "saved" and row["session_kind"] == "foreground":
         from misaka.config import sisters
-        if row["role"] == "last-order" or row["role"] in sisters():
-            return "resume"
+        try:
+            if row["role"] == "last-order" or row["role"] in sisters():
+                return "resume"
+        except ProfilePermissionError:
+            if notify:
+                notify(" Sister profiles are unavailable. Showing saved messages read-only.")
+            # A readable saved transcript remains usable even when the role cannot be resumed.
+            if rank == _HISTORY_PANE:
+                return "focus"
+            return "history"
     if rank == _HISTORY_PANE:
         return "focus"
     return "history"
 
 
-def _session_open_target(action, row, listing):
+def _session_open_target(action, row, listing, *, notify=None):
     """Resolve a sidebar click against current panes. Rendering never probes a control socket."""
     if row and row.get("session_kind") == "node":
         listing = _filter_node_panes(action, row, listing, require_guarded_attach=True)
     by_id = {p["id"]: p for p in listing}
     pane = _matching_session_pane(action, row or {}, open_session_panes(listing), by_id)
-    mode = _session_open_mode(row, pane)
+    mode = _session_open_mode(row, pane, notify=notify)
     if mode == "history" and pane:
         history = _matching_session_pane(action, row or {}, _history_panes(listing), by_id)
         if history:
@@ -1974,6 +1982,19 @@ def _chat_argv(*options, diagnostics=False):
     return [sys.executable, "-m", "misaka", "chat", *mode, *options]
 
 
+def _reopen_chat_argv(row, *, is_fork, diagnostics=False):
+    """Only a deliberate click resuming a saved writable conversation comes here."""
+    argv = _chat_argv(diagnostics=diagnostics)
+    if row["role"] != "last-order":
+        argv += ["--as", row["role"]]
+    argv += ["--session", row["path"]]
+    if (row["role"] == "last-order" and row["session_kind"] == "foreground" and not is_fork
+            and row.get("run_id") and row.get("run_status") == "active"):
+        from misaka.core.research import reopen
+        argv += reopen.panel_args(row)
+    return argv
+
+
 def launch(*, diagnostics=False):
     # Nesting guard, as in herdr main.rs:469-503: every pane process carries MISAKA_NET_PANE,
     # and opening the panel inside a pane would recurse forever. MISAKA_ALLOW_NESTED=1 is the
@@ -2410,7 +2431,7 @@ def launch(*, diagnostics=False):
         listing = panes()
         row = session_row(hit)
         try:
-            mode, pane = _session_open_target(hit, row, listing)
+            mode, pane = _session_open_target(hit, row, listing, notify=show_bottom_bar)
         except ProfilePermissionError as error:
             report_failure(str(error))
             return
@@ -2444,10 +2465,7 @@ def launch(*, diagnostics=False):
         else:
             place = {"space": current["id"], "name": row["label"]}
         if resumed:
-            argv = _chat_argv(diagnostics=diagnostics)
-            if role != "last-order":
-                argv += ["--as", role]
-            argv += ["--session", path]
+            argv = _reopen_chat_argv(row, is_fork=is_fork, diagnostics=diagnostics)
         else:
             argv = [sys.executable, "-m", "misaka", "chat", "--attach" if mode == "attach" else "--read-only",
                     "--session" if path else "--catalog", path or row["catalog_file"]]

@@ -529,6 +529,11 @@ def scan_file(file_path: Path, rel_path: str = "") -> list[Finding]:
             description="file could not be read as UTF-8 text, so it was not scanned",
         )]
 
+    return scan_text(content, rel_path)
+
+
+def scan_text(content: str, rel_path: str) -> list[Finding]:
+    """Apply the same file checks to text held in an uninstalled skill preview."""
     findings = []
     lines = content.split('\n')
     seen = set()

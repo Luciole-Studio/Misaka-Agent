@@ -1,4 +1,4 @@
-"""Tests for fingerprint-cached Sister summaries, summary.model fallback, and DESCRIBE+SOUL reader."""
+"""Tests for fingerprint-cached Sister summaries, explicit summary.model, and DESCRIBE+SOUL reader."""
 
 from __future__ import annotations
 
@@ -20,9 +20,25 @@ from misaka.core.network.wiring import capabilities, network
 from misaka.utils import atomic
 
 
+def _configure_shared(home):
+    (home / "settings.json").write_text(
+        json.dumps({"summary": {"model": "test/fixture", "include_soul_for": ["Katie"]}}), encoding="utf-8",
+    )
+
+
+def _seed_card(folder, fingerprint, summary):
+    policy = profile_summary.CardPolicy.current(folder.name, str(folder.parent))
+    assert policy.include_soul and policy.model
+    assert profile_summary._save_cache_entry(policy.key, {
+        "id": folder.name, "hash": fingerprint, "summary": summary, "source": "llm",
+        "include_soul": True, "model": policy.model, "version": profile_summary._CARD_VERSION,
+    })
+
+
 @pytest.fixture
 def sister_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    _configure_shared(tmp_path)
     folder = tmp_path / "profiles" / "sisters" / "Katie"
     folder.mkdir(parents=True)
     monkeypatch.setitem(network.CFG, "profiles_root", str(folder.parent))
@@ -62,8 +78,7 @@ async def test_research_catalog_uses_same_two_file_summary_as_sister_view(sister
     describe.write_bytes("# 口述史资料\r\n正文".encode("gbk"))
     soul.write_text("# 核查证据", encoding="utf-8")
     fingerprint = profile_summary.profile_fingerprint(describe.read_bytes(), soul.read_bytes())
-    key = str(profile_summary.home.folded(sister_folder))
-    profile_summary._save_cache_entry(key, {"hash": fingerprint, "summary": "同一份最新双文件摘要"})
+    _seed_card(sister_folder, fingerprint, "同一份最新双文件摘要")
     assert "同一份最新双文件摘要" in await _profile_tool("misaka_sister_view", file="both")
     catalog = roster.capability_catalog(root=str(sister_folder.parent))
     profile = next(entry for entry in await _publish_profiles(catalog) if entry["id"] == "Katie")
@@ -194,26 +209,26 @@ def test_cache_merge_preserves_an_existing_cache_if_read_access_fails(sister_fol
     assert path.read_bytes() == original
 
 
-def test_summary_model_four_level_fallback(tmp_path, monkeypatch):
+def test_summary_model_requires_explicit_selection(tmp_path, monkeypatch):
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     settings_path = tmp_path / "settings.json"
 
     from misaka.config import product
 
-    # Level 3: falls back to global default provider/model.
+    # A global provider has no authority over shared cards.
     settings_path.write_text(json.dumps({"defaultProvider": "openai", "defaultModel": "gpt-5.4"}), encoding="utf-8")
     product._settings_cache = None
-    assert profile_summary.resolve_summary_model_ref() == "openai/gpt-5.4"
+    assert profile_summary.resolve_summary_model_ref() is None
 
-    # Level 2: subagents.small_fast_model overrides global default.
+    # The sub-agent model is independent.
     settings_path.write_text(
         json.dumps({"defaultProvider": "openai", "defaultModel": "gpt-5.4", "subagents": {"small_fast_model": "openai/gpt-4o-mini"}}),
         encoding="utf-8",
     )
     product._settings_cache = None
-    assert profile_summary.resolve_summary_model_ref() == "openai/gpt-4o-mini"
+    assert profile_summary.resolve_summary_model_ref() is None
 
-    # Level 1: summary.model takes top priority.
+    # Only the explicitly selected model can receive the data.
     settings_path.write_text(
         json.dumps({
             "defaultProvider": "openai",
@@ -232,6 +247,7 @@ def test_fingerprint_cache_invalidates_on_obsidian_edit_without_touching_source(
     root = tmp_path / "profiles" / "sisters"
     folder = root / "Katie"
     folder.mkdir(parents=True)
+    _configure_shared(tmp_path)
     # Pure Chinese Markdown without YAML frontmatter, well beyond 200 characters.
     describe_text = (
         "# 体育社会学研究导师\n"
@@ -259,8 +275,7 @@ def test_fingerprint_cache_invalidates_on_obsidian_edit_without_touching_source(
     assert "体育社会学研究导师" in info1["summary"]
 
     # Simulate cached semantic summary written by background model refresh.
-    cache_key = str(profile_summary.home.folded(os.path.join(str(root), "Katie")))
-    profile_summary._save_cache_entry(cache_key, {"id": "Katie", "hash": fp, "summary": "专攻体育社会学与质性访谈，风格温和严谨。", "source": "llm"})
+    _seed_card(folder, fp, "专攻体育社会学与质性访谈，风格温和严谨。")
     info2 = profile_summary.get_summary(
         "Katie", str(root), description=desc, describe_body=body, soul_body=soul,
         describe_bytes=d_bytes, soul_bytes=s_bytes, allow_background=False,
@@ -322,7 +337,7 @@ async def test_refresh_summary_now_uses_real_model_runtime_contract(tmp_path, mo
         json.dumps({
             "defaultProvider": "openai",
             "defaultModel": "gpt-4o-mini",
-            "summary": {"model": "gpt-4o-mini" if case == "ambiguous-bare-id" else "openai/gpt-4o-mini"},
+            "summary": {"include_soul_for": ["Katie"], "model": "gpt-4o-mini" if case == "ambiguous-bare-id" else "openai/gpt-4o-mini"},
         }),
         encoding="utf-8",
     )
@@ -359,17 +374,18 @@ async def test_refresh_summary_now_uses_real_model_runtime_contract(tmp_path, mo
                 return [fake_model.model_copy(update={"provider": "openrouter"}), fake_model]
             return [fake_model]
 
-        async def completeSimple(self, model, context, options=None):
-            calls.append(("completeSimple", model.id, getattr(options, "maxTokens", None)))
+        def streamSimple(self, model, context, options=None):
+            from misaka.ai.utils.event_stream import AssistantMessageEventStream
+            stream = AssistantMessageEventStream()
+            calls.append(("streamSimple", model.id, getattr(options, "maxTokens", None)))
+            assert "细致耐心" in context.messages[0].content
             if case == "edited-during-request":
                 (folder / "SOUL.md").write_text("# 新的风格", encoding="utf-8")
                 newest = profile_summary.profile_fingerprint(
                     (folder / "DESCRIBE.md").read_bytes(), (folder / "SOUL.md").read_bytes(),
                 )
-                profile_summary._save_cache_entry(
-                    str(profile_summary.home.folded(folder)), {"hash": newest, "summary": newer_summary},
-                )
-            return AssistantMessage(
+                _seed_card(folder, newest, newer_summary)
+            stream.end(AssistantMessage(
                 content=[TextContent(text="体育社会学导师，专攻足球球迷民族志与媒介话语分析，风格细致耐心且重田野证据。")],
                 api=model.api,
                 provider=model.provider,
@@ -378,7 +394,8 @@ async def test_refresh_summary_now_uses_real_model_runtime_contract(tmp_path, mo
                             cost=UsageCost(input=0, output=0, cacheRead=0, cacheWrite=0, total=0)),
                 stopReason="stop",
                 timestamp=1,
-            )
+            ))
+            return stream
 
     desc, body, _, d_bytes = roster.describe_with_meta("Katie", root=str(root))
     soul, _, s_bytes = roster.read_soul("Katie", root=str(root))
@@ -395,7 +412,7 @@ async def test_refresh_summary_now_uses_real_model_runtime_contract(tmp_path, mo
     expected = None if case == "edited-during-request" else "体育社会学导师，专攻足球球迷民族志与媒介话语分析，风格细致耐心且重田野证据。"
     assert summary == expected
     assert ("getModel", "openai/gpt-4o-mini", None) in calls
-    assert ("completeSimple", "gpt-4o-mini", 260) in calls
+    assert ("streamSimple", "gpt-4o-mini", 260) in calls
 
     # The late response must not replace a summary for an edit made during its request.
     soul, _, s_bytes = roster.read_soul("Katie", root=str(root))
@@ -417,12 +434,12 @@ async def test_partial_sister_view_does_not_pollute_two_file_fingerprint_and_pag
     assert len(long_soul) > 10_000
     (folder / "SOUL.md").write_text(long_soul, encoding="utf-8")
 
+    _configure_shared(tmp_path)
     # Seed valid 2-file LLM cache.
     d_bytes = (folder / "DESCRIBE.md").read_bytes()
     s_bytes = (folder / "SOUL.md").read_bytes()
     fp = profile_summary.profile_fingerprint(d_bytes, s_bytes)
-    cache_key = str(profile_summary.home.folded(os.path.join(str(root), "Katie")))
-    profile_summary._save_cache_entry(cache_key, {"id": "Katie", "hash": fp, "summary": "精准缓存摘要", "source": "llm"})
+    _seed_card(folder, fp, "精准缓存摘要")
 
     collector = wiring.ToolCollector()
     network._install(collector, SimpleNamespace())

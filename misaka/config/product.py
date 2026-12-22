@@ -26,6 +26,7 @@ _PATHS = ("db", "messages_db", "web_cache", "office_cache", "office_intent",
 _KNOBS = {
     "token_cap": ("research", "token_cap", 0, int),
     "research_plan_approval": ("research", "plan_approval", True, bool),
+    "research_mode": ("research", "mode", "standard", str),
 }
 
 KNOBS = {
@@ -38,6 +39,7 @@ KNOBS = {
     ("panel", "prefix"): str,
     ("research", "beast_at"): float,
     ("research", "plan_approval"): bool,
+    ("research", "mode"): str,
     ("research", "token_cap"): int,
     ("subagents", "agent_list_in_messages"): bool,
     ("subagents", "auto_background_tasks"): bool,
@@ -56,6 +58,7 @@ KNOBS = {
     ("subagents", "task_max_output"): int,
     ("subagents", "verification_agent"): bool,
     ("summary", "model"): str,
+    ("summary", "include_soul_for"): list,
     ("tui", "esc_timeout_ms"): float,
     ("vision", "model"): str,
 }
@@ -94,6 +97,10 @@ def _fit(raw, cast):
     """``raw`` converted to ``cast`` (int, float, bool or str; None keeps it as is), or ``_Unfit``."""
     if cast is None or cast is str and isinstance(raw, str):
         return raw
+    if cast is list:
+        if isinstance(raw, list) and all(isinstance(sid, str) and sid.strip() for sid in raw):
+            return list(raw)
+        raise _Unfit("must be a list of Sister IDs")
     if cast is bool:
         if isinstance(raw, bool):
             return raw
@@ -155,7 +162,8 @@ def validate_settings() -> list[str]:
 
 NOT_NEGATIVE = {("research", "token_cap")}
 
-ONE_OF = {("documents", "mineru_tier"): ("advanced", "standard", "basic"),
+ONE_OF = {("research", "mode"): ("standard", "deep"),
+          ("documents", "mineru_tier"): ("advanced", "standard", "basic"),
           ("documents", "ocr_engine"): ("auto", "mineru", "ocrmypdf")}
 
 

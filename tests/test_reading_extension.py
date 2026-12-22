@@ -188,6 +188,21 @@ async def test_a_prose_answer_is_kept_as_the_reading(project, model):
     assert "Leaving needs money." in read(run.note_path("N0"))
 
 
+async def test_tool_preamble_then_empty_length_does_not_publish_a_note(project, model):
+    from misaka.ai.providers.faux import fauxAssistantMessage, fauxText, fauxToolCall
+    from misaka.extensions.reading.store import ReadingError
+
+    run = await opened(project)
+    model.faux.setResponses([
+        fauxAssistantMessage([fauxText("I will inspect the materials."),
+                              fauxToolCall("doc_outline", {"doc_id": run.sources()[0].id})], {"stopReason": "toolUse"}),
+        fauxAssistantMessage([], {"stopReason": "length"}),
+    ])
+    with pytest.raises(ReadingError, match="produced no reading"):
+        await model.reader().act(run, "N0", "reconstruct")
+    assert not run.sections("N0")
+
+
 async def test_places_outside_the_readings_materials_are_dropped(project, model):
     run = await opened(project)
     doc = run.sources()[0].id

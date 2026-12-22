@@ -162,10 +162,20 @@ class ModelConfig:
         if not modelsJsonPath:
             return cls({})
         path = normalizePath(modelsJsonPath)
+        from misaka.config import home
+        from misaka.core import chatgpt
+
+        # Signed-in plans are generated locally. A user-supplied models.json
+        # cannot override a registered account or direct it to another URL.
+        plans = {}
+        if Path(path) == home.path("models"):
+            catalog = await asyncio.to_thread(chatgpt.providers)
+            if catalog:
+                plans = dict(ModelsConfigSchema.model_validate({"providers": catalog}).providers)
         try:
             content = await asyncio.to_thread(Path(path).read_text, encoding="utf-8", errors="replace")
         except FileNotFoundError:
-            return cls({})
+            return cls(plans)
         except OSError as error:
             return cls({}, f"Failed to load models.json: {error}\n\nFile: {path}")
 
@@ -179,7 +189,7 @@ class ModelConfig:
         except ValidationError as error:
             return cls({}, f"Invalid models.json schema:\n{_schemaErrors(error)}\n\nFile: {path}")
 
-        return cls(dict(config.providers))
+        return cls({**{k: v for k, v in config.providers.items() if not k.startswith(chatgpt.PREFIX)}, **plans})
 
     def getProvider(self, providerId: str) -> ModelsJsonProvider | None:
         return self._providers.get(providerId)
