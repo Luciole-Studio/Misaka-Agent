@@ -279,7 +279,10 @@ def finish_step(root, wid, rid, attempt, stage, answer):
             result = engine.deliver(run, pages, source.name, body, decisions=decisions)
             if not result["versions"]:
                 receipt["invalid"] = True
-                if _recover_draft(db, root, wid, run):
+                # Keep a retryable final open when only member notes exist. An author can
+                # still close explicitly, but notes alone must not replace a missing draft.
+                saved_draft = any(item["kind"] == "draft" for item in run["_sealed"])
+                if (saved_draft or run["used"] >= run["limit"]) and _recover_draft(db, root, wid, run):
                     store.save(db, wid, state)
                     return True
                 store.requeue_inquiries(run)

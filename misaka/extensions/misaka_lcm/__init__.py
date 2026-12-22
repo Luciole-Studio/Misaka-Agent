@@ -54,3 +54,37 @@ def activate(spec):
         return register(harn, kind=spec.kind, workspace=workspace, source=source)
 
     return register_for_session
+
+
+DESKTOP_FEATURE = "context_archive"
+
+
+def desktop_api():
+    """Offer a managed archive and the optional desktop maintenance backend."""
+    from types import SimpleNamespace
+    from .host import capacity, config_bridge, context_engine, execution, repair, request_pages, settings, storage
+    from .host.extension import context_prepare
+
+    return SimpleNamespace(
+        capability=COMMAND, payload_tokens=capacity.payload_tokens, context_prepare=context_prepare,
+        config_bridge=config_bridge, context_engine=context_engine, execution=execution, repair=repair,
+        request_pages=request_pages, settings=settings, storage=storage, vendor=_desktop_vendor,
+    )
+
+
+def _desktop_vendor(name):
+    # The operator modules consult HOME on import. Load only for an explicit request.
+    import importlib
+
+    targets = {
+        "lcm_command": ("command", None),
+        "lcm_tools": ("tools", None),
+        "presets": ("presets", None),
+        "rebuild_assertions": ("assertion_rebuild", "rebuild_assertions"),
+        "backup_database": ("maintenance", "backup_database"),
+    }
+    if name not in targets:
+        raise AttributeError(name)
+    module_name, attribute = targets[name]
+    module = importlib.import_module(f".vendor.{module_name}", __name__)
+    return module if attribute is None else getattr(module, attribute)

@@ -291,6 +291,7 @@ class ResearchScope:
     def __init__(self, root, output=None, *, model=None, profile=None, planning_only=False):
         from pydantic import BaseModel, ConfigDict, Field
 
+        from misaka import extensions
         from misaka.ai.utils.typebox_helpers import typeboxSchema
         from misaka.core.extensions.types import ToolDefinition
 
@@ -301,24 +302,24 @@ class ResearchScope:
 
         self.pages = {}
         self._archive = None
+        self._history = extensions.desktop_api("context_archive")
 
         async def recall(call_id, args, signal, on_update, ctx):
             from misaka.ai.runtime_observation import observe
             from misaka.core.platform.prompt_guard import untrusted
-            from misaka.extensions.misaka_lcm.host import request_pages
 
             try:
                 request = Recall.model_validate(args)
                 if not self._archive or self.archive_context(ctx).lcm_project != self._archive.lcm_project:
                     raise ValueError("No visible archived result for this session.")
-                text = request_pages.recall(self.pages, request.store_id, request.content_offset)
+                text = self._history.request_pages.recall(self.pages, request.store_id, request.content_offset)
             except ValueError:
                 observe("context_retrieval", status="error", counts={"errors": 1})
                 raise
             observe("context_retrieval", status="ok", counts={"hits": 1, "misses": 0})
             return {"content": [{"type": "text", "text": untrusted("archived-research-read", text)}]}
 
-        self.tools = [ToolDefinition(
+        self.tools = [] if self._history is None else [ToolDefinition(
             name="misaka_research_recall", label="Recall a material excerpt",
             description="Read an archived result shown in this session. Use next_offset for the next slice.",
             parameters=typeboxSchema(Recall), execute=recall)]
@@ -331,6 +332,8 @@ class ResearchScope:
         if self.output and (self.output == self.root or not self.output.is_relative_to(self.root)):
             raise ValueError("A research card must have its own output directory.")
         self.allowed = _BASE | (_CARD | {"write", "edit"} if output else _COORDINATOR)
+        if self._history is None:
+            self.allowed -= {"misaka_research_recall"}
         self.short_source = _short_source(self.root)
         if self.planning_only:
             self.allowed = self.allowed - {name for name in _BASE if name.startswith("doc_")}
@@ -353,16 +356,17 @@ class ResearchScope:
         # The native preflight runs before every provider request and fails closed.
         self.pages = {}
         self.check_model(event["model"])
-        from misaka.extensions.misaka_lcm.host.extension import context_prepare
+        if self._history is None:
+            return {"execute": None}
 
         self._archive = self.archive_context(ctx)
-        return await context_prepare(event, self._archive, managed_pages=self.pages)
+        return await self._history.context_prepare(event, self._archive, managed_pages=self.pages)
 
     def archive_context(self, ctx):
         """Keep a managed cache outside the study's readable files, isolated even from sibling cards."""
         import hashlib
 
-        from misaka.extensions.misaka_lcm.host import storage
+        storage = self._history.storage
 
         sid = ctx.sessionManager.getSessionId()
         if not sid:
@@ -373,12 +377,11 @@ class ResearchScope:
         return archive
 
     async def session_shutdown(self, event, ctx):
-        from misaka.extensions.misaka_lcm.host import context_engine, execution
-
         self.pages = {}
         archive, self._archive = self._archive, None
         if archive is None:
             return
+        context_engine, execution = self._history.context_engine, self._history.execution
         try:
             await execution.off_loop(context_engine.close, archive, ctx=archive, must_finish=True)
         finally:

@@ -176,3 +176,74 @@ def test_repair_changes_one_field_keeps_a_copy_and_reports_first(tmp_path):
     assert {key: value for key, value in written.items() if key != "contextSummaries"}["contextMessages"] \
         == entry["contextMessages"]
     assert Path(said[-1].split(": ", 1)[1], "a.jsonl").read_bytes() == original
+
+
+def _repairable_session(root, name):
+    path = root / (name + ".jsonl")
+    header = {"type": "session", "id": name}
+    entry = checkpoint("old summary", "old summary")
+    path.write_bytes((json.dumps(header) + "\n" + json.dumps(entry) + "\n").encode())
+    return path
+
+
+def test_repair_skips_a_writer_acquired_after_preview(tmp_path):
+    from misaka.core.session_write_lock import SessionWriteLock
+
+    busy = _repairable_session(tmp_path, "active")
+    idle = _repairable_session(tmp_path, "idle")
+    original = busy.read_bytes()
+    plan = repair.plan(root=tmp_path)
+    said = []
+    with SessionWriteLock.acquire(str(busy)):
+        repair.apply_plan(plan, say=said.append)
+    assert busy.read_bytes() == original and "1 in use" in said[0]
+    assert b"contextSummaries" in idle.read_bytes()
+    backup = Path(said[-1].split(": ", 1)[1])
+    assert not (backup / busy.name).exists() and (backup / idle.name).is_file()
+
+
+def test_repair_holds_each_writer_through_validation_backup_and_replacement(tmp_path, monkeypatch):
+    from misaka.core import session_history
+    from misaka.core.session_write_lock import SessionWriteConflictError, SessionWriteLock
+
+    paths = [_repairable_session(tmp_path, name) for name in ("one", "two")]
+    plan = repair.plan(root=tmp_path)
+    read, write = session_history.read_bytes, repair.atomic.write_bytes
+    checked = []
+
+    def locked(path):
+        with pytest.raises(SessionWriteConflictError), SessionWriteLock.acquire(str(path)):
+            pytest.fail("repair did not exclude a concurrent writer")
+
+    def validating(path):
+        locked(path)
+        checked.append(path)
+        return read(path)
+
+    def writing(path, data, **kwargs):
+        assert checked == paths
+        for source in paths:
+            locked(source)
+        write(path, data, **kwargs)
+
+    monkeypatch.setattr(session_history, "read_bytes", validating)
+    monkeypatch.setattr(repair.atomic, "write_bytes", writing)
+    repair.apply_plan(plan)
+    for path in paths:
+        with SessionWriteLock.acquire(str(path)):
+            assert b"contextSummaries" in path.read_bytes()
+
+
+def test_repair_rechecks_every_digest_before_writing_and_releases_locks(tmp_path):
+    from misaka.core.session_write_lock import SessionWriteLock
+
+    first = _repairable_session(tmp_path, "a")
+    second = _repairable_session(tmp_path, "b")
+    plan = repair.plan(root=tmp_path)
+    second.write_bytes(second.read_bytes() + b'{"type":"message","text":"later"}\n')
+    with pytest.raises(ValueError, match="changed after preview"):
+        repair.apply_plan(plan)
+    for path in (first, second):
+        with SessionWriteLock.acquire(str(path)):
+            assert b"contextSummaries" not in path.read_bytes()
+    assert b"later" in second.read_bytes()

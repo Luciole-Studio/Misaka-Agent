@@ -31,6 +31,15 @@ class CardOwner:
     token_cap_setting = ""
     resume_command = ""
     rate_limit_max_attempts: int | None = None
+    consultation_events: frozenset[str] = frozenset()
+
+    def inline_submission(self, context: dict[str, Any]) -> bool:
+        """Can the member deliver prose directly for this assignment?"""
+        return False
+
+    def request_guard(self):
+        """Return the per-call reservation factory when this process is managed by the owner."""
+        return None
 
     def card(self, con: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
         """The owner's context for a card it owns, with ``scope`` (the unit of work the card belongs
@@ -215,6 +224,11 @@ def card(con: sqlite3.Connection, task_id: str) -> tuple[CardOwner | None, dict[
 def card_deleted(con: sqlite3.Connection, task_id: str) -> None:
     for owner in _OWNERS:
         owner.card_deleted(con, task_id)
+
+
+def request_guard():
+    """Only the workflow controlling this process can add a provider reservation."""
+    return next((factory for owner in _OWNERS if (factory := owner.request_guard()) is not None), None)
 
 
 def budget_scope(con: sqlite3.Connection, task_id: str) -> set[str] | None:

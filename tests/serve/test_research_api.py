@@ -385,9 +385,9 @@ def test_native_review_stop_resume_and_export(client, model):
         assert second.get(API + "/receipts/launch").json() == {
             "runId": rid, "requestId": "launch", "status": "completed"}
         assert second.get(RUNS, params={"workspaceId": wid}).json()["runs"][0]["needsReview"] is True
-    # One native tool call and one final reply. No implicit profile summary requests.
-    assert len(model.requests) == 2
-    assert first["budget"]["calls"]["confirmed"] == 2
+    # The accepted dispatch is terminal. No extra model call to repeat the plan.
+    assert len(model.requests) == 1
+    assert first["budget"]["calls"]["confirmed"] == 1
     assert all(req.body["model"] == "local-model" for req in model.requests)
     assert "misaka_research_start" not in [t["name"] for req in model.requests for t in req.body.get("tools", [])]
     revise = command(first, "revise", "change", review=first["reviews"][0], text="再核对另一份")
@@ -552,7 +552,7 @@ def test_expected_models_are_checked_before_launch_decisions_and_resume(client, 
     assert client.post(url + "/commands", json=command(first, "stop", "stop")).status_code == 200
     stopped = wait(client, url, lambda v: "resume" in v["allowedActions"])
     assert client.post(url + "/commands", json=command(stopped, "resume", "resume")).status_code == 409
-    assert len(model.requests) == 2
+    assert len(model.requests) == first["budget"]["calls"]["confirmed"] == 1
 
 
 def test_revision_without_tool_stays_pending_and_clarification_reopens_questions(client, model):

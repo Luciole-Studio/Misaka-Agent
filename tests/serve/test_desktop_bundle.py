@@ -160,8 +160,24 @@ def test_native_runtime_layout_checks_interpreter_tools_and_dynamic_libraries(
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(binary(platform))
         file.chmod(0o755)
+    with pytest.raises(ValueError, match="Missing native file misaka"):
+        desktop.verify_native_runtime(tmp_path, target)
+    cli = tmp_path / "bin" / ("misaka" + ext)
+    cli.parent.mkdir()
+    cli.write_bytes(binary(platform))
+    cli.chmod(0o755)
+    with pytest.raises(ValueError, match="Missing desktop CLI wrapper"):
+        desktop.verify_native_runtime(tmp_path, target)
+    wrapper = cli.with_name("misaka.wrap")
+    interpreter = "../" + python
+    standalone = release.cli_wrapper(interpreter, [], desktop=False)
+    wrapper.write_text("\n".join(standalone) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected desktop CLI wrapper"):
+        desktop.verify_native_runtime(tmp_path, target)
+    bundled = release.cli_wrapper(interpreter, [], desktop=True)
+    wrapper.write_text("\n".join(bundled) + "\n", encoding="utf-8")
     desktop.verify_native_runtime(tmp_path, target)
-    for relative in (python, "tools/git" + ext, native, conda + "/pdftotext" + ext):
+    for relative in (python, "bin/misaka" + ext, "tools/git" + ext, native, conda + "/pdftotext" + ext):
         file = tmp_path / relative
         file.write_bytes(binary("win32" if not ext else "linux"))
         with pytest.raises(ValueError, match="architecture"):

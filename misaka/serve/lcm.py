@@ -10,7 +10,6 @@ import asyncio
 import dataclasses
 import hashlib
 import hmac
-import importlib
 import json
 import re
 import secrets
@@ -28,35 +27,23 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from misaka import extensions
 from misaka.core.session_manager import SessionManager
-from misaka.extensions.misaka_lcm.host import (
-    config_bridge,
-    context_engine,
-    repair,
-    settings,
-    storage,
-)
 from misaka.serve import sessions, worker, workspaces
 from misaka.serve.contracts import Identifier
 
-# The vendor command/tools modules evaluate Path.home() at import time, so they
-# must stay lazy: restricted desktop-service processes can start without HOME.
-_LAZY_VENDOR = {
-    "lcm_command": ("misaka.extensions.misaka_lcm.vendor.command", None),
-    "lcm_tools": ("misaka.extensions.misaka_lcm.vendor.tools", None),
-    "presets": ("misaka.extensions.misaka_lcm.vendor.presets", None),
-    "rebuild_assertions": ("misaka.extensions.misaka_lcm.vendor.assertion_rebuild", "rebuild_assertions"),
-    "backup_database": ("misaka.extensions.misaka_lcm.vendor.maintenance", "backup_database"),
-}
+_backend = extensions.desktop_api("context_archive")
+if _backend is None:
+    raise ImportError("The desktop archive adapter is not installed")
+config_bridge = _backend.config_bridge
+context_engine = _backend.context_engine
+repair = _backend.repair
+settings = _backend.settings
+storage = _backend.storage
 
 
 def __getattr__(name: str):
-    try:
-        module_name, attribute = _LAZY_VENDOR[name]
-    except KeyError:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
-    module = importlib.import_module(module_name)
-    value = module if attribute is None else getattr(module, attribute)
+    value = _backend.vendor(name)
     globals()[name] = value
     return value
 

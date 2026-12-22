@@ -90,6 +90,7 @@ def _proposed(enabled: bool, provider=None, model=None):
         if not config.embedding_provider and not config.embedding_model and provider is None and model is None:
             changes.update(embedding_provider="fastembed", embedding_model=_LOCAL_MODEL)
     proposed = {**saved, **changes}
+    current = {name: getattr(config, name) for name in changes}
     apply(config, proposed)
     conflicts = sorted(
         spec.env_key for name, spec in _FIELDS.items()
@@ -99,17 +100,17 @@ def _proposed(enabled: bool, provider=None, model=None):
     if conflicts:
         raise ValueError("LCM_* environment overrides conflict with this change; adjust them first: "
                          + ", ".join(conflicts))
-    return saved, proposed, changes, config
+    return saved, proposed, changes, current, config
 
 
 def preview(enabled: bool, *, provider=None, model=None) -> dict:
     """Describe a recall-settings change without an embedding probe or file write."""
-    saved, proposed, changes, config = _proposed(enabled, provider, model)
+    saved, proposed, changes, current, config = _proposed(enabled, provider, model)
     result = {
         "read_only": True,
         "target": str(path()),
         "changes": changes,
-        "current": {name: getattr(config, name) for name in changes},
+        "current": current,
         "effective": {name: getattr(config, name) for name in changes},
         "saved_before": saved,
         "saved_after": proposed,
@@ -129,7 +130,7 @@ def configure(enabled: bool, *, provider=None, model=None, ctx=None, expected_sa
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with FileLock(str(target) + ".lock", timeout=5):
         # Re-read under the lock so a concurrent settings change cannot be overwritten.
-        saved, proposed, _changes, config = _proposed(enabled, provider, model)
+        saved, proposed, _changes, _current, config = _proposed(enabled, provider, model)
         if expected_saved is not None and saved != expected_saved:
             raise ValueError("LCM recall settings changed after preview; refresh and confirm again")
         if enabled:

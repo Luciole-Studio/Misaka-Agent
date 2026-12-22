@@ -2,14 +2,26 @@
 from __future__ import annotations
 
 import inspect
+import json
 from dataclasses import dataclass, field
 
 from misaka.core.model_controls import capability, needs_qwen_template
-from misaka.extensions.misaka_lcm.host.capacity import payload_tokens
 from misaka.utils.values import read_field
 
 _SHORT_ANSWER = 2800
 _REASONING_ANSWER = 8192
+
+
+def payload_tokens(payload):
+    """Use the installed capacity model, falling back to a conservative UTF-8 byte bound."""
+    from misaka import extensions
+
+    archive = extensions.desktop_api("context_archive")
+    if archive is not None:
+        return archive.payload_tokens(payload)
+    if not isinstance(payload, dict):
+        return 0
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode())
 
 
 class InvalidSettings(ValueError):

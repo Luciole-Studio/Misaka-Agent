@@ -20,7 +20,6 @@ import asyncio
 import contextvars
 import copy
 import logging
-import os
 import time
 from contextlib import contextmanager
 from typing import Any
@@ -36,7 +35,7 @@ from misaka.ai.utils.diagnostics import (
     guardProviderAttempts,
 )
 from misaka.ai.utils.event_stream import AssistantMessageEventStream, spawn_stream_task
-from misaka.core.platform import budget
+from misaka.core.platform import budget, owners
 from misaka.utils.values import read_field
 
 logger = logging.getLogger(__name__)
@@ -193,15 +192,15 @@ def request_estimate(model: Any, context: Any, options: Any = None) -> dict[str,
 
 def metered():
     """Whether an outgoing request is subject to a token or study call reservation."""
-    return budget.ledger() is not None or _local.get() is not None or bool(os.environ.get("MISAKA_MANAGED_RESEARCH"))
+    return budget.ledger() is not None or _local.get() is not None or owners.request_guard() is not None
 
 
 def meter(model: Any, context: Any, options: Any, send) -> AssistantMessageEventStream:
     """The registry's request meter: ``send(options)`` is the provider's own stream call."""
     current = budget.ledger()
     local = _local.get()
-    managed = bool(os.environ.get("MISAKA_MANAGED_RESEARCH"))
-    if current is None and local is None and not managed:
+    request_guard = owners.request_guard()
+    if current is None and local is None and request_guard is None:
         return send(options)
     out = AssistantMessageEventStream()
     startedAt = time.time_ns() // 1_000_000
@@ -253,10 +252,9 @@ def meter(model: Any, context: Any, options: Any, send) -> AssistantMessageEvent
                 _ended(out, model, "aborted", "Request was aborted", startedAt)
                 return
             limited = _limited(options, granted - bound - extra)
-            if managed:
+            if request_guard is not None:
                 from misaka.core import generation
-                from misaka.core.research.scope import StudyCall
-                study_call = StudyCall(model, current, context=context)
+                study_call = request_guard(model, current, context=context)
                 generation.bind_native(limited, model, extra, study_call.reject_payload)
                 await asyncio.to_thread(study_call.reserve)
                 if read_field(read_field(options, "signal"), "aborted"):

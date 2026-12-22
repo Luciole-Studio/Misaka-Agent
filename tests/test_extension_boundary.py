@@ -14,6 +14,12 @@ WIZARD = PACKAGE / "cli" / "setup_wizard.py"
 NAMES = ("lcm", "LCM", "coverage_scan", "coverage maps", "coverage-maps")
 ALLOWED_IMPORTS = {("misaka/modes/interactive/interactive_mode.py", "misaka.extensions.mcp.config.addMcpServerConfig"),
                    ("misaka/modes/interactive/interactive_mode.py", "misaka.extensions.mcp.config.loadMcpConfig")}
+# These field names and the citation syntax are persisted in existing request logs.
+# Keep import checks in force even for the desktop adapter that exposes the public v1 routes.
+TRACE_LITERALS = {
+    "core/request_usage.py": {"context_lcm_result", "lcm_citations"},
+    "core/runtime_trace.py": {"context_lcm_result", "lcm_citations", "lcm:", r"\[(lcm:\d+:\d+-\d+|\d+:\d+)\]"},
+}
 
 
 def _files():
@@ -53,10 +59,15 @@ def test_nothing_outside_the_extensions_names_one_in_its_own_text():
     offenders = []
     for path, tree in _files():
         docstrings = _docstrings(tree)
+        relative = path.relative_to(PACKAGE).as_posix()
+        # The dedicated adapter owns its operation IDs, routes and status text.
+        # All other modules, including app registration, must use capability discovery.
+        names = ("coverage_scan", "coverage maps", "coverage-maps") if relative == "serve/lcm.py" else NAMES
         offenders += [f"{path.relative_to(PACKAGE.parent)}:{node.lineno}: {node.value[:60]!r}"
                       for node in ast.walk(tree)
                       if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                      and id(node) not in docstrings and any(name in node.value for name in NAMES)]
+                      and id(node) not in docstrings and any(name in node.value for name in names)
+                      and node.value not in TRACE_LITERALS.get(relative, ())]
     assert offenders == []
 
 
@@ -71,3 +82,20 @@ def test_an_extension_offers_its_own_command():
     assert "lcm" in commands and "Inspect LCM" in (commands["lcm"].__doc__ or "")
     assert "lcm" in app._parser(commands).format_help()
     assert "lcm" not in app._parser().format_help()
+
+
+def test_core_has_no_archive_dependency_when_bundled_extensions_are_absent(tmp_path, monkeypatch):
+    import asyncio
+
+    from misaka import extensions
+    from misaka.core import generation
+    from misaka.core.research.scope import ResearchScope
+
+    monkeypatch.setattr(extensions, "_modules", lambda: iter(()))
+    scope = ResearchScope(tmp_path)
+    assert "misaka_research_recall" not in scope.allowed and not scope.tools
+    validated = []
+    monkeypatch.setattr(scope, "check_model", validated.append)
+    assert asyncio.run(scope.session_context_prepare({"model": "local"}, None)) == {"execute": None}
+    assert validated == ["local"]
+    assert generation.payload_tokens({"messages": [{"role": "user", "content": "原文"}]}) >= 6
