@@ -67,7 +67,7 @@ def run_coro(coro):
     return box["r"]
 
 
-async def open_session(flags, cwd, assembly=None, *, writer_lock=None):
+async def open_session(flags, cwd, assembly=None, *, writer_lock=None, ui=None, project_trust_ui=None):
     """Open and bind a headless session; return ``(runtime, session, error)``."""
     from misaka.cli.args import parseArgs
     from misaka.cli.engine import createRuntimeFactory, resolveCliPaths
@@ -127,9 +127,11 @@ async def open_session(flags, cwd, assembly=None, *, writer_lock=None):
                 modelProfile=assembly.model_profile if assembly else None,
                 modelDefaultsReadOnly=assembly.model_defaults_read_only if assembly else False,
             ),
-            {"cwd": sm.getCwd(), "agentDir": get_agent_dir(), "sessionManager": sm},
+            {"cwd": sm.getCwd(), "agentDir": get_agent_dir(), "sessionManager": sm,
+             **({"projectTrustContext": {"hasUI": True, "ui": project_trust_ui}}
+                if project_trust_ui is not None else {})},
         )
-        return await _bind_session(runtime, parsed.mode)
+        return await _bind_session(runtime, parsed.mode, ui)
     except BaseException:
         await dispose(runtime)
         raise
@@ -138,7 +140,7 @@ async def open_session(flags, cwd, assembly=None, *, writer_lock=None):
             sm.closeWriter()
 
 
-async def _bind_session(runtime, mode):
+async def _bind_session(runtime, mode, ui=None):
     hard = "; ".join(d.message for d in runtime.diagnostics if d.type == "error")
     if hard:
         return runtime, None, hard
@@ -148,7 +150,10 @@ async def _bind_session(runtime, mode):
         model = runtime.session.model
         return runtime, None, f"No configured authentication for {model.provider}/{model.id}; use misaka setup."
     try:
-        await runtime.session.bindExtensions({"mode": "json" if mode == "json" else "print"})
+        bindings = {"mode": "json" if mode == "json" else "print"}
+        if ui is not None:
+            bindings["uiContext"] = ui
+        await runtime.session.bindExtensions(bindings)
     except Exception as error:  # noqa: BLE001 - the caller owns runtime disposal
         return runtime, None, f"{type(error).__name__}: {error}"
     return runtime, runtime.session, None

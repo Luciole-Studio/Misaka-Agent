@@ -32,8 +32,8 @@ SISTER_TOOLS = {
     "misaka_card_request_review": "Configure a different Sister as an independent reviewer before work starts.",
     "misaka_card_review": "Record the independent review decision and actionable feedback through the review contract.",
     "misaka_my_card": "Read your card's current contract, dependency and review state.",
-    "misaka_card_note": "Keep findings, evidence and unresolved questions on the card, not only in messages.",
-    "misaka_card_complete": "Declare the card finished only when its contract deliverable exists; a turn without it leaves the card running.",
+    "misaka_card_note": "Use for separate evidence notes or when the review contract requires one.",
+    "misaka_card_complete": "Submit the cited text directly if supported, or summarize an existing deliverable.",
 }
 
 SUBAGENT_TOOLS = {

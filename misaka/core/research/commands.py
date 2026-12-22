@@ -5,11 +5,13 @@ import os
 from contextlib import contextmanager
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from misaka.core.extensions.types import ToolDefinition
 from misaka.core.network.card_contract import LocalWork
-from misaka.core.research import runs
+from misaka.core.research import drafts, runs
+
+ReportText = drafts.ReportText
 
 
 class Params(BaseModel):
@@ -17,12 +19,15 @@ class Params(BaseModel):
 
 
 class Task(Params):
-    local_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    local_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$", description=(
+        "Required unique ID in this round, e.g. verify-archive. Use it also in dependencies. "
+        "Reuse the exact plan_ref if the coordinator committed to a follow-up."))
     title: str = Field(min_length=1)
     question: str = Field(min_length=1)
     rationale: str = Field(min_length=1)
     deliverable: str = Field(min_length=1, description=(
-        "The file's name on the first line, such as `naval-balance.md`; what it must contain on the lines after it. "
+        "On line one give only the plain filename such as evidence.md without any directories. "
+        "Describe what it must contain on the following lines. "
         "One file per card: other files it writes (a script, data) are named on those lines too."))
     assignee: str = Field(min_length=1)
     assignee_reason: str = Field(min_length=1)
@@ -34,7 +39,8 @@ class Task(Params):
     priority: int = Field(default=0, strict=True)
     local_work: LocalWork | None = Field(None, description=(
         "Only for a native Sister who can finish with already-known local input files and one deliverable. "
-        "Omit for discovery, collaboration, external sources or work that needs other tools."))
+        "Omit for discovery, collaboration, external sources or work that needs other tools. "
+        "When used, local_work.tools must include both read and write."))
 
 
 class RedTeam(Params):
@@ -61,15 +67,55 @@ class Decision(Params):
         "At least two genuinely different possibilities; the node's own line may be one of them."))
 
 
+class PlannedTask(Task):
+    title: str = Field(default="", description="Short card title. Defaults to the investigation question.")
+    rationale: str = ""
+    assignee_reason: str = ""
+    deliverable: str = "result.md"
+    file_hints: list[str] = Field(default_factory=list, alias="@files", exclude=True,
+                                  description="Optional hints only. Never grants file access.")
+    local_id: str = Field(default="", pattern=r"^[A-Za-z0-9_.-]{1,64}$", description=(
+        "Omit for independent tasks. Supply unique IDs for dependencies, appends and promised plan_ref work."))
+
+    @model_validator(mode="after")
+    def resolve_virtual_output(self):
+        # A plan may refer to a not-yet-created logical card path. Its identifier
+        # can resolve dependencies, but only the driver ever chooses a directory.
+        import re
+
+        first, sep, tail = self.deliverable.partition("\n")
+        match = re.fullmatch(
+            r"nodes/[A-Za-z0-9_-]{1,64}/cards/([A-Za-z0-9_-]{1,64})/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,119})",
+            first.strip())
+        if match:
+            label, filename = match.groups()
+            if self.local_id and self.local_id != label:
+                raise ValueError("Card path and local_id disagree. Supply only the output filename.")
+            self.local_id = label
+            self.deliverable = filename + sep + tail
+        return self
+
+
 class Plan(Params):
-    status: Literal["ready", "clarify"]
+    status: Literal["ready", "clarify"] = "ready"
+
+    @model_validator(mode="before")
+    @classmethod
+    def infer_status(cls, value):
+        if isinstance(value, dict) and "status" not in value:
+            if value.get("clarifying_questions"):
+                return {**value, "status": "clarify"}
+            if not value.get("tasks") and not value.get("decisions"):
+                raise ValueError("Specify status for a plan with no tasks or decisions.")
+        return value
+    more: bool = Field(False, strict=True, description="True only when continuing this dispatch with append=true.")
     plan_markdown: str = Field("", description=(
-        "The research design. Required on a plan's first call; an append call may leave it empty to "
-        "keep the recorded one."))
+        "Brief shared design, required on the first call. Put assignment details in tasks only. "
+        "Omit on append to keep the recorded design."))
     reframed_question: str = Field("", description=(
         "Only when the question itself should change: the question as it should now read. It takes "
         "effect once the user agrees to this plan; until then it is a proposal in plan_markdown."))
-    tasks: list[Task] = Field(default_factory=list)
+    tasks: list[PlannedTask] = Field(default_factory=list)
     decisions: list[Decision] = Field(default_factory=list, description=(
         "First plan only, below max_depth: forks this design already sees -- competing hypotheses, "
         "methods, readings, perspectives, scenarios or decompositions to pursue as separate nodes. Beside "
@@ -77,16 +123,37 @@ class Plan(Params):
         "tasks is a pure branch point whose options open at once, independently and in parallel. Complementary "
         "work is not a fork: it belongs in tasks."))
     red_team: RedTeam | None = Field(None, description=(
-        "Required when the plan has tasks: one roster Sister as this node's red team. She critiques every "
-        "version of the conclusion and then, in a separate session, runs the divergence review."))
+        "In deep research assign the node critique and the divergence review to one Sister. "
+        "Standard research schedules a separate risk review only when necessary."))
     clarifying_questions: list[str] = Field(default_factory=list)
     methods: list[dict[str, Any]] = Field(default_factory=list)
     extensions: dict[str, Any] = Field(default_factory=dict)
     append: bool = Field(False, strict=True, description=(
         "Add to the plan already recorded for this round instead of replacing it: recorded tasks stay, "
         "a task with the same local_id is replaced, and plan_markdown, red_team and the other fields "
-        "change only when given. Submit a plan too large for one reply in several calls this way; "
-        "never shrink it to fit one call."))
+        "change only when given. For a large plan, append remaining tasks with explicit local_id "
+        "values and omit unchanged fields."))
+
+    @model_validator(mode="after")
+    def assign_ids(self):
+        occupied = {task.local_id for task in self.tasks if task.local_id}
+        unresolved = {key for task in self.tasks for key in task.dependencies} - occupied
+        number = 1
+        for task in self.tasks:
+            if not task.title:
+                task.title = " ".join(task.question.split())[:80]
+            if not task.rationale:
+                task.rationale = task.question
+            if task.local_id:
+                continue
+            if self.append or unresolved:
+                raise ValueError("Use explicit local_id values when appending or linking tasks. "
+                                 "Unresolved: " + ", ".join(sorted(unresolved)[:12]))
+            while f"task-{number}" in occupied:
+                number += 1
+            task.local_id = f"task-{number}"
+            number += 1
+        return self
 
 
 def _refuse_repeated_ids(tasks):
@@ -173,6 +240,63 @@ class Dispositions(Params):
     dispositions: list[Disposition]
 
 
+class MemberObjection(Params):
+    """A substantive objection filed by an ordinary assigned research member via misaka_card_note."""
+
+    kind: str = Field("counterevidence", description="Category of the objection (e.g. factual_error, counterevidence, method, scope).")
+    claim: str = Field(min_length=1, description="The specific claim, premise, or calculation objected to.")
+    evidence: str = Field(min_length=1, description="Source evidence or locator(s) supporting the objection.")
+    impact: str = Field(min_length=1, description="How this objection affects the card or node conclusion.")
+    minimal_check: str = Field(min_length=1, description="The smallest concrete check needed to verify or resolve it.")
+    change_condition: str = Field(min_length=1, description="What evidence or finding would change the objection or conclusion.")
+    demonstrated_error: bool = Field(False, strict=True, description=(
+        "true when the supplied evidence already demonstrates a factual or calculation error; "
+        "declining investigation cannot excuse it."))
+    finding_id: str = Field("", description=(
+        "Optional ledger finding ID (f_...) that this objection arises from."))
+    priority: int = Field(default=0, strict=True)
+    question: str = Field("", exclude=True, description="Optional related question.")
+
+    @model_validator(mode="after")
+    def preserve_question(self):
+        if self.question and self.question != self.claim and self.question not in self.minimal_check:
+            self.minimal_check += "\n" + self.question
+        return self
+
+
+OBJECTION_DISPOSITIONS = Literal[
+    "correct",
+    "supplement_evidence",
+    "reassign",
+    "decline_investigation",
+    "escalate_author",
+    "branch",
+]
+
+
+class ObjectionDisposition(Params):
+    issue_id: str = Field(min_length=1)
+    answer: str = Field(min_length=1, description="Direct substantive answer to the member's objection.")
+    disposition: OBJECTION_DISPOSITIONS = Field(description=(
+        "correct: apply an explicit correction; "
+        "supplement_evidence: schedule supplemental evidence via existing plan controls; "
+        "reassign: reassign work via existing plan controls; "
+        "decline_investigation: decline further investigation with justification (disallowed for demonstrated errors); "
+        "escalate_author: escalate to the author/user for decision; "
+        "branch: open a genuine alternative decision with two or more options below max_depth."))
+    correction: str = Field("", description=(
+        "Required non-empty corrected text/claim when disposition is 'correct' or for late counterevidence."))
+    reason: str = Field(min_length=1, description="Justification for the chosen disposition.")
+    plan_ref: str = Field("", description=(
+        "Next round card local_id for supplement_evidence/reassign, or existing decision ID for branch."))
+    branch_decision: Decision | None = Field(None, description=(
+        "Optional new decision (question, stakes, >=2 options with premises) opened when disposition is 'branch'."))
+
+
+class ObjectionDispositions(Params):
+    dispositions: list[ObjectionDisposition]
+
+
 class Alternative(Params):
     kind: str = Field("", description="What sort of proposal this is, in a few words of your own.")
     proposal: str = Field(min_length=1, description="The possibility or the gap, stated so a Last Order could plan it.")
@@ -209,8 +333,57 @@ class Declined(Params):
 
 
 class Decide(Params):
+    partial: bool = Field(False, description="Save this subset without opening branches.")
+    continue_from: str | None = Field(None, pattern="^[a-f0-9]{24}$", description="Version of a prior subset.")
     decisions: list[DecideDecision] = Field(default_factory=list)
     declined: list[Declined] = Field(default_factory=list)
+
+    @field_validator("decisions", "declined", mode="before")
+    @classmethod
+    def _structured_items(cls, value):
+        if isinstance(value, str) or (isinstance(value, list) and any(isinstance(x, str) for x in value)):
+            raise ValueError(
+                "Send a JSON array of objects, without quoting the array or its items. Use [] for none. "
+                "For a long reply send one complete decision (question, stakes, options) or one declined "
+                "issue (issue_id, disposition, reason) with partial=true. Continue with only new items and "
+                "continue_from set to the returned version."
+            )
+        return value
+
+
+def decision_coverage(value, expected):
+    from collections import Counter
+    cited = [s for d in value["decisions"] for option in d["options"] for s in option["sources"]]
+    cited.extend(item["issue_id"] for item in value["declined"])
+    missing = sorted(expected.difference(cited))
+    duplicate = sorted(s for s,n in Counter(cited).items() if n>1)
+    unknown = sorted(set(cited).difference(expected))
+    if duplicate or unknown or (missing and not value.get("partial")):
+        raise ValueError(f"Every divergence proposal and every branch issue appears exactly once. "
+                         f"missing={missing}, duplicate={duplicate}, unknown={unknown}. "
+                         "Use partial=true to save a subset, then continue_from its receipt.")
+    return missing
+
+
+def _decision_chunk(con, run, node, payload, path, call_id, validate):
+    """A partial decision is an immutable proposal, never a command to open a node."""
+    import hashlib
+    import json
+    base = payload.pop("continue_from", None)
+    if base:
+        saved = runs.action(con, run["id"], node["id"], "decide:part:" + base)
+        if not saved:
+            raise ValueError("Unknown partial decision for this node.")
+        for key in ("decisions", "declined"):
+            payload[key] = saved["payload"][key] + payload[key]
+    validate(payload)
+    if not payload.pop("partial", False):
+        return None
+    version = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:24]
+    runs.record_action(con, run, node, "decide:part:" + version, payload,
+                       session_file=path, tool_call_id=call_id)
+    return {"content":[{"type":"text","text":f"Saved partial decision. Use continue_from={version} with new items. "
+                         "Only a complete decision can open branches."}], "details":{"version":version}}
 
 
 class CardsFailed(Params):
@@ -245,10 +418,6 @@ class Erratum(Params):
     claim: str = Field(min_length=1, description="What that conclusion says, quoted as written.")
     correction: str = Field(min_length=1, description="What holds instead.")
     grounds: str = Field(min_length=1, description="What shows it: the card, finding or source, with its path.")
-
-
-class ReportText(Params):
-    markdown: str = Field(min_length=1, description="The complete text in Markdown, beginning with the answer itself.")
 
 
 class Dissolve(Params):
@@ -323,6 +492,32 @@ class Reconcile(Params):
     summary: str = Field(min_length=1, description="One or two lines on what this reconciliation does, for the record.")
 
 
+def pending_plan(con, run, node, key):
+    """A staged batch is durable but never a dispatchable plan or an approval target."""
+    return runs.action(con, run["id"], node["id"], "pending-dispatch:" + key)
+
+
+def _save_plan(con, run, node, key, payload, *, append, more, merge, validate, path, call_id):
+    with runs.task_store.write_txn(con):
+        runs._owned(con, run, node)
+        draft = pending_plan(con, run, node, key)
+        if draft and not append:
+            if more and draft["tool_call_id"] == call_id and draft["payload"] == validate(payload):
+                return draft
+            raise ValueError("A partial plan is saved. Use append=true with the remaining tasks.")
+        previous = runs.action(con, run["id"], node["id"], key)
+        if more and previous:
+            raise ValueError("This round already has a complete plan. Revise it using append=true.")
+        if append and (prior := draft or previous):
+            payload = merge(prior["payload"], payload)
+        payload = validate(payload)
+        target = "pending-dispatch:" + key if more else key
+        saved = runs.replace_action(con, run, node, target, payload, session_file=path, tool_call_id=call_id)
+        if draft and not more:
+            runs.delete_action(con, run["id"], node["id"], draft["action_key"])
+        return saved
+
+
 def tool(con, run, node, *, key, name, description, model, validate, session_dir, session_file=None,
          supersede=False, merge=None, reply=None):
     """Only the owning LO session can record this phase's command; no side effects on construction.
@@ -331,14 +526,14 @@ def tool(con, run, node, *, key, name, description, model, validate, session_dir
     for ``key`` before validation, and replaces it. ``reply(payload)`` is what an accepted call is
     told, when the phase needs it to know more than that the command is queued."""
     async def execute(call_id, raw, _signal, _on_update, ctx):
-        prior = None
         try:
             payload = model.model_validate(raw).model_dump()
-            if payload.pop("append", False) and merge is not None:
-                prior = runs.action(con, run["id"], node["id"], key)
-                if prior:
-                    payload = merge(prior["payload"], payload)
-            payload = validate(payload)
+            more = payload.pop("more", False) if model is Plan else False
+            append = payload.pop("append", False)
+            if more and merge is None:
+                raise ValueError("This tool cannot append plan batches.")
+            if model is not Decide and merge is None:
+                payload = validate(payload)
         except ValueError as error:
             raise ValueError(f"{error} Nothing from this call was recorded; send the corrected call in full.") from error
         manager = getattr(ctx, "sessionManager", None)
@@ -347,13 +542,39 @@ def tool(con, run, node, *, key, name, description, model, validate, session_dir
             raise ValueError("Research command must come from this phase's Last Order session.")
         if session_file and os.path.realpath(path) != os.path.realpath(session_file):
             raise ValueError("Research command must come from the owning Last Order conversation.")
-        record = runs.replace_action if supersede or prior or merge is not None else runs.record_action
-        try:
-            accepted = record(con, run, node, key, payload, session_file=path, tool_call_id=call_id)
-        except ValueError as error:
-            raise ValueError(f"{error} Nothing from this call was recorded.") from error
+        if model is Decide:
+            saved_chunk = _decision_chunk(con, run, node, payload, path, call_id, validate)
+            if saved_chunk:
+                return saved_chunk
+        if merge is not None:
+            try:
+                accepted = _save_plan(con, run, node, key, payload, append=append, more=more,
+                                      merge=merge, validate=validate, path=path, call_id=call_id)
+            except ValueError as error:
+                raise ValueError(f"{error} Nothing from this call was recorded; send the corrected call in full.") from error
+            payload = accepted["payload"]
+            if more:
+                return {"content": [{"type": "text", "text": "Partial plan saved. No cards dispatched. "
+                                     "Continue with append=true, set more=false on the last batch."}],
+                        "terminate": False,
+                        "details": {"run_id": run["id"], "node_id": node["id"],
+                                    "action_key": accepted["action_key"], "session_file": path}}
+        else:
+            record = runs.replace_action if supersede else runs.record_action
+            try:
+                if model is ObjectionDispositions and runs.is_root(node) and node["status"] in runs.NODE_TERMINAL:
+                    _run_owner(session_file, ctx)
+                    accepted = runs.record_run_action(con, run, key, payload, session_file=path, tool_call_id=call_id)
+                else:
+                    accepted = record(con, run, node, key, payload, session_file=path, tool_call_id=call_id)
+            except ValueError as error:
+                raise ValueError(f"{error} Nothing from this call was recorded.") from error
         text = reply(payload) if reply else f"Accepted {name}. The recorded command is queued for execution."
-        return {"content": [{"type": "text", "text": text}],
+        from misaka.core.research.scope import RUN_ENV
+
+        terminal = (os.environ.get(RUN_ENV) == run["id"] and
+                    ((model is Plan and not more) or model is ObjectionDispositions))
+        return {"content": [{"type": "text", "text": text}], "terminate": terminal,
                 "details": {"run_id": run["id"], "node_id": node["id"], "action_key": key,
                             "session_file": accepted["session_file"]}}
 
@@ -385,6 +606,8 @@ def review_tools(con, run, node, *, validate, session_file, round=1, forks=False
 
     async def revise(call_id, raw, _signal, _on_update, ctx):
         payload = Plan.model_validate(raw).model_dump()
+        if payload.pop("more", False):
+            raise ValueError("An approval is pending. Revise with append=true and start only after the last edit.")
         append = payload.pop("append", False)
         with owner(ctx) as path:
             recorded = runs.action(con, run["id"], node["id"], runs.plan_key(round)) if append else None
@@ -591,16 +814,77 @@ def erratum_tool(con, run, node, *, session_file):
                           parameters=Erratum, execute=execute, promptSnippet=description)
 
 
-def report_tool(con, run, *, name, description, model, key, session_file, reply):
-    """A final-report stage's command: what the stage delivers is what this records, never a reply.
-    ``key(payload)`` names the record, and refuses a payload that belongs to no part of the report."""
-    async def execute(call_id, raw, _signal, _on_update, ctx):
-        payload = model.model_validate(raw).model_dump()
-        record_key = key(payload)
-        path = _run_owner(session_file, ctx)
-        runs.record_run_action(con, run, record_key, payload, session_file=path, tool_call_id=call_id)
-        return {"content": [{"type": "text", "text": reply(payload)}],
-                "details": {"run_id": run["id"], "action_key": record_key}}
+def report_tool(con, run, *, description, model, key, session_file, reply, draft, node=None, target=None, edit_base=None):
+    """A stage delivers only its completed command. The same tool can save a node conclusion."""
+    failed_edits = 0
 
-    return ToolDefinition(name=name, label=description, description=description, parameters=model,
-                          execute=execute, promptSnippet=description)
+    async def execute(call_id, raw, _signal, _on_update, ctx):
+        nonlocal failed_edits
+        try:
+            result = apply_request(call_id, raw, ctx)
+        except ValueError:
+            if edit_base is None:
+                raise
+            failed_edits += 1
+            if failed_edits < 20:
+                raise
+            return {"content": [{"type": "text", "text":
+                     "20 unsuccessful candidate edits. Stopped without accepting a new version. "
+                     "Resume with the saved draft and review."}], "terminate": True, "isError": True}
+        if raw.get("markdown") or raw.get("edits") is not None:
+            failed_edits = 0
+        return result
+
+    def apply_request(call_id, raw, ctx):
+        request = model.model_validate(raw)
+        path = _run_owner(session_file, ctx)
+        if getattr(request, "read_base_line", None) is not None:
+            from misaka.core.research.adjudication import inspect_base
+            # The agent validates with Pydantic before dispatch, materializing optional defaults.
+            if edit_base is None or set(request.model_dump(exclude_defaults=True)) != {"read_base_line"}:
+                raise ValueError("Use read_base_line alone while editing a saved candidate.")
+            runs._owned_run(con, run)
+            return inspect_base(edit_base, request.read_base_line)
+        if getattr(request, "edits", None) is not None:
+            from misaka.core.research.adjudication import amend
+            if edit_base is None:
+                raise ValueError("Only a saved report can be edited.")
+            request = request.model_copy(update={"markdown":amend(edit_base, request), "final":None, "base_version":None})
+        elif getattr(request, "base_sha256", None) is not None:
+            raise ValueError("Supply the exact edits with base_sha256.")
+        if (getattr(request,"resolutions",None) or getattr(request,"changes",None)) and (
+                request.markdown is None or request.final is False):
+            raise ValueError("Submit resolutions and changes with the final candidate piece.")
+        with runs.task_store.write_txn(con):
+            if node is None:
+                runs._owned_run(con, run)
+            else:
+                runs._owned(con, run, node)
+            result, text = draft.apply(request, proposer=runs._proposer(path, call_id))
+            if text is None:
+                return result
+            payload = {"markdown": text}
+            for field in ("resolutions","changes"):
+                if field in request.model_fields_set:
+                    payload[field] = [item.model_dump() for item in getattr(request, field)]
+            if getattr(request, "retain_resolutions", False):
+                payload["retain_resolutions"] = True
+            if target is not None:
+                payload["target"] = target
+            saved = runs.action(con, run["id"], draft.node_id, key)
+            if saved is not None and saved["payload"] != payload:
+                raise ValueError("This stage already has a different completed report.")
+            if saved is None:
+                if node is None:
+                    runs.record_run_action(con, run, key, payload, session_file=path, tool_call_id=call_id)
+                else:
+                    runs.record_action(con, run, node, key, payload, session_file=path, tool_call_id=call_id)
+        result["content"][0]["text"] += " " + reply(payload)
+        result["details"].update(run_id=run["id"], action_key=key)
+        # A sealed stage has its durable receipt. Continuing here can only repeat a completed
+        # command. In a mixed batch the runtime still waits for the other tools.
+        result["terminate"] = True
+        return result
+
+    return ToolDefinition(name=drafts.TOOL, label=description, description=description, parameters=model,
+                          execute=execute, promptSnippet=description, promptGuidelines=[drafts.GUIDE])

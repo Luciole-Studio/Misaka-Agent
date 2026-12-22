@@ -80,6 +80,10 @@ def connect(path=None) -> sqlite3.Connection:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA + VERSION_TABLE)
+        con.execute("CREATE TABLE IF NOT EXISTS contact_usage (message_id INTEGER PRIMARY KEY, "
+                    "task_id TEXT NOT NULL, generation TEXT NOT NULL, cap INTEGER NOT NULL)")
+        con.execute("CREATE TRIGGER IF NOT EXISTS delete_contact_usage AFTER DELETE ON messages "
+                    "BEGIN DELETE FROM contact_usage WHERE message_id=OLD.id; END")
         missing = COLUMNS - {row[1] for row in con.execute("PRAGMA table_info(messages)")}
         if missing:
             raise RuntimeError(f"{p} was written by a pre-release MISAKA (no {', '.join(sorted(missing))} "
@@ -93,6 +97,50 @@ def connect(path=None) -> sqlite3.Connection:
         con.close()
         raise
     return con
+
+
+_ANY = object()
+
+
+def _metered_origin():
+    """Only a live metering context on the same Board can assign spending responsibility."""
+    from contextlib import closing
+    from pathlib import Path
+
+    from misaka.core.platform import budget
+
+    current = budget.billing_assignment()
+    if not current:
+        return None
+    path, task_id, generation, cap = current
+    if task_id.startswith("dm:") or not generation.isdecimal():
+        return None
+    board = Path(path).expanduser().resolve()
+    if board != Path(CFG["db"]).expanduser().resolve() or not board.is_file():
+        return None
+    with closing(sqlite3.connect(board.as_uri() + "?mode=ro", uri=True)) as db:
+        if not budget.scope(db, task_id):
+            return None
+    return task_id, generation, -1 if cap is None else cap
+
+
+def contact_batch(con, rows, *, preferred=None, active=_ANY):
+    """A turn may coalesce mail only when the same account funds every message."""
+    if not rows:
+        return [], None
+    ids = tuple(row["id"] for row in rows)
+    marks = ",".join("?" * len(ids))
+    origin = {r[0]: tuple(r[1:]) for r in con.execute(
+        f"SELECT message_id,task_id,generation,cap FROM contact_usage WHERE message_id IN ({marks})",ids)}
+    if preferred is not None and preferred not in ids:
+        return [], None
+    key = active if active is not _ANY else origin.get(preferred if preferred is not None else ids[0])
+    return [row for row in rows if origin.get(row["id"]) == key], key
+
+
+def contact_charge(con, message_id):
+    row = con.execute("SELECT task_id,generation,cap FROM contact_usage WHERE message_id=?", (message_id,)).fetchone()
+    return tuple(row) if row else None
 
 
 def send(
@@ -119,13 +167,27 @@ def send(
         int(time.time()) + max(1, int(hold_seconds))
         if hold_seconds is not None else None
     )
-    con.execute(
-        "INSERT INTO messages (to_addr, sender, body, summary, task_id, generation, "
-        "created_at, lease_expires, lease_token, to_task, to_session, sender_task, sender_session) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (to_addr, sender, body, summary, task_id, generation, int(time.time()),
-         lease_expires, lease_token, to_task, to_session, sender_task, sender_session))
-    return int(con.execute("SELECT last_insert_rowid()").fetchone()[0])
+    charge = _metered_origin() if to_task is None and to_session is None else None
+    if charge:
+        con.execute("SAVEPOINT enqueue_metered")
+    try:
+        cursor = con.execute(
+            "INSERT INTO messages (to_addr, sender, body, summary, task_id, generation, "
+            "created_at, lease_expires, lease_token, to_task, to_session, sender_task, sender_session) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (to_addr, sender, body, summary, task_id, generation, int(time.time()),
+             lease_expires, lease_token, to_task, to_session, sender_task, sender_session))
+        mid = int(cursor.lastrowid)
+        if charge:
+            con.execute("INSERT INTO contact_usage VALUES(?,?,?,?)", (mid, *charge))
+    except BaseException:
+        if charge:
+            con.execute("ROLLBACK TO enqueue_metered")
+        raise
+    finally:
+        if charge:
+            con.execute("RELEASE enqueue_metered")
+    return mid
 
 
 CARD_ID = re.compile(r"^t_[0-9a-f]{6}$")
@@ -145,6 +207,12 @@ def _card_target(card, record):
 
 
 def _session_target(record):
+    if record.get("kind") == "dm":
+        # A contact may currently be spending a different run's budget. Address its queue
+        # so delivery selects the sender's own account and history under the recipient lock.
+        name = record["inbox"]
+        return {"to_addr": name, "to_task": None, "to_session": None, "generation": None,
+                "after_turn": False, "label": f"the {name} contact session"}
     return {"to_addr": record["inbox"], "to_task": None, "to_session": record["id"], "generation": None,
             "after_turn": _after_turn(record), "label": f"session {record['id']} ({record.get('role')})"}
 
@@ -155,9 +223,13 @@ def _last_writer(role, *, inbox):
 
     con = connect()
     try:
+        charge = _metered_origin()
         rows = con.execute(
-            "SELECT sender_session FROM messages WHERE to_addr=? AND to_task IS NULL AND to_session IS NULL "
-            "AND sender=? AND sender_session IS NOT NULL ORDER BY id DESC LIMIT 20", (inbox, role)).fetchall()
+            "SELECT m.sender_session FROM messages m LEFT JOIN contact_usage c ON c.message_id=m.id "
+            "WHERE m.to_addr=? AND m.to_task IS NULL AND m.to_session IS NULL "
+            "AND m.sender=? AND m.sender_session IS NOT NULL AND c.task_id IS ? AND c.generation IS ? "
+            "ORDER BY (m.delivered_at IS NULL AND m.lease_expires>=?) DESC,m.id DESC LIMIT 20",
+            (inbox, role, charge[0] if charge else None, charge[1] if charge else None, int(time.time()))).fetchall()
     finally:
         con.close()
     for session_id in dict.fromkeys(row[0] for row in rows):
@@ -493,12 +565,15 @@ def wake_contact(role, message_id, *, sender):
     """
     argv = [sys.executable, "-m", "misaka", "dm", "--wait-message", str(message_id),
             "--from", sender, "--", role]
+    from misaka.core.runtime_trace import trace_environment
+
     child_env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("MISAKA_USAGE_", "MISAKA_SISTER_OWNER_"))
+        if not k.startswith(("MISAKA_USAGE_", "MISAKA_SISTER_OWNER_", "MISAKA_TRACE_"))
         and k not in {"MISAKA_DM_CARD_ALLOWLIST", "MISAKA_NET_PANE", "MISAKA_NET_SPACE"}
     }
+    child_env.update(trace_environment())
     try:
         subprocess.Popen(
             argv,
@@ -698,7 +773,7 @@ def delivery_plan(rows, board_path=None, *, task_generation=None):
     return deliverable, discard
 
 
-def pending(con, to_addr, *, session_id=None, task_id=None, contact=False, limit=None):
+def pending(con, to_addr, *, session_id=None, task_id=None, contact=False, limit=None, preferred=None):
     """Undelivered messages for one reader, not under a live delivery lease (expired leases return).
 
     A reader is its inbox plus who it is: rows pinned to its session (``session_id``) or to its
@@ -712,8 +787,8 @@ def pending(con, to_addr, *, session_id=None, task_id=None, contact=False, limit
     return con.execute(
         "SELECT * FROM messages WHERE delivered_at IS NULL AND to_addr=? "
         "AND (to_session=? OR to_task=? OR (to_session IS NULL AND to_task IS NULL AND ?)) "
-        "AND (lease_expires IS NULL OR lease_expires<?) ORDER BY id LIMIT ?",
-        (to_addr, session_id or "", task_id or "", 1 if contact else 0, int(time.time()),
+        "AND (lease_expires IS NULL OR lease_expires<?) ORDER BY (id=?) DESC,id LIMIT ?",
+        (to_addr, session_id or "", task_id or "", 1 if contact else 0, int(time.time()), preferred,
          max(1, int(PENDING_BATCH if limit is None else limit)))).fetchall()
 
 
@@ -964,6 +1039,9 @@ class MessagesPart:
             pending, con, self.sender, session_id=self._session_id(), task_id=self.card_task,
             contact=self.contact,
         )
+        if self.contact and rows:
+            active = await run_in_thread(_metered_origin)
+            rows, _ = await run_in_thread(contact_batch, con, rows, active=active)
         deliverable, discard = await run_in_thread(
             delivery_plan, rows, task_generation=self._task_generation(),
         )

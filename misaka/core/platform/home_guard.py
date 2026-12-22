@@ -120,6 +120,35 @@ class HomeGuard:
             target = await asyncio.to_thread(self._read_target, path)
             await defaultReadOperations.access(str(target))
 
+        from functools import lru_cache
+
+        @lru_cache(maxsize=1)
+        def render_pdf(target, fingerprint):
+            from misaka.core.documents import index
+
+            pages = index._pdf_text_layer(str(target))
+            if not pages or not any(page.strip() for page in pages):
+                raise ValueError("No readable PDF text layer. Request an authorized transcript or page images.")
+            if self._read_target(target) != target or index.sha256_file(target) != fingerprint:
+                raise ValueError("The PDF changed during extraction. Read the current edition again.")
+            return "\n".join(
+                f"[PDF page {i}]\n{page.rstrip() or '[No text on this page]'}"
+                for i, page in enumerate(pages, 1)
+            )
+
+        def open_text(path):
+            import io
+
+            from misaka.core.documents import index
+            from misaka.core.tools._common import MAX_WHOLE_READ_BYTES, regular_file
+
+            target = self._read_target(path)
+            if target.suffix.lower() != ".pdf":
+                return defaultReadOperations.openText(str(target))
+            if regular_file(str(target)).st_size > MAX_WHOLE_READ_BYTES:
+                raise ValueError("The PDF exceeds the whole-file limit. Request a smaller selection of pages.")
+            return io.StringIO(render_pdf(target, index.sha256_file(target)))
+
         def replace(path, content):
             atomic.write_text(self._write_target(path), content)
 
@@ -144,7 +173,7 @@ class HomeGuard:
             return await defaultEditOperations.readFile(str(target))
 
         options.setdefault("read", {})["operations"] = SimpleNamespace(
-            **{**vars(defaultReadOperations), "access": access_read})
+            **{**vars(defaultReadOperations), "access": access_read, "openText": open_text})
         options.setdefault("write", {})["operations"] = SimpleNamespace(writeFile=write, mkdir=mkdir)
         options.setdefault("edit", {})["operations"] = SimpleNamespace(
             access=access_edit, readFile=read_edit, writeFile=write)

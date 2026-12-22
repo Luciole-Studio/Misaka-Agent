@@ -181,7 +181,7 @@ written by the program; you decide what to read and how it connects. The reader 
 with /read close."""
 
 
-def action_prompt(*, action, question, intent, lens, focus, method_text, materials, excerpts, prior):
+def action_prompt(*, action, question, intent, lens, focus, method_text, materials, excerpts, prior, instructions=None):
     """The message a study reader receives for one action."""
     parts = [f"# Reading action: {action}"]
     if intent.strip():
@@ -199,6 +199,8 @@ def action_prompt(*, action, question, intent, lens, focus, method_text, materia
         parts.append("## Earlier understanding\n\n" + "\n\n".join(
             f"### {node_id}{f' (lens: {lens_})' if lens_ else ''} {question_}\n\n{body.strip()}"
             for node_id, lens_, question_, body in prior))
+    if instructions:
+        return "\n\n".join([*parts, "## How to work\n\n" + instructions])
     parts.append("## How to work\n\n"
                  "- Read the text as the method says. For more of it use doc_outline / doc_read / doc_find; quote "
                  "only what these tools return, and note the outline node or pages.\n"

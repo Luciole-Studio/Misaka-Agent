@@ -5,7 +5,14 @@ import re
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 
 class LocalWork(BaseModel):
@@ -105,11 +112,67 @@ class Finding(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1)
-    claim_type: Literal["fact", "inference", "interpretation", "normative"] = "fact"
+    claim_type: Literal["fact", "calculation", "inference", "interpretation", "normative"] = "fact"
     quote: str = ""
     source_file: str | None = Field(None, description="Source path or locator, if applicable.")
     doc_id: str | None = None
     page: int | None = Field(None, ge=1, strict=True)
+
+
+    # Numeric reproduction is deliberately a short declarative JSON string on the wire.
+    # Do not advertise the full table grammar in every request's tool declarations.
+    author_reported: bool | None = None
+    version: str | None = None
+    printed_page: str | None = None
+    table: str | None = None
+    row: str | None = None
+    column: str | None = None
+    unit: str | None = None
+    sample: str | None = None
+    risks: list[str] | None = Field(None, max_length=16)
+    supersedes: str | None = Field(None, description="An earlier finding ID corrected by this finding.")
+    correction_reason: str | None = None
+    calculation: str | None = Field(None, description=(
+        'Built-in arithmetic JSON, e.g. {"op":"difference","values":[5.9,6.2],"expected":-0.3,"tolerance":0.01}. '
+        'For percentage_points declare input_unit=percent for [18.7,13.26] or fraction for [0.187,0.1326]. '
+        'For several inputs, declare each exact original quote as a fact on this card. Set operand_sources '
+        'to their source_file locators in values order. Never join paths in one source_file. '
+        'A table specification uses source_file. Scripts are never evaluated.'))
+
+    @field_validator("calculation", mode="before")
+    @classmethod
+    def _calculation(cls, value):
+        if value is None:
+            return None
+        from misaka.core.documents.calculation import parse
+
+        return parse(value).model_dump_json(exclude_unset=True)
+
+    @model_validator(mode="after")
+    def _check_reference(self, info: ValidationInfo):
+        if not (info.context or {}).get("stored"):
+            # Managed doc_read uses a filename and file page. An explicit file
+            # locator already identifies the excerpt. Never turn a page in the
+            # combined file into a printed page or an unrelated corpus ID.
+            if self.doc_id in (None, "sources.md") and re.fullmatch(
+                    r"sources\.md#L[1-9]\d*(?:-L[1-9]\d*)?", self.source_file or ""):
+                self.doc_id = self.page = None
+            elif self.doc_id == "sources.md" and self.source_file in (None, "sources.md") and self.quote:
+                self.source_file = "sources.md"
+                self.doc_id = self.page = None
+            if self.page is not None and not self.doc_id:
+                raise ValueError("page requires doc_id. For printed page numbers use printed_page.")
+            if self.doc_id is not None and not re.fullmatch("[0-9a-f]{12}", self.doc_id):
+                raise ValueError("Use a 12-digit corpus doc_id. Cite paths and #L line numbers in source_file.")
+            if self.source_file and self.source_file.startswith("doc:") and not re.fullmatch(
+                    r"doc:[0-9a-f]{12}(?:#p[1-9][0-9]*)?", self.source_file):
+                raise ValueError("Use doc:<12-digit id>#p<page>, or supply the original path in source_file.")
+        if self.supersedes is not None:
+            if not self.supersedes.strip() or not (self.correction_reason or "").strip():
+                raise ValueError("A corrected finding requires the earlier finding ID and correction_reason.")
+            if not (self.source_file or self.doc_id or self.calculation):
+                raise ValueError("A correction needs a source or a reproducible calculation.")
+        return self
 
 
 def split_deliverable(value):

@@ -155,8 +155,13 @@ def _turn_failure(event):
                     _field(message, "errorMessage") or "request error")
         if stop == "length":
             from misaka.ai.utils._output_limit import output_limit_error
+            if _field(event, "toolBatchTerminated", False) and any(
+                _field(b, "type") == "toolCall" for b in _field(message, "content", [])
+            ):
+                reason = "Repeated truncated tool arguments. No action executed. Resume with smaller sections."
+                return "repeated_truncation", reason, None, reason, message
             reason = output_limit_error(message)
-            return "length", reason, None, reason
+            return "length", reason, None, reason, message
         return None
     return None
 
@@ -197,12 +202,48 @@ def _review_record(submission):
     return ("\n".join(items) or "(nothing recorded)"), len(items)
 
 
+def _owns_consultation_process(run, pid):
+    """A reused pane records the venv launcher even after its first consultation has ended."""
+    import sys
+
+    import psutil
+
+    from misaka.core.platform import processes
+    from misaka.core.subagent.child import PROCESS_GROUP_IDENTITY
+
+    owner = run["pid"]
+    token = run["process_identity"] or ""
+    if owner == pid:
+        return not token or processes.same_identity(
+            token.removeprefix(PROCESS_GROUP_IDENTITY), processes.identity(pid))
+    if owner != os.getppid() or not token.startswith(PROCESS_GROUP_IDENTITY):
+        return False
+    recorded = token.removeprefix(PROCESS_GROUP_IDENTITY)
+    if not recorded or recorded != processes.identity(owner):
+        return False
+    try:
+        launcher = psutil.Process(owner)
+        child = psutil.Process(pid)
+        parent_exe, child_exe = launcher.exe(), child.exe()
+        if not parent_exe or not child_exe:
+            return False
+        # The Windows venv redirector forwards the same arguments to a different executable.
+        # A helper inheriting the card's environment cannot claim its parent's conversation.
+        command = launcher.cmdline()[1:]
+        return (bool(command)
+                and os.path.normcase(os.path.realpath(parent_exe)) == os.path.normcase(os.path.realpath(sys.executable))
+                and os.path.normcase(os.path.realpath(parent_exe)) != os.path.normcase(os.path.realpath(child_exe))
+                and command == child.cmdline()[1:])
+    except (psutil.Error, OSError, ValueError):
+        return False
+
+
 class TodoPart:
     """The ``misaka_todo`` tools and reminder nudges for one task card."""
 
     _consultation = None
 
-    def __init__(self, task_id, sender, *, bounded_card=False):
+    def __init__(self, task_id, sender, *, bounded_card=False, workflow_card=False):
         from typing import Literal
 
         from pydantic import BaseModel, Field, create_model
@@ -218,6 +259,9 @@ class TodoPart:
         self._db_path = CFG["db"]
         self._bdb = bdb
         self._con = None
+        self._track_workflow = False
+        self._progress = None
+        self._last_progress_snapshot = None
         self._results = 0
         self._since_write = 0
         self._empty_nagged = False
@@ -228,6 +272,8 @@ class TodoPart:
         self._held_generation = None
         self._turn_clean = False
         self._bounded_card = bounded_card
+        self._research_card = workflow_card
+        self._last_prose = None
         self._terminal_call_id = None
         self._terminal_end = False
         self._complete_again = ("Then call misaka_card_complete again on its own." if bounded_card else
@@ -329,8 +375,24 @@ class TodoPart:
                 "uncertain": [item.strip() for item in p.uncertain if item.strip()],
             }
 
+            if evidence["findings"]:
+                owner, _ = owners.card(c, task_id)
+                if owner is not None:
+                    unresolved = await owner.check_findings(c, row, evidence["findings"])
+                    evidence["uncertain"].extend(unresolved or ())
+
             def record(kind, payload):
                 generation, claim_lock = self._ownership()
+                if kind == "research_objection" and generation is not None and claim_lock is None:
+                    # A generation alone is not proof that a consultation is still active.
+                    _, run_id, lock = worker.consult_env(task_id)
+                    with bdb.write_txn(c):
+                        active = bdb.live_consultation(c, task_id)
+                        if (not active or active["id"] != run_id or active["claim_lock"] != lock
+                                or active["generation"] != generation or self._completed_row() is None):
+                            return False
+                        return bdb.add_event(c, task_id, kind, {**payload, "claim_lock": None},
+                                             generation=generation, run_id=run_id)
                 if generation is not None and claim_lock is None:
                     raise ValueError("This card is finished: its review is not revised in an answer to a "
                                      "message. Say what you would change with SendMessage; Last Order "
@@ -359,15 +421,33 @@ class TodoPart:
                 ):
                     raise ValueError("Card ownership changed before its evidence was recorded.")
             cards.append_log(row["workspace"], task_id, sender, p.text)
+            located = [
+                f"[{index}] {item['source_file']}"
+                for index, item in enumerate(evidence["findings"])
+                if item.get("source_file", "").startswith("sources.md#L")
+            ]
             recorded = [f"{len(evidence['findings'])} finding(s)" if evidence["findings"] else "",
+                        *located,
                         f"{len(evidence['uncertain'])} uncertainty(ies)" if evidence["uncertain"] else "",
                         *owner_records]
             recorded = ", ".join(item for item in recorded if item)
             return _text("Logged on the card" + (f"; recorded {recorded}." if recorded else "; nothing declared."))
 
-        class CompleteParams(BaseModel):
+        class SummaryParams(BaseModel):
             summary: str = Field(description="What the card delivered, for Last Order: the deliverable, the main "
                                              "findings, and what could not be settled.")
+
+        inline = workflow_card and "objections" in owned_fields
+        CompleteParams = create_model(
+            "CompleteParams",
+            text=(str, Field("", description="Submit cited Markdown. For long work send only the next section.")),
+            use_last_reply=(bool, Field(False, strict=True, description="Submit the previous complete prose reply as text.")),
+            more=(bool, Field(False, strict=True, description="True saves this section without submitting yet.")),
+            base_version=(int, Field(0, ge=0, strict=True, description="For later sections use the last saved version.")),
+            summary=(str, Field("", description="For a separately written file, supply a short summary.")),
+            objections=owned_fields["objections"][1],
+            __config__={"extra": "forbid"},
+        ) if inline else SummaryParams
 
         async def complete_exec(tool_call_id, raw, signal, on_update, ctx):
             from misaka.core.network import worker
@@ -379,11 +459,35 @@ class TodoPart:
                              "ends; answer the message with SendMessage.")
             if row is None:
                 raise ValueError("This card is not running under this session; nothing to complete.")
+            body = getattr(p, "text", "")
+            if inline and p.use_last_reply:
+                if (body or p.more or p.base_version or self._consultation is not None or not self._last_prose
+                        or self._last_prose[:2] != (row["generation"], row["claim_lock"])):
+                    raise ValueError("No eligible complete reply on this attempt. Submit text directly.")
+                body = self._last_prose[2]
+            if inline and (p.more or p.base_version) and not body.strip():
+                raise ValueError("Include the next nonempty section in text.")
+            if inline and p.more and (p.objections or p.summary):
+                raise ValueError("Send objections or summary with the last section only.")
+            if body.strip():
+                owner, context = owners.card(con(), task_id)
+                if not owner or not getattr(owner, "submit_text", None):
+                    raise ValueError("This card requires a separate deliverable.")
+                saved = owner.submit_text(con(), row, tool_call_id, body, base=p.base_version, more=p.more)
+                if p.more:
+                    return saved
+                body = saved
+            summary = p.summary.strip() or " ".join(body.split())[:420]
+            if inline and not summary:
+                raise ValueError("Provide the cited text, or summary for a file already saved.")
             missing = worker.missing_deliverable(row)
             if missing:
                 raise ValueError(f"Cannot complete: the contract deliverable `{missing}` is not under "
                                  f"`{row['output_dir']}` yet. Write it, then call misaka_card_complete again.")
-            submission = worker.build_submission(con(), row, p.summary.strip())
+            if getattr(p, "objections", None):
+                await note_exec(tool_call_id, NoteParams(text="Member objection", objections=p.objections),
+                                signal, on_update, ctx)
+            submission = worker.build_submission(con(), row, summary)
             recorded = _review_record(submission)
             if recorded is not None and worker.attempt_payload(con(), row, "review_record_checked") is None:
                 bdb.add_event(con(), task_id, "review_record_checked", {"items": recorded[1], "claim_lock": row["claim_lock"]},
@@ -394,8 +498,8 @@ class TodoPart:
                     + recorded[0] + "\nIf your file names anything this list does not have -- every gap "
                     "included -- call misaka_card_note again with the complete list (it replaces this one). "
                     "Then call misaka_card_complete again.")
-            worker.declare_completion(con(), row, p.summary.strip())
-            if bounded_card:
+            worker.declare_completion(con(), row, summary)
+            if bounded_card or body.strip():
                 self._terminal_call_id = tool_call_id
                 return {**_text("Completion recorded. The runtime will submit the card when this turn settles."),
                         "terminate": True}
@@ -409,16 +513,16 @@ class TodoPart:
             "Call `misaka_card_complete` only when the contract deliverable exists in the card's output "
             "directory and the work is done; then end the turn with a short summary."
         )
+        if inline:
+            complete_instruction = ("For ordinary research call misaka_card_complete(text=...) alone to save "
+                                    "and submit. For a long answer save sections with more=true, then continue at the returned base_version. For an existing file pass summary instead.")
         self.tools = [
             ToolDefinition(
                 name="misaka_card_complete", label="Complete the card",
-                description="Declare this card's work finished: the contract deliverable is in place and the summary "
-                            "is what Last Order will read. The card is submitted when the turn then ends. A turn that "
-                            "ends without this call leaves the card running: use that for replies to Last Order and "
-                            "progress reports.",
+                description=complete_instruction,
                 parameters=typeboxSchema(CompleteParams), execute=complete_exec,
                 promptSnippet="Declare the card finished and submit it",
-                promptGuidelines=[
+                promptGuidelines=[complete_instruction] if inline else [
                     complete_instruction,
                     ("Answering a message from Last Order or reporting progress does not finish the card: just end "
                      "the turn without the call and keep working on the next one."),
@@ -428,7 +532,7 @@ class TodoPart:
                 description="Add, assign, and update the task card's nested to-do items; progress appears in the global execution tree.",
                 parameters=typeboxSchema(TodoParams), execute=todo_exec,
                 promptSnippet="Create or update this task card's to-do list",
-                promptGuidelines=[
+                promptGuidelines=[] if inline else [
                     "Before substantial work, create a short to-do list and mark one or two immediate items doing.",
                     "Update items as work progresses: doing when started, done only after completion.",
                     "Use blocked with a concrete note when work cannot proceed, then continue independent items.",
@@ -455,7 +559,7 @@ class TodoPart:
                             "attaches the fields its workflow adds.",
                 parameters=NoteParams, execute=note_exec,
                 promptSnippet="Log a decision or change of course on this card",
-                promptGuidelines=["Append findings and uncertainty as work progresses; explain corrections in new notes. Earlier declarations remain visible for review."]),
+                promptGuidelines=[] if inline else ["Append findings and uncertainty as work progresses; explain corrections in new notes. Earlier declarations remain visible for review."]),
         ]
 
     def attach(self, session):
@@ -564,15 +668,18 @@ class TodoPart:
         _gen, run_id, lock = worker.consult_env(self.task_id)
         if run_id is not None:
             run = self._bdb.get_run(con, run_id)
-            if run is not None and run["status"] == "running" and run["claim_lock"] == lock:
+            if (run is not None and run["task_id"] == self.task_id and run["phase"] == self._bdb.CONSULT
+                    and int(run["generation"]) == generation and run["status"] == "running"
+                    and run["claim_lock"] == lock):
                 self._consultation = (run_id, lock)
                 return
         live = self._bdb.live_consultation(con, self.task_id)
         if live is not None:
-            if int(live["generation"]) == generation and live["pid"] in (None, pid):
-                if live["pid"] is None:
-                    self._bdb.bind_consultation(con, live["id"], live["claim_lock"], pid,
-                                                processes.identity(pid))
+            if int(live["generation"]) == generation and (
+                    live["pid"] is None or _owns_consultation_process(live, pid)):
+                if live["pid"] is None and not self._bdb.bind_consultation(
+                        con, live["id"], live["claim_lock"], pid, processes.identity(pid)):
+                    return
                 self._consultation = (live["id"], live["claim_lock"])
             return
         lock = f"consult:{socket.gethostname()}:{pid}:{secrets.token_hex(4)}"
@@ -587,6 +694,71 @@ class TodoPart:
             from misaka.core.network import messages
             messages.settle_consultation(self.con(), *consultation, status, reason=reason)
 
+    async def session_compact(self, event, ctx=None):
+        """Restore a short view of the card's own saved work when the conversation is compacted."""
+        if (self._progress is None or _field(event, "willRetry", False) or self._terminal_end
+                or self._terminal_call_id is not None or self.session is None):
+            return
+        from misaka.core.platform.prompt_guard import untrusted
+
+        row = self._owned_row()
+        if row is None or self._declared():
+            return
+        current = [item for item in items(self.con(), self.task_id) if item["generation"] == row["generation"]]
+        done = [item for item in current if item["status"] == "done"]
+        pending = [item for item in current if item["status"] != "done"]
+        if not done or not pending:
+            return
+        snapshot = tuple((item["id"], item["status"]) for item in current)
+        if self._last_progress_snapshot == snapshot:
+            return
+        self._last_progress_snapshot = snapshot
+        pending.sort(key=lambda item: item["status"] != "doing")
+        outline = "\n".join(f"{item['status']} {item['id']} {_flat(item['text'], 72)}"
+                            for item in (*done[-3:], *pending[:3]))
+        self._nag(f"After compaction: {len(done)} of {len(current)} saved items are marked done. "
+                  "Use misaka_todo_list for all entries before planning or rereading. Check the saved work, "
+                  "record the supporting evidence and continue the missing checks.\n" + untrusted("card-progress", outline),
+                  delivery="steer")
+
+    def guard_workflow_turn(self, turn):
+        """One decision per complete model turn, never in the middle of a tool batch."""
+        if self._track_workflow and self._progress is None:
+            from misaka.core.platform import owners
+            owner, _ = owners.card(self.con(), self.task_id)
+            self._progress = owner.card_tracker() if owner is not None else None
+            self._track_workflow = False
+        if self._progress is None or not turn.toolResults or self._terminal_end or turn.toolBatchTerminated:
+            return False
+        action = self._progress.record(turn)
+        trace = getattr(self.session, "_runtimeTrace", None)
+        counts = {"stalled_turns": int(self._progress.stalled > 0),
+                  "novel_turns": int(not self._progress.stalled),
+                  "material_lines": self._progress.last_lines, "repeated_lines": self._progress.last_overlap}
+        if trace is not None and trace.scope.diagnostics:
+            trace.write("context_progress", request_id=_field(turn.message,"requestId"),
+                        status=action or "observed", counts=counts)
+        if not action or (row := self._owned_row()) is None:
+            return False
+        if action in {"change", "pause"}:
+            self._bdb.add_event(self.con(), self.task_id, "card_progress_check",
+                                {"action":action,"unchanged_turns":self._progress.stalled},
+                                generation=row["generation"], claim_lock=row["claim_lock"])
+        if action == "pause":
+            return bool(self._bdb.block_task(
+                self.con(), self.task_id, "transient",
+                "Twenty consecutive turns without new evidence. Review saved results and change method.",
+                generation=row["generation"], claim_lock=row["claim_lock"]))
+        self._nag({
+            "repeat_error": "Same error twice. Inspect the rejected fields, correct them or change tools.",
+            "overlap": ("Most lines in three recent reads were already returned on this card. "
+                        "Record their page or line locations, then target the missing evidence. "
+                        "Reread the original if the exact passage or an independent check is needed."),
+            "hint": "No new evidence in six turns. Identify the remaining question and use prior results.",
+            "change": "Twelve turns without new evidence. Save your findings now and change method or request help.",
+        }[action])
+        return False
+
     def settle_tool_turn(self, turn):
         return (self._terminal_call_id is not None and len(turn.toolResults) == 1
                 and _matches_completion(turn.message, turn.toolResults[0], self._terminal_call_id))
@@ -597,6 +769,14 @@ class TodoPart:
         self._terminal_end = terminal_batch and _terminal_completion_receipt(event, self._terminal_call_id)
         self._turn_clean = reason == "stop" or (self._bounded_card and terminal_batch)
         self._failure = _turn_failure(event)
+        self._last_prose = None
+        if self._research_card and reason == "stop" and text and self._consultation is None:
+            last = next((msg for msg in reversed(_field(event, "messages", []) or [])
+                         if _field(msg, "role") == "assistant"), None)
+            parts = _field(last, "content", []) or []
+            if (not any(_field(b, "type") == "toolCall" for b in parts)
+                    and not text.startswith(("{", "[{")) and (attempt := self._owned_row())):
+                self._last_prose = (attempt["generation"], attempt["claim_lock"], text)
         can_submit = self._terminal_end or (reason == "stop" and not self._bounded_card)
         row = self._owned_row() if can_submit else None
         from misaka.core.network import worker
@@ -688,13 +868,12 @@ class TodoPart:
         if self._summary_token is token and (accepted or self._owned_row() is None):
             self._summary = self._summary_token = None
 
-    def _settle_failure(self, stop, reason, retry_stop, policy_reason=None):
+    def _settle_failure(self, stop, reason, retry_stop, policy_reason=None, message=None):
         """A run that ended in an error or a cut reply, with nothing left to run automatically
         (pi's retries and recovery are behind ``agent_settled``). A pane used to sit on it with
         the card running, its claim heartbeated and nobody to type -- a headless card fails the
-        same attempt. A cut reply gets one more turn in this session first, told what happened,
-        as a workflow's driver gives Last Order; the second cut fails like an error. The board's
-        failure model decides the rest: a backoff and a retry, or a card that stays failed."""
+        same attempt. An owner may save visible progress and ask for another section. Otherwise a
+        cut reply gets one more turn in this session before the Board's normal retry policy."""
         row = self._owned_row()
         from misaka.core.network import worker
 
@@ -712,6 +891,20 @@ class TodoPart:
                 self._bdb.add_event(self.con(), self.task_id, "budget_stop", {"reason": reason},
                                     generation=generation)
             return
+        if stop == "length" and not self._bounded_card:
+            from misaka.core.platform import owners
+
+            owner, context = owners.card(self.con(), self.task_id)
+            if owner is not None:
+                try:
+                    notice = owner.card_output_limit(self.con(), row, context, self.session, message)
+                except (OSError, ValueError) as error:
+                    reason += f" Could not save a draft: {error}"
+                else:
+                    if notice:
+                        self._continued_generation = generation
+                        self._prompt(notice)
+                        return
         if stop == "length" and self._continued_generation != generation:
             self._continued_generation = generation
             self._prompt(f"Your last reply was cut off: {reason}. Continue the card from where it "
@@ -721,6 +914,7 @@ class TodoPart:
                                generation=generation, claim_lock=row["claim_lock"]):
             self._bdb.mark_failed(self.con(), self.task_id, generation=generation,
                                   claim_lock=row["claim_lock"], reason=reason, retry_stop=retry_stop,
+                                  failure_kind=stop if stop == "repeated_truncation" else None,
                                   policy_reason=policy_reason)
 
     def _hold_if_running(self):
@@ -745,6 +939,11 @@ class TodoPart:
         if not missing and self._bounded_card:
             detail = "the turn ended without a successful standalone `misaka_card_complete` call"
         call = "Call `misaka_card_complete` on its own" if self._bounded_card else "Call `misaka_card_complete`"
+        if missing and self._last_prose:
+            self._hold("If the preceding reply is the complete research result, submit it directly with "
+                       "misaka_card_complete(use_last_reply=true). Include any formal objections in that call. "
+                       "If further work is needed, continue and submit the revised text instead.")
+            return
         self._hold(f"The card is still running: {detail}. {call} when the work "
                    "is done; if this turn only answered a message, keep working.")
 
@@ -800,12 +999,12 @@ class TodoPart:
                 generation=row["generation"], claim_lock=row["claim_lock"],
             )
 
-    def _nag(self, text):
+    def _nag(self, text, *, delivery="followUp"):
         try:
             self.session.moments.send_message(
                 {"customType": "todo-reminder", "display": True,
                  "content": "[To-do reminder] " + text, "details": {}},
-                {"deliverAs": "followUp", "triggerTurn": False})
+                {"deliverAs": delivery, "triggerTurn": False})
         except Exception:  # noqa: BLE001, S110 - reminders must never interrupt work
             pass
 
@@ -886,7 +1085,7 @@ class TodoPart:
             elif name == "web_extract" or name.startswith("browser_"):
                 for path in _field(details, "saved_paths", []) or []:
                     self._record_artifact(path)
-        if name in ("misaka_todo", "misaka_todo_list"):
+        if self._research_card or name in ("misaka_todo", "misaka_todo_list"):
             self._since_write = 0
             return
         self._results += 1

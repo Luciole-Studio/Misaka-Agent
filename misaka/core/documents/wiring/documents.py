@@ -24,6 +24,7 @@ from misaka.core.platform.toolkit import register_tool as _register
 from misaka.core.tools.read import getNonVisionImageNote
 from misaka.core.tools.truncate import TruncationOptions, formatSize, truncateHead
 from misaka.core.web import vision
+from misaka.utils.desktop_process import desktop_options
 from misaka.utils.image_resize import (
     ImageResizeOptions,
     formatDimensionNote,
@@ -70,6 +71,11 @@ def _docs(ctx):
 
 def _printed(hit):
     return f" (printed p. {hit['printed']})" if hit.get("printed") else ""
+
+
+def _folded_note(hit):
+    """A suffix for a kana-folded hit so it is never read as the page's verbatim wording."""
+    return " [kana-folded match, not verbatim]" if hit.get("kana_folded") else ""
 
 
 def _find(query, doc_id, ctx):
@@ -268,6 +274,7 @@ def _render_page(pdf_path, page, scale, box=None):
         [sys.executable, str(Path(__file__).with_name("_pdf_render.py")),
          str(pdf_path), str(page), str(scale), *([json.dumps(box)] if box else [])],
         capture_output=True, timeout=60, check=False,
+        stdin=subprocess.DEVNULL, **desktop_options(),
     )
     if result.returncode:
         reason = result.stderr.decode("utf-8", errors="replace").strip()[-2000:]
@@ -371,7 +378,7 @@ def _render_djvu(djvu_path, page, scale):
     with tempfile.TemporaryDirectory(prefix="misaka-djvu-") as tmp:
         out = os.path.join(tmp, "page.pnm")
         run = subprocess.run([corpus.DJVU_RENDER_BINARY, "-format=pnm", f"-page={page}", f"-size={side}x{side}",
-                              str(djvu_path), out], capture_output=True, timeout=60, check=False)
+                              str(djvu_path), out], capture_output=True, timeout=60, check=False, stdin=subprocess.DEVNULL, **desktop_options())
         if run.returncode or not os.path.exists(out):
             raise RuntimeError(run.stderr.decode("utf-8", errors="replace").strip()[-500:] or f"exit {run.returncode}")
         with Image.open(out) as image:
@@ -380,7 +387,54 @@ def _render_djvu(djvu_path, page, scale):
     return buffer.getvalue(), count
 
 
+
+def _material_result(ctx, name, content, repeat=False):
+    """After permission and content checks, point to a recent exact result on this branch."""
+    if repeat or len(content) < 1024:
+        return _text(content)
+    project = getattr(getattr(ctx, "sessionManager", None), "buildSessionProjection", None)
+    if not callable(project):
+        return _text(content)
+    from misaka.utils.values import read_field
+
+    try:
+        recent = project().messages[-16:]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return _text(content)
+    for msg in reversed(recent):
+        blocks = read_field(msg, "content")
+        if (read_field(msg,"role") != "toolResult" or read_field(msg,"toolName") != name
+                or read_field(msg,"isError") or not isinstance(blocks, list) or len(blocks) != 1):
+            continue
+        call = read_field(msg, "toolCallId")
+        if (read_field(blocks[0],"text") == content and isinstance(call,str)
+                and len(call) <= 100 and call.replace("_","").replace("-","").isalnum()):
+            return _text(f"Identical material is still visible in {name} result {call}. "
+                         "Use repeat=true to read the original again or select another range.")
+    return _text(content)
+
+
+async def _study_result(name, params, ctx, signal):
+    from misaka.core.research.scope import SCOPE_ENV
+
+    if not os.environ.get(SCOPE_ENV):
+        return None
+    from misaka.core.research.source_tools import render
+
+    text, spans = await _off_loop(render, _workspace(ctx), name, params)
+    if signal_aborted(signal):
+        return _text("Cancelled.")
+    result = _material_result(ctx, name, text, getattr(params, "repeat", False))
+    if spans and result["content"][0]["text"] == text:
+        result["details"]["study_spans"] = spans
+    return result
+
+
 def register(harn):
+    from misaka.core.research.scope import SCOPE_ENV
+
+    study = bool(os.environ.get(SCOPE_ENV))
+
     class ListParams(BaseModel):
         query: str = Field("", description="Optional filter on a document's title or source file path, "
                                            "such as a folder the workspace index names; omit to list every document.")
@@ -392,6 +446,8 @@ def register(harn):
         guidelines=[MATERIAL_REUSE_GUIDELINE],
         parameters=ListParams)
     async def doc_list(tool_call_id, params, signal, on_update, ctx):
+        if study := await _study_result("doc_list", params, ctx, signal):
+            return study
         rows = await _off_loop(_docs, ctx)
         if signal_aborted(signal):
             return _text("Cancelled.")
@@ -419,6 +475,8 @@ def register(harn):
         ],
         parameters=OutlineParams)
     async def doc_outline(tool_call_id, params, signal, on_update, ctx):
+        if study := await _study_result("doc_outline", params, ctx, signal):
+            return study
         workspace = await _off_loop(_owning_root, params.doc_id, ctx)
         if workspace is None:
             return _text("Document not found. Use doc_list to find its document ID.")
@@ -448,7 +506,10 @@ def register(harn):
             params.doc_id, f"# {st['title']} (no structure tree; navigate by page)\n{cut.content}") + tail)
 
     class ReadParams(BaseModel):
-        doc_id: str = Field(description="Document ID, or the path of an indexed file in the workspace.")
+        repeat: bool = Field(False, description="Request the full result even if it is already visible.")
+        ranges: list[str] = Field(default_factory=list, max_length=8,
+                                  description="Read up to eight explicit page ranges together, e.g. ['2','7-8'].")
+        doc_id: str = Field("sources.md" if study else ..., description="Document ID or workspace file path.")
         node: str = Field("", description="Outline node ID, such as 0013; preferred for structured documents.")
         pages: str = Field("", description="Page or range, such as 32 or 32-40; used when node is omitted. "
                                            "With neither, reading starts at page 1.")
@@ -460,6 +521,28 @@ def register(harn):
         snippet="Read original text by outline node or page range",
         parameters=ReadParams)
     async def doc_read(tool_call_id, params, signal, on_update, ctx):
+        if study := await _study_result("doc_read", params, ctx, signal):
+            return study
+        if params.ranges:
+            if params.pages or params.node or params.offset:
+                raise ValueError("Use ranges alone, or a single node/page selection and offset.")
+            selected = list(dict.fromkeys(params.ranges))
+            for value in selected:
+                first, _, last = value.partition("-")
+                if not first.isdecimal() or not (last or first).isdecimal() or not 0 < int(first) <= int(last or first):
+                    raise ValueError("Use positive, ascending ranges such as 2 or 7-8.")
+            results = []
+            for i, value in enumerate(selected):
+                if signal_aborted(signal):
+                    return _text("Cancelled.")
+                args = params.model_copy(update={"pages":value,"ranges":[]})
+                piece = await doc_read(tool_call_id, args, signal, on_update, ctx)
+                text = piece["content"][0]["text"]
+                if results and len(("".join(results)+text).encode("utf8")) > 32768:
+                    results.append("Continue with ranges=" + repr(selected[i:]))
+                    break
+                results.append(text)
+            return _material_result(ctx, "doc_read", "\n".join(results), params.repeat)
         doc_id = await _off_loop(_doc_id, params.doc_id, ctx)
         workspace = await _off_loop(_owning_root, doc_id, ctx)
         if workspace is None:
@@ -488,7 +571,7 @@ def register(harn):
         if not txt or not await _off_loop(corpus.pages_have_text, doc_id, start, end, workspace=workspace):
             return _text(notes + f"No text was extracted from p{start}-{end}; the pages may contain only "
                          f"images. Use doc_page_image(doc_id, page) to see a page as it is printed.")
-        return _text(notes + untrusted(f"{doc_id} p{start}-{end}", txt))
+        return _material_result(ctx, "doc_read", notes + untrusted(f"{doc_id} p{start}-{end}", txt), params.repeat)
 
     class PageImageParams(BaseModel):
         doc_id: str = Field(description="Document ID from `doc_list`.")
@@ -517,6 +600,22 @@ def register(harn):
             raise ValueError("Document not found. Use doc_list to find its document ID.")
         kind = os.path.splitext(source)[1].lower() if source else ""
         if kind not in _RENDERABLE:
+            mapped = await _off_loop(corpus.original_page, params.doc_id, params.page, workspace=root)
+            if mapped and mapped.get("doc_id"):
+                original = params.model_copy(update={"doc_id":mapped["doc_id"],"page":mapped["page"]})
+                original_root, original_source, _ = await _off_loop(_source, original.doc_id, ctx)
+                if (original_root == root and original_source and original.doc_id != params.doc_id
+                        and Path(original_source).suffix.lower() == ".pdf"
+                        and await _off_loop(corpus.sha256_file, original_source) == mapped["sha256"]):
+                    result = await doc_page_image(tool_call_id, original, signal, on_update, ctx)
+                    result["content"][0]["text"] = (
+                        f"Text slice {params.doc_id} p{params.page} maps to original PDF p{original.page}.\n"
+                        + result["content"][0]["text"])
+                    return result
+            info = await _off_loop(corpus.original_info, params.doc_id, workspace=root)
+            if info and info.get("doc_id"):
+                raise ValueError(f"No verified page map for this text slice. Inspect original {info['doc_id']} "
+                                 f"({info['pages']} pages) with its PDF page number.")
             raise ValueError(f"{params.doc_id} was indexed from {kind.lstrip('.') or 'no stored source'}, "
                              f"which has no page to show: pages render from a PDF, a DjVu or a deck, and "
                              f"pictures from a PDF, a Word document or an EPUB. Use doc_read for its text.")
@@ -595,7 +694,11 @@ def register(harn):
                             "figure": params.figure, "width": resized.width, "height": resized.height}}
 
     class FindParams(BaseModel):
-        query: str = Field(description="Exact text to find.")
+        start_page: int = Field(1, ge=1, description="For a partial sources.md search, resume on this file page.")
+        repeat: bool = Field(False, description="Request the full result even if it is already visible.")
+        query: str = Field("", description="Exact text to find.")
+        queries: list[str] = Field(default_factory=list, max_length=23 if study else 8,
+                                   description="Alternative literal phrases, e.g. table number and row title.")
         doc_id: str = Field("", description="Optional document ID; omit to search the whole corpus.")
 
     @_register(
@@ -604,19 +707,46 @@ def register(harn):
         snippet="Locate exact text in indexed documents",
         parameters=FindParams)
     async def doc_find(tool_call_id, params, signal, on_update, ctx):
+        if study := await _study_result("doc_find", params, ctx, signal):
+            return study
+        if params.start_page != 1:
+            raise ValueError("start_page is only available for managed sources.md searches.")
+        if params.queries:
+            terms = list(dict.fromkeys(q for q in [params.query, *params.queries] if q.strip()))
+            if not terms or any(len(q) > 512 for q in terms):
+                raise ValueError("Supply 1 to 8 nonempty phrases of at most 512 characters.")
+            if len(terms) > 8:
+                raise ValueError("Use at most 8 phrases at once.")
+            pages = []
+            for term in terms:
+                if signal_aborted(signal):
+                    return _text("Cancelled.")
+                item = await doc_find(tool_call_id, params.model_copy(update={"query":term,"queries":[]}),
+                                      signal, on_update, ctx)
+                text = item["content"][0]["text"]
+                if len(text.encode("utf8")) > FIND_MAX_BYTES // len(terms):
+                    text = untrusted("search-preview", text.encode("utf8")[:FIND_MAX_BYTES//len(terms)].decode(
+                        "utf8", "ignore")) + " Repeat this query alone to see more."
+                pages.append(text)
+            return _material_result(ctx, "doc_find", "\n".join(pages), params.repeat)
+        if not params.query.strip():
+            raise ValueError("Supply query or queries.")
         hits = await _off_loop(_find, params.query, params.doc_id or None, ctx)
         if signal_aborted(signal):
             return _text("Cancelled.")
         if not hits:
             return _text("No matches.")
-        found = "\n".join(f"{h['doc_id']} p{h['page']}{_printed(h)}  {h['s'][:100]}" for h in hits)
+        found = "\n".join(f"{h['doc_id']} p{h['page']}{_printed(h)}{_folded_note(h)}  {h['s'][:100]}" for h in hits)
         cut = truncateHead(found, TruncationOptions(maxLines=2**31 - 1, maxBytes=FIND_MAX_BYTES))
         tail = "" if not cut.truncated else (
             f"[{formatSize(FIND_MAX_BYTES)} limit reached: {cut.outputLines} of {cut.totalLines} matching pages shown. "
             "Search a longer phrase, or one document with doc_id.]\n")
-        return _text(untrusted(f"doc-search:{params.query}", cut.content) + tail)
+        return _material_result(ctx, "doc_find", untrusted(f"doc-search:{params.query}", cut.content) + tail, params.repeat)
 
     class AddParams(BaseModel):
+        original_doc_id: str | None = Field(None, description="Indexed original PDF for a derived text file.")
+        page_map: dict[int, int] | None = Field(None, description="Verified mapping from text page to original PDF page, one-based.")
+        version: str | None = Field(None, description="Edition of this indexed derivative.")
         path: str = Field(description="File or folder to index (PDF, DjVu, EPUB, HTML, Word, Excel, PowerPoint, Markdown, text), relative to the workspace or absolute; must stay inside the workspace.")
 
     @_register(
@@ -634,11 +764,20 @@ def register(harn):
         path = os.path.realpath(os.path.join(ws, os.path.expanduser(params.path)))
         if path != ws and not path.startswith(ws + os.sep):
             return _text(f"Refused: {params.path} resolves outside the workspace {ws}.")
+        if params.original_doc_id or params.page_map or params.version:
+            if not params.page_map or not params.original_doc_id or not os.path.isfile(path):
+                return _text("Associate one file with both original_doc_id and a verified page_map.")
+            owner = await _off_loop(_owning_root, params.original_doc_id, ctx)
+            if owner is None or Path(owner).resolve() != Path(ws).resolve():
+                return _text("Index the accessible original in this workspace first.")
         if os.path.isdir(path):
             added, skipped = await _off_loop(corpus.scan, path, workspace=ws)
         elif os.path.isfile(path):
             try:
                 added, skipped = [((await _off_loop(corpus.ingest, path, workspace=ws))[0], path)], []
+                if params.original_doc_id:
+                    await _off_loop(corpus.associate_original, added[0][0], params.original_doc_id,
+                                    params.page_map, workspace=ws, version=params.version)
             except ValueError as e:
                 added, skipped = [], [(path, str(e))]
         else:
@@ -666,6 +805,8 @@ def register(harn):
         guidelines=[QUOTATION_LOCATOR_GUIDELINE],
         parameters=VerifyParams)
     async def doc_verify(tool_call_id, params, signal, on_update, ctx):
+        if study := await _study_result("doc_verify", params, ctx, signal):
+            return study
         root = await _off_loop(_owning_root, params.doc_id, ctx)
         found = None if root is None else await _off_loop(
             corpus.locate_quote, params.doc_id, params.quote, params.page or None, workspace=root)
@@ -689,6 +830,20 @@ def register(harn):
             lines[2] = f"Cite as: [{params.doc_id} p{v['page']}; printed p. {v['printed']}]"
         if v.get("continues_on"):
             lines[0] += f"; it runs on to page {v['continues_on']}"
+        if v.get("kana_folded"):
+            # A folded match is not the page's own wording: say so, and fence the page's raw kana.
+            printed_note = f" -- printed page {v['printed']} (from {v['printed_from']})" if v.get("printed") else ""
+            if found["status"] == "elsewhere":
+                lines[0] = (f"⚠ Not on page {params.page}: the quotation matches on page {v['page']}, "
+                            f"character {v['offset']} — kana-folded match, not verbatim{printed_note}. "
+                            f"Cite the page it is on only with the page's own wording.")
+            else:
+                lines[0] = (f"⚠ Page {v['page']}, character {v['offset']} — kana-folded match, not verbatim"
+                            f"{printed_note}")
+            lines.append("Kana-folded match: matched only after folding katakana onto hiragana; the page reads "
+                         "the wording below, not the query's kana. Quote the page's wording verbatim.")
+            if v.get("matched_text"):
+                lines.append(untrusted(f"page-{v['page']}-wording", v["matched_text"]).rstrip("\n"))
         row = await _off_loop(_row, params.doc_id, root)
         if _page_from_ocr(row, v["page"]):
             lines.append(f"Page {v['page']} was read by OCR, not lifted from a text layer: the "

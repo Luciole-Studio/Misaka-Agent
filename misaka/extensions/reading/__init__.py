@@ -22,6 +22,24 @@ BUILTIN = True
 ROLES = {"last_order"}
 SESSION_KINDS = {"foreground"}
 COMMAND = "read"
+DESKTOP_FEATURE = "reading"
+
+
+def desktop_api():
+    """Only the material and graph operations intended for the local service."""
+    from types import SimpleNamespace
+
+    from . import bounded, engine, materials, store, views
+
+    return SimpleNamespace(
+        bounded=bounded,
+        add=materials.add,
+        open_reading=engine.open_reading,
+        find=engine.find,
+        graph_data=views.graph_data,
+        same_path=store.same_path,
+        error=store.ReadingError,
+    )
 
 
 def command(argv):

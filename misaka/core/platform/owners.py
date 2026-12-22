@@ -41,10 +41,28 @@ class CardOwner:
         """Settings the card's session runs with instead of the global ones."""
         return {}
 
+    def resumed_contract(self, con, task, context):
+        """Current instructions for an existing card whose owner has advanced its assignment."""
+        return
+
+    def card_tracker(self):
+        """A fresh per-session progress tracker for this owner's cards, if enabled."""
+        return
+
+    async def check_findings(self, con, row, findings):
+        """Validate a new declaration before any corresponding receipt is written."""
+
+    def configure_card_session(self, flags, assembly, task) -> None:
+        """Apply the owning workflow's additional restrictions to a worker session."""
+
     def card_trace(self, con: sqlite3.Connection, context: dict[str, Any], *, card_id: str,
                    generation: int | None, attempt_id: str | None) -> AbstractContextManager[None]:
         """Resolve a card's trace before the caller closes its board connection."""
         return nullcontext()
+
+    def card_output_limit(self, con, row, context, session, message) -> str | None:
+        """Optional continuation after the owner has saved a cut reply for the card."""
+        return None
 
     def card_deleted(self, con: sqlite3.Connection, task_id: str) -> None:
         """A card was deleted from the board; forget it, in the same transaction."""

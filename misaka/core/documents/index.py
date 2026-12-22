@@ -21,6 +21,7 @@ import zipfile
 
 from misaka.core.documents import htmltext, mineru, outline, vertical_text
 from misaka.utils import atomic
+from misaka.utils.desktop_process import desktop_options
 
 DOC_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
@@ -111,14 +112,14 @@ def _pdf_text_layer(p):
     """The text a PDF already carries, page by page; empty for a scan."""
     try:
         out = subprocess.run(["pdftotext", "-layout", p, "-"], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=300, check=False)
+                             text=True, encoding="utf-8", errors="replace", timeout=300, check=False, stdin=subprocess.DEVNULL, **desktop_options())
         if out.returncode == 0 and out.stdout.strip():
             return _columns_read_down(p, _form_feed_pages(out.stdout))
     except (OSError, subprocess.SubprocessError):
         pass
     try:
         out = subprocess.run([sys.executable, "-c", _PDFIUM_TEXT_CHILD, p], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=300, check=False)
+                             text=True, encoding="utf-8", errors="replace", timeout=300, check=False, stdin=subprocess.DEVNULL, **desktop_options())
         if out.returncode == 0 and out.stdout.strip():
             pages = json.loads(out.stdout)
             if isinstance(pages, list) and all(isinstance(page, str) for page in pages):
@@ -140,7 +141,7 @@ def _columns_read_down(p, pages):
         return pages
     try:
         out = subprocess.run(["pdftotext", "-raw", p, "-"], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=300, check=False)
+                             text=True, encoding="utf-8", errors="replace", timeout=300, check=False, stdin=subprocess.DEVNULL, **desktop_options())
     except (OSError, subprocess.SubprocessError):
         return pages
     raw = _form_feed_pages(out.stdout) if out.returncode == 0 else []
@@ -330,7 +331,7 @@ def _pdf_visuals(p, numbers):
     try:
         out = subprocess.run([sys.executable, "-c", _PDFIUM_VISUALS_CHILD, p, json.dumps(numbers)],
                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
-                             check=False)
+                             check=False, stdin=subprocess.DEVNULL, **desktop_options())
         if out.returncode == 0:
             return {int(number): signals for number, signals in json.loads(out.stdout).items()}
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
@@ -549,7 +550,7 @@ def _pdf_page_labels(p):
     """A PDF's own page labels, one per page (``""`` for an unlabelled one), or None."""
     try:
         out = subprocess.run([sys.executable, "-c", _PDFIUM_LABELS_CHILD, p], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+                             text=True, encoding="utf-8", errors="replace", timeout=120, check=False, stdin=subprocess.DEVNULL, **desktop_options())
         labels = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -671,7 +672,7 @@ def _ocr_missing():
 def _ocr_version():
     try:
         out = subprocess.run([OCR_BINARY, "--version"], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=60, check=False)
+                             errors="replace", timeout=60, check=False, stdin=subprocess.DEVNULL, **desktop_options())
         found = re.match(r"\s*v?(\d+)\.(\d+)", out.stdout or "")
         return (int(found.group(1)), int(found.group(2))) if found else None
     except (OSError, subprocess.SubprocessError):
@@ -767,7 +768,7 @@ def _ocrmypdf_pages(p, meta=None, numbers=None, count=None):
         try:
             out = subprocess.run(argv + [p, os.path.join(tmp, "ocr.pdf")],
                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                 timeout=OCR_TIMEOUT, check=False)
+                                 timeout=OCR_TIMEOUT, check=False, stdin=subprocess.DEVNULL, **desktop_options())
             if out.returncode != 0:
                 _note(meta, "ocr_error",
                       " ".join((out.stderr or "").split())[-200:] or f"exit {out.returncode}")
@@ -1381,7 +1382,7 @@ def _djvu_run(argv, meta, stdin=None):
     """stdout of one djvulibre command, or None with ``meta['djvu_error']`` saying why."""
     try:
         out = subprocess.run(argv, input=stdin, capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=DJVU_TIMEOUT, check=False)
+                             errors="replace", timeout=DJVU_TIMEOUT, check=False, **desktop_options())
     except (OSError, subprocess.SubprocessError) as error:
         _note(meta, "djvu_error", str(error)[:200])
         return None
@@ -1910,6 +1911,79 @@ def doc_row(doc_id, workspace=None):
     return m
 
 
+def _verified_input(doc_id, workspace):
+    """Resolve only the indexed project file, checking its current bytes and read permission."""
+    from misaka.core.documents.workspace import document_file
+
+    row = doc_row(doc_id, workspace=workspace)
+    if not row:
+        return None
+    path = document_file(row, workspace)
+    if not path or sha256_file(path) != row["sha256"]:
+        return None
+    return {**row, "path": path}
+
+
+def associate_original(doc_id, original_doc_id, page_map, *, workspace, version=None):
+    """Save a caller-confirmed index-to-original mapping. A shared stem is not provenance."""
+    derived = _verified_input(doc_id, workspace)
+    original = _verified_input(original_doc_id, workspace)
+    if not derived or not original or derived["sha256"] == original["sha256"]:
+        raise ValueError("The source and its derivative must both be distinct, intact project documents.")
+    if not original["path"].lower().endswith((".pdf", ".djvu", ".djv")):
+        raise ValueError("Page mapping requires a paged original.")
+    if not isinstance(page_map, dict) or any(
+        type(k) is not int or type(v) is not int
+        or not 1 <= k <= derived["pages"] or not 1 <= v <= original["pages"]
+        for k, v in page_map.items()
+    ):
+        raise ValueError("Page map entries must refer to existing derivative and original pages.")
+    link = {"doc_id": original_doc_id, "sha256": original["sha256"], "version": version,
+            "page_map": {str(k): v for k, v in page_map.items()},
+            "derivative_pages": derived["pages"], "extract_version": derived.get("extract_version")}
+    directory = resolve_doc(doc_id, workspace=workspace)
+    with _meta_lock(directory):
+        meta = _read_meta_at(directory)
+        if not meta or meta["sha256"] != derived["sha256"]:
+            raise ValueError("The document changed while its source was being linked.")
+        if link not in meta.setdefault("originals", []):
+            meta["originals"].append(link)
+            atomic.write_text(os.path.join(directory, "meta.json"), json.dumps(meta, ensure_ascii=False, indent=2))
+
+
+def original_info(doc_id, *, workspace):
+    """Return a unique, still valid original. Conflicting versions require explicit resolution."""
+    try:
+        row = _verified_input(doc_id, workspace)
+        if not row:
+            return None
+        links = row.get("originals") or []
+        if len(links) != 1:
+            return None
+        link = links[0]
+        original = _verified_input(link["doc_id"], workspace)
+        if (not original or original["sha256"] != link["sha256"]
+                or not original["path"].lower().endswith((".pdf", ".djvu", ".djv"))):
+            return None
+        matches = (row["pages"] == link["derivative_pages"]
+                   and row.get("extract_version") == link.get("extract_version"))
+        mapping = {int(a): b for a, b in link["page_map"].items()} if matches else {}
+        return {"path": original["path"], "doc_id": original["doc_id"], "sha256": original["sha256"],
+                "version": link.get("version"), "pages": original["pages"], "page_map": mapping}
+    except (KeyError, TypeError, AttributeError, ValueError, OSError):
+        return None
+
+
+def original_page(doc_id, page, *, workspace):
+    """Never treat a text chunk's ordinal as a physical page."""
+    info = original_info(doc_id, workspace=workspace)
+    if info and type(page) is int and page > 0:
+        mapped = info["page_map"].get(page)
+        if type(mapped) is int and 1 <= mapped <= info["pages"]:
+            return {**info, "page": mapped}
+    return None
+
+
 def docs(workspace=None):
     """List indexed documents oldest first; ``workspace`` keeps only those whose source file lives under that folder."""
     root = corpus_root(workspace)
@@ -1963,6 +2037,12 @@ _WHITESPACE = re.compile(r"\s+")
 _HYPHEN_BREAK = re.compile(r"-[^\S\r\n]*\r?\n")
 
 _NOTATION_TAGS = ("<super>", "<sub>", "<circle>", "<fraction>")
+# Katakana letter block ``ァ``-``ヶ`` plus the iteration marks ``ヽ`` ``ヾ`` map one-for-one onto
+# their hiragana counterparts by subtracting 0x60. ``・`` ``ー`` and ``ヷ``-``ヺ`` stay as written:
+# the first two are shared by both scripts, and the last four have no single-code-point hiragana
+# form (expanding them to ``わ`` + U+3099 would let ``わ`` match inside ``ヷ``).
+_KANA_FOLD = {code: code - 0x60 for code in range(0x30A1, 0x30F7)}
+_KANA_FOLD.update({0x30FD: 0x309D, 0x30FE: 0x309E})
 
 
 @functools.lru_cache(maxsize=4096)
@@ -1994,7 +2074,13 @@ def _nfkc_keep_notation(text):
     return "".join(out)
 
 
-def normalize_for_quote_match(text, keep_break_hyphens=False):
+def _fold_kana(text):
+    """Fold full-width katakana onto hiragana, one character for one character. Runs after NFKC,
+    so half-width kana and composed voiced forms already share one form on both sides."""
+    return text.translate(_KANA_FOLD)
+
+
+def normalize_for_quote_match(text, keep_break_hyphens=False, *, fold_kana=True):
     """Fold the extraction artefacts that make a true quotation fail a literal comparison.
 
     Applied to both sides of every comparison. Stored quotes and claim hashes stay raw -- only the
@@ -2012,13 +2098,30 @@ def normalize_for_quote_match(text, keep_break_hyphens=False):
        (``ﬁ`` -> ``fi``) that PDF fonts leave sitting in the text layer. Notation that folds
        onto digits (``¹`` ``①`` ``½``) stays raw: folding it would verify numbers the page
        never states, so a quote must reproduce it;
-    4. all whitespace -- extraction inserts spaces between CJK glyphs and breaks lines mid-phrase.
+    4. katakana onto hiragana, one character for one character (``ヒラガナ`` ``ﾋﾗｶﾞﾅ`` ->
+       ``ひらがな``) -- OCR engines and quoted passages differ on which kana script they print,
+       and a quotation in the other script still names the same text. ``・`` and ``ー`` are shared
+       by both scripts and stay unchanged; ``ヷ``-``ヺ`` stay unchanged too (no single hiragana
+       code point exists, so they still have to be reproduced as written). ``fold_kana=False``
+       stops before this step: that reading is the literal one, carrying only the extraction
+       artefacts 1-3 and 5, so a match found in it uses the page's own kana script;
+    5. all whitespace -- extraction inserts spaces between CJK glyphs and breaks lines mid-phrase.
     """
     folded = str(text or "")
     if not keep_break_hyphens:
         folded = _HYPHEN_BREAK.sub("", folded)
     folded = folded.replace("\u00ad", "")
-    return _WHITESPACE.sub("", _nfkc_keep_notation(folded))
+    normalized = _nfkc_keep_notation(folded)
+    if fold_kana:
+        normalized = _fold_kana(normalized)
+    return _WHITESPACE.sub("", normalized)
+
+
+# How a quotation was matched against a page: ``literal`` after the extraction-artefact
+# normalisation alone (the page's own kana script), ``folded`` only after katakana was folded
+# onto hiragana. Callers report the difference rather than passing a folded hit off as verbatim.
+MATCH_LITERAL = "literal"
+MATCH_FOLDED = "folded"
 
 
 @functools.lru_cache(maxsize=4096)
@@ -2035,10 +2138,10 @@ def _attaches(ch):
             or "\u1160" <= first <= "\u11ff")
 
 
-def _folded_spans(text, keep_break_hyphens=False):
-    """Return ``(folded, spans)``: ``folded == normalize_for_quote_match(text)`` under the same
-    ``keep_break_hyphens`` reading, and ``spans[i]`` is the ``(start, end)`` slice of the raw
-    ``text`` that produced ``folded[i]``.
+def _folded_spans(text, keep_break_hyphens=False, *, fold_kana=True):
+    """Return ``(folded, spans)``: ``folded == normalize_for_quote_match(text, fold_kana=fold_kana)``
+    under the same ``keep_break_hyphens`` reading, and ``spans[i]`` is the ``(start, end)`` slice
+    of the raw ``text`` that produced ``folded[i]``.
 
     Normalization is not length preserving -- NFKC turns one ``ﬁ`` into two characters, the hyphen
     rule deletes two, whitespace removal deletes many -- so a position in ``folded`` is not an
@@ -2060,38 +2163,72 @@ def _folded_spans(text, keep_break_hyphens=False):
     folded, spans = [], []
     for start, end, raw in segments:
         piece = _WHITESPACE.sub("", _nfkc_keep_notation(raw))
+        if fold_kana:
+            piece = _fold_kana(piece)
         folded.append(piece)
         spans.extend([(start, end)] * len(piece))
     return "".join(folded), spans
 
 
 @functools.lru_cache(maxsize=4096)
-def _normalized_page(text, keep):
+def _normalized_page(text, keep, fold=True):
     """A page as quotations are matched against it, worked out once: a run's every unfound
     quotation read and normalised every page of its document again -- half a minute for 200 of
-    them in an 800-page book, on the event loop (0.18.10 sweep)."""
-    return normalize_for_quote_match(text, keep_break_hyphens=keep)
+    them in an 800-page book, on the event loop (0.18.10 sweep). ``fold=False`` is the literal
+    reading, before katakana is folded onto hiragana."""
+    return normalize_for_quote_match(text, keep_break_hyphens=keep, fold_kana=fold)
 
 
-def _locate(text, needle):
+def _span_for(text, needle, keep, fold):
+    """``(start, end)`` of the first ``needle`` in the raw ``text`` under one reading, or None."""
+    folded, spans = _folded_spans(text, keep_break_hyphens=keep, fold_kana=fold)
+    pos = folded.find(needle)
+    if pos < 0:
+        return None
+    return spans[pos][0], spans[pos + len(needle) - 1][1]
+
+
+def _locate_match(text, needle, literal_needle=None):
+    """Return ``(start, end, match)`` for an already kana-folded ``needle`` against ``text``, or
+    None. Offsets index the raw ``text``; ``match`` is ``"literal"`` or ``"folded"``.
+
+    A literal hit -- found after the extraction-artefact normalisation alone, without folding
+    katakana onto hiragana -- wins over a kana-folded hit anywhere on the page, including one
+    under the other line-break-hyphen reading: a page that prints ``かな`` is preferred to one
+    that prints ``カナ``. Within either kind the default reading (hyphen deleted) still wins when
+    it matches, keeping existing offsets unchanged. ``literal_needle`` defaults to ``needle``;
+    callers holding the caller's original quote pass its unfolded normalisation so a katakana
+    query is not mistaken for a hiragana one.
+    """
+    literal = needle if literal_needle is None else literal_needle
+    readings = (False, True) if _HYPHEN_BREAK.search(text) else (False,)
+    if literal:
+        for keep in readings:
+            if literal in _normalized_page(text, keep, False):
+                span = _span_for(text, literal, keep, False)
+                if span:
+                    return span[0], span[1], MATCH_LITERAL
+    for keep in readings:
+        if needle in _normalized_page(text, keep, True):
+            span = _span_for(text, needle, keep, True)
+            if span:
+                return span[0], span[1], MATCH_FOLDED
+    return None
+
+
+def _locate(text, needle, literal_needle=None):
     """Return the ``(start, end)`` slice of the raw ``text`` holding an already normalized
     ``needle``, or None. Callers get raw offsets: what is stored and shown is always the page's
     own text, never the query echoed back.
 
-    A line-break hyphen is ambiguous -- pdftotext prints a soft break ("exam-\\nple") and a
+    Literal matches (no katakana-to-hiragana folding) are preferred, then kana-folded ones; a
+    line-break hyphen is ambiguous -- pdftotext prints a soft break ("exam-\\nple") and a
     printed compound ("well-\\nknown") identically -- so when the default reading (hyphen
     deleted) misses, the walk runs once more with the hyphens kept. The default reading always
-    wins when it matches, keeping today's matches and offsets unchanged."""
-    readings = (False, True) if _HYPHEN_BREAK.search(text) else (False,)
-    for keep in readings:
-        if needle not in _normalized_page(text, keep):
-            continue
-        folded, spans = _folded_spans(text, keep_break_hyphens=keep)
-        pos = folded.find(needle)
-        if pos < 0:
-            continue
-        return spans[pos][0], spans[pos + len(needle) - 1][1]
-    return None
+    wins when it matches, keeping today's matches and offsets unchanged.
+    """
+    found = _locate_match(text, needle, literal_needle)
+    return found[:2] if found else None
 
 
 def search_literal(q, doc_id=None, workspace=None):
@@ -2099,11 +2236,14 @@ def search_literal(q, doc_id=None, workspace=None):
 
     Matching follows ``normalize_for_quote_match``, so this agrees with ``verify_quote``: a search
     that reported "no matches" for a passage verification then confirmed used to send the model
-    away from material that was there. Snippets are cut from the raw page. Every page holding the
-    text is returned, once, at its first occurrence: a list that stops early reads the same as
-    there being no more.
+    away from material that was there. Each page reports its best hit once, a literal match
+    before a kana-folded one, and ``match`` says which; ``kana_folded`` restates it as a boolean.
+    Snippets are cut from the raw page, so a folded hit shows the page's own kana, never the
+    query's. Every page holding the text is returned, once, at its first occurrence: a list that
+    stops early reads the same as there being no more.
     """
     needle = normalize_for_quote_match(q)
+    literal_needle = normalize_for_quote_match(q, fold_kana=False)
     if not needle:
         return []
     targets = [doc_id] if doc_id else [m["doc_id"] for m in docs(workspace)]
@@ -2111,85 +2251,150 @@ def search_literal(q, doc_id=None, workspace=None):
     for did in targets:
         labels = None
         for page, text in _iter_pages(did, workspace=workspace):
-            span = _locate(text, needle)
-            if span:
-                pos, end = span
+            found = _locate_match(text, needle, literal_needle)
+            if found:
+                pos, end, match = found
                 snip = text[max(0, pos - 12):pos] + "<<" + text[pos:end] + ">>" + text[end:end + 12]
                 if labels is None:
                     labels = page_labels(did, workspace=workspace)[0]
                 hits.append({"doc_id": did, "page": page, "printed": labels.get(page, ""),
+                             "match": match, "kana_folded": match == MATCH_FOLDED,
                              "s": snip.replace("\n", " ")})
     return hits
 
 
-def _pages_holding(doc_id, workspace, needle):
-    """The pages whose normalised text holds ``needle`` (either reading of a line-break hyphen)."""
+def _doc_stamp(doc_id, workspace):
     ddir = resolve_doc(doc_id, workspace=workspace)
     try:
-        stamp = os.stat(os.path.join(ddir, "meta.json")).st_mtime_ns if ddir else None
+        return os.stat(os.path.join(ddir, "meta.json")).st_mtime_ns if ddir else None
     except OSError:
-        stamp = None
-    return {pg for pg, readings in _normalized_doc(doc_id, workspace, stamp) if any(needle in r for r in readings)}
+        return None
+
+
+def _match_pages(doc_id, workspace, needle, literal_needle=None):
+    """``(literal_pages, folded_pages)``: pages whose normalised text (either reading of a
+    line-break hyphen) holds ``literal_needle`` without kana folding, and pages that hold
+    ``needle`` after folding. One pass over the cached per-page readings per query."""
+    literal, folded = set(), set()
+    for pg, lit_readings, fold_readings in _normalized_doc(doc_id, workspace, _doc_stamp(doc_id, workspace)):
+        if literal_needle and any(literal_needle in r for r in lit_readings):
+            literal.add(pg)
+        if any(needle in r for r in fold_readings):
+            folded.add(pg)
+    return literal, folded
+
+
+def _pages_holding(doc_id, workspace, needle):
+    """The pages whose normalised text holds ``needle`` (either reading of a line-break hyphen)."""
+    _literal, folded = _match_pages(doc_id, workspace, needle)
+    return folded
 
 
 @functools.lru_cache(maxsize=8)
 def _normalized_doc(doc_id, workspace, _stamp):
-    """``(page, (its normalised readings))`` for every page of a document, at one index version."""
-    return tuple((pg, tuple(_normalized_page(text, keep) for keep in
-                            ((False, True) if _HYPHEN_BREAK.search(text) else (False,))))
-                 for pg, text in _iter_pages(doc_id, workspace=workspace))
+    """``(page, literal readings, kana-folded readings)`` for every page of a document, at one
+    index version. Both readings are kept so a query finds a literal page before any folded one
+    without re-normalising the whole book."""
+    out = []
+    for pg, text in _iter_pages(doc_id, workspace=workspace):
+        readings = (False, True) if _HYPHEN_BREAK.search(text) else (False,)
+        out.append((pg,
+                    tuple(_normalized_page(text, keep, False) for keep in readings),
+                    tuple(_normalized_page(text, keep, True) for keep in readings)))
+    return tuple(out)
 
 
-def verify_quote(doc_id, quote, page=None, workspace=None):
-    """Verify an exact quotation, optionally on one page, ignoring the differences
-    ``normalize_for_quote_match`` folds. The returned offset indexes the raw page, and the claim
-    hash binds the quotation as the caller wrote it."""
+def _quote_hit(doc_id, pg, text, start, end, quote, match, *, include_labels, workspace, **extra):
+    """The located-quote result: raw offset and raw matched slice, how it matched, and the claim
+    hash over the caller's own quote (never the normalised form)."""
+    labels, where = page_labels(doc_id, workspace=workspace) if include_labels else ({}, None)
+    return {"page": pg, "offset": start, "matched_text": text[start:end],
+            "match": match, "kana_folded": match == MATCH_FOLDED,
+            "claim_hash": claim_hash(doc_id, pg, start, quote),
+            "printed": labels.get(pg, ""), "printed_from": where if pg in labels else None, **extra}
+
+
+def _verify_quote(doc_id, quote, page=None, workspace=None, *, include_labels=True, want=None):
     needle = normalize_for_quote_match(quote)
+    literal_needle = normalize_for_quote_match(quote, fold_kana=False)
     if not needle:
         return None
-    candidates = None
     if page is None:
-        candidates = _pages_holding(doc_id, workspace, needle)
-        if not candidates:
-            return None
-    lo, hi = (page, page) if candidates is None else (min(candidates), max(candidates))
-    for pg, text in _iter_pages(doc_id, lo=lo, hi=hi, workspace=workspace):
-        if candidates is not None and pg not in candidates:
+        literal_pages, folded_pages = _match_pages(doc_id, workspace, needle, literal_needle)
+        kinds = (MATCH_LITERAL, MATCH_FOLDED) if want is None else (want,)
+        for kind in kinds:
+            pages = literal_pages if kind == MATCH_LITERAL else folded_pages - literal_pages
+            if not pages:
+                continue
+            for pg, text in _iter_pages(doc_id, lo=min(pages), hi=max(pages), workspace=workspace):
+                if pg not in pages:
+                    continue
+                found = _locate_match(text, needle, literal_needle)
+                if not found or found[2] != kind:
+                    continue
+                return _quote_hit(doc_id, pg, text, found[0], found[1], quote, kind,
+                                  include_labels=include_labels, workspace=workspace)
+        return None
+    for pg, text in _iter_pages(doc_id, lo=page, hi=page, workspace=workspace):
+        found = _locate_match(text, needle, literal_needle)
+        if not found or (want is not None and found[2] != want):
             continue
-        span = _locate(text, needle)
-        if not span:
-            continue
-        real = span[0]
-        labels, where = page_labels(doc_id, workspace=workspace)
-        return {"page": pg, "offset": real, "claim_hash": claim_hash(doc_id, pg, real, quote),
-                "printed": labels.get(pg, ""), "printed_from": where if pg in labels else None}
+        return _quote_hit(doc_id, pg, text, found[0], found[1], quote, found[2],
+                          include_labels=include_labels, workspace=workspace)
     return None
 
 
-def _across_page_break(doc_id, quote, page, workspace):
+def verify_quote(doc_id, quote, page=None, workspace=None, *, include_labels=True):
+    """Verify an exact quotation, optionally on one page, ignoring the extraction differences
+    ``normalize_for_quote_match`` folds. The returned offset indexes the raw page, and the claim
+    hash binds the quotation as the caller wrote it.
+
+    Result fields: ``page``, ``offset`` and the raw page slice ``matched_text``; ``match`` is
+    ``"literal"`` when the page carries the quote's own kana script (only extraction artefacts --
+    line-break hyphens, soft hyphens, NFKC, whitespace -- were folded) and ``"folded"`` when it was
+    found only after folding katakana onto hiragana; ``kana_folded`` is True for the latter.
+    Without ``page`` the first literal match in page order wins over every folded one, and folded
+    pages are used only when no page holds a literal match. With ``page`` only that page is
+    compared: a literal hit there wins over a folded one, and no page elsewhere is consulted.
+    """
+    return _verify_quote(doc_id, quote, page=page, workspace=workspace, include_labels=include_labels)
+
+
+def _across_page_break(doc_id, quote, page, workspace, *, include_labels=True):
     """A quotation that begins on the cited ``page`` and runs onto the next: the two pages read as
     one text (0.18.9 sweep: it was marked "not found" and listed as not where it was cited). A
-    running head or folio printed between the two pages still breaks it -- a locator, not a verdict."""
+    running head or folio printed between the two pages still breaks it -- a locator, not a verdict.
+    Literal matches are preferred, as on one page; a match that begins on the second page belongs
+    to that page (``elsewhere``), not here."""
     needle = normalize_for_quote_match(quote)
+    literal_needle = normalize_for_quote_match(quote, fold_kana=False)
     if page is None or not needle:
         return None
     pages = list(_iter_pages(doc_id, lo=page, hi=page + 1, workspace=workspace))
     if len(pages) != 2:
         return None
     (first, head), (_second, tail) = pages
-    span = _locate(head + "\n" + tail, needle)
-    if not span or span[0] >= len(head):
+    combined = head + "\n" + tail
+    found = _locate_match(combined, needle, literal_needle)
+    if not found or found[0] >= len(head):
         return None
-    labels, where = page_labels(doc_id, workspace=workspace)
-    return {"page": first, "offset": span[0], "claim_hash": claim_hash(doc_id, first, span[0], quote),
-            "printed": labels.get(first, ""), "printed_from": where if first in labels else None,
-            "continues_on": page + 1}
+    start, end, match = found
+    return _quote_hit(doc_id, first, combined, start, end, quote, match,
+                      include_labels=include_labels, workspace=workspace, continues_on=page + 1)
 
 
-def locate_quote(doc_id, quote, page=None, workspace=None):
+def locate_quote(doc_id, quote, page=None, workspace=None, *, include_labels=True):
     """Where a quotation cited on ``page`` actually is: ``{"status": ...}`` with ``status`` one of
     ``"on_page"`` (where it was cited, or anywhere when no page was given), ``"elsewhere"`` (not
     on the cited page; ``page`` says where it is), ``"not_found"``, or ``"no_document"``.
+
+    Every located result carries ``match`` (``"literal"`` or ``"folded"``), ``kana_folded`` and
+    the raw ``matched_text`` slice, for ``on_page`` and ``elsewhere`` alike; a folded hit is never
+    reported as the page's verbatim kana. With a cited ``page`` only that page (and its
+    continuation onto the next) is compared: another page's folded hit never moves the answer off
+    the cited page, and a quotation found nowhere on it is reported ``elsewhere`` with the first
+    literal match of the document, or that document's first folded match when no page has a
+    literal one. A folded continuation across the page break yields to a literal match elsewhere.
 
     A locator, never a verdict (prompt.QUOTATION_LOCATOR_GUIDELINE): OCR and typography make
     a true quotation miss. What it rules out is the quiet case GitHub issue #9 found, where a
@@ -2197,14 +2402,19 @@ def locate_quote(doc_id, quote, page=None, workspace=None):
     """
     if not resolve_doc(doc_id, workspace=workspace):
         return {"status": "no_document", "cited_page": page}
-    found = verify_quote(doc_id, quote, page=page, workspace=workspace)
+    found = verify_quote(doc_id, quote, page=page, workspace=workspace, include_labels=include_labels)
     if found:
         return {"status": "on_page", "cited_page": page, **found}
-    found = _across_page_break(doc_id, quote, page, workspace)
+    found = _across_page_break(doc_id, quote, page, workspace, include_labels=include_labels)
     if found:
+        if found["match"] == MATCH_FOLDED:
+            literal = _verify_quote(doc_id, quote, page=None, workspace=workspace,
+                                    include_labels=include_labels, want=MATCH_LITERAL)
+            if literal:
+                return {"status": "elsewhere", "cited_page": page, **literal}
         return {"status": "on_page", "cited_page": page, **found}
     if page is not None:
-        found = verify_quote(doc_id, quote, workspace=workspace)
+        found = verify_quote(doc_id, quote, workspace=workspace, include_labels=include_labels)
         if found:
             return {"status": "elsewhere", "cited_page": page, **found}
     return {"status": "not_found", "cited_page": page}

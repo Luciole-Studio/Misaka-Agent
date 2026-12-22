@@ -1,6 +1,7 @@
 """Persistent Research Workflow: breadth-first over a depth-bounded graph of possibilities.
 
-Every node follows the same routine: Last Order plans and assigns Sisters, synthesizes their
+Standard runs produce a candidate from one node, with independent review on material risks.
+In deep research every node follows the same routine: Last Order plans and assigns Sisters, synthesizes their
 research, and hears the red team. She answers every material issue inside the node -- revising the
 conclusion (reviewed again, up to the run's revision limit), rebutting, conceding a cost, pointing to
 the node that owns it, parking it, or taking it to a decision -- so a correction never becomes a fork.
@@ -36,8 +37,21 @@ from misaka.core.network import worker as card_worker
 from misaka.core.platform import budget, prompt_guard
 from misaka.core.platform import cards as card_files
 from misaka.core.platform import tasks as task_store
-from misaka.core.research import bundle, commands, ledger, planner, report, runs, views
+from misaka.core.research import (
+    bundle,
+    commands,
+    drafts,
+    ledger,
+    modes,
+    planner,
+    recovery,
+    reopen,
+    report,
+    runs,
+    views,
+)
 from misaka.core.research import context as context_packet
+from misaka.core.research.progress import DraftStalled
 from misaka.utils.async_lifecycle import run_in_thread, settle, settle_thread_call
 from misaka.utils.markdown import atx_headings
 from misaka.utils.paths import posix_relpath
@@ -48,6 +62,14 @@ WARMUP_CAP_SECONDS = 300
 _LOG = logging.getLogger(__name__)
 ACTIVE_TASKS = ("running", "review")
 _EDGES_ARE_HISTORY = runs.SETTLED_TASK_STATUSES - {"running"}
+STANDARD_DISCIPLINE = """[Research Workflow active]
+Standard research uses one node, one to three initial cards and at most one focused follow-up.
+Follow the saved approval policy. Reframing always needs approval. Ask for precise source locations,
+disclose conflicting evidence and use controlled checks. Synthesize the candidate directly. The driver
+schedules one independent final review for material risks. Only the user may choose to open deep branches.
+A request to investigate a core dispute remains pending until the user decides. Deliver after verification.
+"""
+
 RESEARCH_DISCIPLINE = """[Research Workflow active]
 Last Order is now in Research mode. The research is a graph of nodes, and every node runs the same routine: Last
 Order plans and assigns Sisters (each Sister plans and executes within its own task session); once their cards are
@@ -235,12 +257,19 @@ def _followup_tool(con, cfg, run, node, round):
     read by the driver as the node's decision to research more before concluding. A follow-up
     round assigns cards only; forks belong to the first plan and to the node's decision."""
     current = runs.node(con, node["id"])
+
+    def validate(value):
+        checked = planner.validate_assignment(
+            run, value, planner._roster({**cfg, "workspace": run["workspace"]}), round=round + 1)
+        runs.validate_objection_plan_commitments(
+            con, run["id"], node["id"], round + 1, checked.get("tasks") or ())
+        return checked
+
     return commands.tool(
         con, run, node, key=runs.plan_key(round + 1), name="misaka_research_assign",
         description=f"Last Order: assign a follow-up round of research cards (round {round + 1}) on this node",
         model=commands.Plan,
-        validate=lambda value: planner.validate_plan(value, planner._roster({**cfg, "workspace": run["workspace"]}),
-                                                     red_team_required=False, workspace=run["workspace"]),
+        validate=validate,
         session_dir=planner._lo_session(run, node),
         session_file=planner.lo_session_file(run, current),
         supersede=True,
@@ -326,6 +355,7 @@ async def _submit_tasks(con, run, node, specs, *, kind, progress=None, round=1, 
     root = run["workspace"]
     if kind == "research":
         specs = _round_specs(specs, round)
+        runs.validate_objection_plan_commitments(con, run["id"], node["id"], round, specs)
     local_to_task = {}
     by_id = {spec["local_id"]: spec for spec in specs}
     graph = {lid: spec.get("dependencies") or [] for lid, spec in by_id.items()}
@@ -336,6 +366,7 @@ async def _submit_tasks(con, run, node, specs, *, kind, progress=None, round=1, 
         ordered = [by_id[lid] for lid in TopologicalSorter(graph).static_order()]
     except CycleError as error:
         raise RuntimeError("Research task dependencies contain a cycle.") from error
+    estimate = await asyncio.to_thread(modes.card_estimate, con, run, kind)
     for spec in ordered:
         if runs.stop_requested(con, run["id"]):
             break
@@ -352,13 +383,15 @@ async def _submit_tasks(con, run, node, specs, *, kind, progress=None, round=1, 
             tid = card_files.create(
                 con, root, spec["title"],
                 planner.task_body(spec, run_id=run["id"], node=node, siblings=specs, previous=previous,
-                                  lo_session=planner.lo_session_file(run, node)),
+                                  standard=modes.is_standard(run), lo_session=planner.lo_session_file(run, node),
+                                  output_language=runs.limits(run).get("output_language")),
                 spec["assignee"], priority=spec.get("priority", 0),
                 local_work=spec.get("local_work"),
                 needs=[local_to_task[dep] for dep in spec.get("dependencies") or []],
                 after_row=lambda tid, spec=spec: runs.link_task(
                     con, run["id"], tid, kind=kind, node=node, round=round,
                     local_id=spec["local_id"], dependencies=spec.get("dependencies") or []))
+            task_store.add_event(con, tid, "research_task_budget", estimate)
         local_to_task[spec["local_id"]] = tid
         await _progress(progress, "assigned", f"Created {kind} card {tid}: {spec['title']} → Sister {spec['assignee']}.",
                         run, task_id=tid, local_id=spec["local_id"], dependencies=spec.get("dependencies") or [])
@@ -476,20 +509,6 @@ async def _wait_unpaused(con, run_id, session):
         await asyncio.sleep(.1)
 
 
-def _changed_tasks(tasks, changes):
-    """A round's tasks as Last Order changed them while its cards ran, change by change."""
-    by_id = {task["local_id"]: dict(task) for task in tasks}
-    for change in changes:
-        for item in change["cancel"]:
-            by_id.pop(item["local_id"], None)
-        for item in change["reassign"]:
-            if item["local_id"] in by_id:
-                by_id[item["local_id"]].update(assignee=item["assignee"], assignee_reason=item["assignee_reason"])
-        for task in change["add"]:
-            by_id[task["local_id"]] = task
-    return list(by_id.values())
-
-
 def _changed_plan(plan, changes):
     """The plan as Last Order changed it while its cards ran: its tasks change by change, and the
     changes recorded under its own text, which the red team and the report read."""
@@ -499,7 +518,7 @@ def _changed_plan(plan, changes):
         [f"added {task['local_id']} → Sister {task['assignee']}" for task in change["add"]]
         + [f"{item['local_id']} → Sister {item['assignee']}" for item in change["reassign"]]
         + [f"cancelled {item['local_id']} ({item['reason']})" for item in change["cancel"]]) for change in changes)
-    return {**plan, "tasks": _changed_tasks(plan["tasks"], changes),
+    return {**plan, "tasks": runs.changed_tasks(plan["tasks"], changes),
             "plan_markdown": plan["plan_markdown"].rstrip() + "\n\n## Changed while the cards ran\n" + record}
 
 
@@ -514,7 +533,7 @@ def _check_plan_change(con, run, node, round, roster, change):
     """A change to a round's running cards, checked as a plan's tasks are (the same roster, ids,
     dependencies and cycles) and written down by local id."""
     plan = runs.action(con, run["id"], node["id"], runs.plan_key(round))["payload"]
-    tasks = _changed_tasks(plan["tasks"], runs.plan_changes(con, run["id"], node["id"], round))
+    tasks = runs.changed_tasks(plan["tasks"], runs.plan_changes(con, run["id"], node["id"], round))
     cards = _round_cards(con, run, node, round)
     wanted = {task["local_id"] for task in tasks}
     local_of = {row["id"]: local for local, row in cards.items()}
@@ -541,8 +560,11 @@ def _check_plan_change(con, run, node, round, roster, change):
                                 "assignee_reason": item["assignee_reason"]} for item in change["reassign"]],
                   "cancel": [{"local_id": unstarted(item["card"], "cancelled"), "reason": item["reason"]}
                              for item in change["cancel"]]}
-    checked = planner._validate_tasks(_changed_tasks(tasks, [normalized]), roster_ids | {t["assignee"] for t in tasks},
+    checked = planner._validate_tasks(runs.changed_tasks(tasks, [normalized]), roster_ids | {t["assignee"] for t in tasks},
                                       workspace=run["workspace"])
+    modes.check_scope(run, checked, round=round)
+    runs.validate_objection_plan_commitments(
+        con, run["id"], node["id"], round, checked, existing_cards=list(cards.values()))
     added = {task["local_id"] for task in change["add"]}
     normalized["add"] = [task for task in checked if task["local_id"] in added]
     return normalized
@@ -558,9 +580,11 @@ async def _apply_plan_changes(con, run, node, round, applied, progress, owner, p
     if len(changes) <= applied[0]:
         return False
     plan = runs.action(con, run["id"], node["id"], runs.plan_key(round))["payload"]
-    tasks = _changed_tasks(plan["tasks"], changes)
+    tasks = runs.changed_tasks(plan["tasks"], changes)
     wanted = {task["local_id"]: task for task in tasks}
     cards = _round_cards(con, run, node, round)
+    runs.validate_objection_plan_commitments(
+        con, run["id"], node["id"], round, tasks, existing_cards=list(cards.values()))
     waiting = {local: row for local, row in cards.items() if row["status"] in ("ready", "todo")}
     if pending is not None and waiting:
         starting = set(await pending([row["id"] for row in waiting.values()]))
@@ -711,6 +735,9 @@ async def _drive_tasks_inner(con, cfg, runner, run_id, *, scope, context=None,
                 raise RuntimeError("Research task dependencies cannot advance; the graph may contain a cycle.")
             continue
         complete_scope = bool(scope) and {row["id"] for row in linked} == set(scope)
+        if complete_scope and any(task_store.live_consultation(con, row["id"]) is not None for row in linked):
+            await asyncio.sleep(poll_seconds)
+            continue
         return "done" if complete_scope and all(row["status"] == "done" for row in linked) else "failed"
 
 
@@ -771,7 +798,7 @@ def _digest_and_kind(source):
     return digest.hexdigest(), binary
 
 
-def _register_task_artifacts(con, run, task, submitted):
+def _register_task_artifacts(con, run, task, submitted, *, verify_only=False):
     """Register submitted project files at their original location. Nothing is copied or moved.
 
     Only files under the by-node layout (``nodes/``, ``final/``) are a card's outputs. A Sister
@@ -844,6 +871,8 @@ def _register_task_artifacts(con, run, task, submitted):
         accepted.append((rel, source, digest, binary, derived))
     if drifted:
         raise ArtifactDrift(task["id"], drifted)
+    if verify_only:
+        return
     kind = ARTIFACT_KINDS.get(link["kind"], "task_output")
     for rel, source, digest, binary, saved_by_hand in accepted:
         runs.register_file(con, run["id"], kind, f"[{task['id']}] {source.name}",
@@ -871,7 +900,7 @@ def _cards_reopened(con, run, node):
 
 
 def _clear_task_outputs(con, run_id, task_id):
-    """Drop the derived result set that an older generation of this task supplied. Critiques stay:
+    """Drop the derived result set from an older generation. Versioned reviews stay:
     one red-team card reviews every version, each round in its own file, and a round's file that
     is declared again is updated in place by runs.register_file (2026-09-27: round 1's
     critique.md vanished when round 2 settled)."""
@@ -886,7 +915,7 @@ def _clear_task_outputs(con, run_id, task_id):
     )
     con.execute(
         "DELETE FROM research_artifacts WHERE run_id=? AND task_id=? "
-        "AND kind IN ('task_output','final_critique','divergence')",
+        "AND kind IN ('task_output','final_critique')",
         (run_id, task_id),
     )
 
@@ -898,20 +927,18 @@ def _submitted_event_id(con, task_id, generation):
 
 
 def _consulted_since_settle(con, task_id, generation):
-    """Whether a consultation of this card ended after its latest settle (or before any)."""
-    ended = con.execute("SELECT max(id) FROM events WHERE task_id=? AND kind='consultation_ended' "
-                        "AND generation=?", (task_id, generation)).fetchone()[0]
-    settled = con.execute("SELECT max(id) FROM events WHERE task_id=? AND kind='research_v2_settled' "
-                          "AND generation=?", (task_id, generation)).fetchone()[0]
+    """Whether a consultation or an invalidated result still needs a digest check."""
+    ended = con.execute("SELECT max(id) FROM events WHERE task_id=? AND generation=? "
+                        "AND kind IN ('consultation_ended','research_artifact_drift')",
+                        (task_id, generation)).fetchone()[0]
+    settled = con.execute("SELECT max(id) FROM events WHERE task_id=? AND generation=? "
+                          "AND kind IN ('research_v2_settled','research_submission_verified')",
+                          (task_id, generation)).fetchone()[0]
     return ended is not None and (settled is None or ended > settled)
 
 
-def _settled_current(con, task_id, generation):
-    """Whether this generation's latest settle covered its latest submission. A finished card
-    declares again when its session keeps working after completion (todo._redeclare_if_done),
-    and that newer declaration is registered like the first. A consultation that ended since
-    the settle -- stopped half way through an edit, say -- may have changed her files without
-    declaring them: the settle runs again, and its digest check finds that as drift."""
+def _registered_submission(con, task_id, generation):
+    """Only a newer declaration needs to replace the card's accepted findings and artifacts."""
     settled = con.execute("SELECT id,payload FROM events WHERE task_id=? AND kind='research_v2_settled' "
                           "AND generation=? ORDER BY id DESC LIMIT 1", (task_id, generation)).fetchone()
     if settled is None:
@@ -920,12 +947,17 @@ def _settled_current(con, task_id, generation):
         seen = json.loads(settled["payload"]).get("submitted_event")
     except (AttributeError, TypeError, ValueError):
         seen = None
-    return seen == _submitted_event_id(con, task_id, generation) and not _consulted_since_settle(
+    return seen is not None and seen == _submitted_event_id(con, task_id, generation)
+
+
+def _settled_current(con, task_id, generation):
+    """A consultation may have edited the deliverable without submitting another version."""
+    return _registered_submission(con, task_id, generation) and not _consulted_since_settle(
         con, task_id, generation)
 
 
 def settle_done_tasks(con, *, run_id, reopen_drift=True):
-    """Register accepted artifacts and ingest the Sisters' findings, once per task generation.
+    """Register artifacts and ingest findings once per accepted submission.
 
     A card whose accepted files changed after submission is recorded (``research_artifact_drift``)
     and, with ``reopen_drift``, sent back to its Sister as a new attempt; a halt path passes False
@@ -947,16 +979,26 @@ def settle_done_tasks(con, *, run_id, reopen_drift=True):
             current = task_store.get(con, task["id"])
             if current is None or current["generation"] != generation or current["status"] != "done":
                 continue
-            if _settled_current(con, task["id"], generation):
+            # Another branch can finish while this writer is still editing a delivered card.
+            if task_store.live_consultation(con, task["id"]) is not None:
+                continue
+            registered = _registered_submission(con, task["id"], generation)
+            if registered and not _consulted_since_settle(con, task["id"], generation):
                 continue
             submitted = _submitted_payload(con, current)
-            _clear_task_outputs(con, run["id"], task["id"])
+            # A halt may have removed the invalidated rows, even if the same bytes
+            # were restored later. Restore those rows without a second settlement.
+            verify_only = registered and not runs._drift_after_declaration(con, task["id"], generation)
+            if not verify_only:
+                _clear_task_outputs(con, run["id"], task["id"])
             try:
                 if submitted.get("findings"):
                     findings = card_worker.scoped_findings(con, current, submitted["findings"])
                     submitted = {**submitted, "findings": findings}
-                _register_task_artifacts(con, run, current, submitted)
+                _register_task_artifacts(con, run, current, submitted, verify_only=verify_only)
             except (ArtifactDrift, card_worker.InvalidLocalWork) as drift:
+                if verify_only:
+                    _clear_task_outputs(con, run["id"], task["id"])
                 payload = {"paths": drift.paths} if isinstance(drift, ArtifactDrift) else {"reason": str(drift)}
                 task_store.add_event(con, task["id"], "research_artifact_drift", payload,
                                      generation=generation)
@@ -965,13 +1007,16 @@ def settle_done_tasks(con, *, run_id, reopen_drift=True):
                     _reopen_for_resubmission(con, current, generation)
                 continue
             result = {"kind": task["research_kind"]}
-            if task["research_kind"] not in runs.REVIEW_KINDS:
+            if not verify_only and task["research_kind"] not in runs.REVIEW_KINDS:
                 result = ledger.ingest_report(con, run, task, submitted)
+            if task["research_kind"] == "research":
+                _receive_objections(con, run, runs.node(con, task["branch_id"]), current,
+                                    submitted=submitted, consulted=registered,
+                                    round=int(task["round"] or 1))
             result = {**result, "submitted_event": _submitted_event_id(con, task["id"], generation)}
-            task_store.add_event(
-                con, task["id"], "research_v2_settled", result, generation=generation
-            )
-            settled = True
+            event = "research_submission_verified" if registered else "research_v2_settled"
+            task_store.add_event(con, task["id"], event, result, generation=generation)
+            settled = not verify_only
         if settled:
             if index is None:
                 index = _project_index(run)
@@ -993,6 +1038,112 @@ def _done(con, run, node, kind):
     return [row for row in runs.tasks(con, run["id"], kind=kind, node_id=node["id"]) if row["status"] == "done"]
 
 
+def _receive_objections(con, run, node, task, *, submitted=None, consulted=False, round=1):
+    """Ingest substantive member objections filed on an ordinary research card into the run graph.
+    Marks an objection ``late=True`` when filed after synthesis began, during finalization, or
+    via consultation on an already-settled card."""
+    if node is None:
+        return 0
+    generation = int(task["generation"])
+    raw = task_store.latest_payload(con, task["id"], "research_objection", generation=generation)
+    items = []
+    if raw:
+        try:
+            items = json.loads(raw).get("objections") or []
+        except (TypeError, ValueError):
+            items = []
+    if not items and submitted:
+        items = submitted.get("objections") or []
+    if not items:
+        return 0
+    late = bool(
+        consulted
+        or run.get("phase") == "finalizing"
+        or views.syntheses(con, run, node)
+    )
+    card_round = int(round or 1)
+    card_findings = ledger.findings(con, run["id"], task_id=task["id"])
+    valid_fids = {row["id"] for row in card_findings}
+    added = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        claim = str(item.get("claim") or "").strip()
+        if not claim:
+            continue
+        finding_id = str(item.get("finding_id") or "").strip()
+        if finding_id and finding_id not in valid_fids:
+            finding_id = ""
+        if not finding_id and card_findings:
+            evidence_text = str(item.get("evidence") or "").strip()
+            matches = [
+                f["id"] for f in card_findings
+                if f["text"].strip() == claim
+                or (evidence_text and any(
+                    (c["source_file"] or "") == evidence_text for c in ledger.claims(con, f["id"])
+                ))
+            ]
+            if len(matches) == 1:
+                finding_id = matches[0]
+        rationale = planner.member_rationale(item)
+        issue_id = runs.add_issue(
+            con, run["id"], node=node, task_id=task["id"], round=card_round,
+            origin="member_objection", kind=str(item.get("kind") or "counterevidence"),
+            question=claim, rationale=rationale, priority=int(item.get("priority") or 0),
+            meta={
+                "evidence": str(item.get("evidence") or ""),
+                "impact": str(item.get("impact") or ""),
+                "minimal_check": str(item.get("minimal_check") or ""),
+                "change_condition": str(item.get("change_condition") or ""),
+                "demonstrated_error": bool(item.get("demonstrated_error", False)),
+                "finding_id": finding_id,
+                "late": late,
+            },
+        )
+        if issue_id:
+            added += 1
+    return added
+
+
+def _record_objection_dispositions(con, run, node, dispositions, *, round=1):
+    """Persist coordinator dispositions for member objections, creating idempotent graph decisions for branches."""
+    current_run = runs.get(con, run["id"]) or run
+    current_node = runs.node(con, node["id"]) or node
+    forks_allowed = (
+        not modes.is_standard(current_run)
+        and current_node["status"] not in runs.NODE_TERMINAL
+        and int(current_node["depth"]) < runs.current_limits(con, current_run)["max_depth"]
+    )
+    known_decisions = {d["id"] for d in runs.decisions(con, current_run["id"], node_id=current_node["id"])}
+    for item in dispositions:
+        decision_id = ""
+        if item["disposition"] == "branch":
+            if not forks_allowed:
+                raise ValueError(
+                    f"Objection {item['issue_id']} cannot open a branch under current mode, depth, or node status."
+                )
+            bd = item.get("branch_decision")
+            if bd:
+                decision_id = runs.add_decision(
+                    con, current_run["id"], node=current_node, round=int(round or 1), origin="objection",
+                    index=item["issue_id"],
+                    question=bd["question"], stakes=bd["stakes"], options=bd["options"],
+                )
+                known_decisions.add(decision_id)
+            else:
+                decision_id = (item.get("plan_ref") or "").strip()
+                if not decision_id or decision_id not in known_decisions:
+                    raise ValueError(
+                        f"Objection {item['issue_id']} references unknown decision {decision_id!r}."
+                    )
+        runs.dispose(
+            con, item["issue_id"], item["disposition"],
+            answer=item["answer"], correction=item.get("correction") or "",
+            reason=item["reason"], plan_ref=decision_id or item.get("plan_ref") or "",
+            decision_id=decision_id or None,
+        )
+
+
 def _receive_issues(con, run, node, task, *, round, items):
     """Record a review card's frozen submission as issues of this node for review round ``round``.
     Issues already answered keep as they are; otherwise the latest submission replaces them."""
@@ -1003,6 +1154,26 @@ def _receive_issues(con, run, node, task, *, round, items):
         runs.drop_issues(con, run["id"], [row["id"] for row in recorded])
         for item in items:
             runs.add_issue(con, run["id"], node=node, task_id=task["id"], round=round, **item)
+
+
+def _review_file_matches(con, run, node, card, version, *, kind="critique"):
+    """A pre-existing file or a node-level copy cannot satisfy a card's submitted review."""
+    try:
+        declared = card_worker.contract_deliverable(card) if version == 1 else None
+        name = declared or runs.versioned(f"{kind}.md", version)
+        target = Path(card["output_dir"], name)
+        if target.resolve() != target or not target.is_file() or target.stat().st_size == 0:
+            return False
+        relative = target.relative_to(Path(run["workspace"]).resolve())
+        submitted = _submitted_payload(con, card)
+        digests = submitted.get("artifact_digests") or {}
+        matches = [digests.get(key) for key in submitted.get("artifacts", ()) if Path(key) == relative]
+        if len(matches) != 1 or not matches[0] or _digest_and_kind(target)[0] != matches[0]:
+            return False
+        return any(Path(row["path"]) == target and row["sha256"] == matches[0]
+                   for row in runs.artifacts(con, run["id"], branch_id=node["id"], kind=kind, task_id=card["id"]))
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _receive_critique(con, run, node, task, round):
@@ -1068,10 +1239,14 @@ def _divergence_brief(con, run, node, version, *, round):
                  "previous": runs.artifact_path(_synthesis(con, run, node, int(earlier[-1]["version"]))),
                  "reviews": _divergence_paths(con, run, node, card),
                  "dispositions": prompt_guard.untrusted("dispositions", planner.disposition_table(gaps))}
-    return planner.divergence_body(
+    brief = planner.divergence_body(
         node, synthesis_path=runs.artifact_path(_synthesis(con, run, node, version)),
         plan_path=_artifact_paths(con, run, node, "plan"), graph_path=views.graph_path(run),
         paths_path=views.paths_path(run), deliverable=runs.versioned("divergence.md", round), rereview=again)
+    if again:
+        destination = Path(card["output_dir"], runs.versioned("divergence.md", round))
+        brief += f"\nSave this review in your own card at `{posix_relpath(destination, run['workspace'])}`.\n"
+    return brief
 
 
 def _divergence_paths(con, run, node, card):
@@ -1214,7 +1389,14 @@ def _red_team_assignee(con, run, node):
     first = runs.tasks(con, run["id"], kind="red_team", node_id=node["id"])
     if first:
         return first[0]["assignee"]
-    return runs.red_team(con, run["id"], node["id"])["assignee"]
+    picked = runs.red_team(con, run["id"], node["id"])
+    if picked:
+        return picked["assignee"]
+    # A standard plan approved before an upgrade contains no red-team assignment.
+    selected = modes.decision(con, run) or {}
+    if runs.is_root(node) and selected.get("reviewer"):
+        return selected["reviewer"]
+    raise ValueError("This node needs an independent reviewer.")
 
 
 def _deliberation(con, run, node, version):
@@ -1289,14 +1471,14 @@ def _reviewed(con, red, version):
     return request is not None and int(red["generation"]) > int(request["from_generation"])
 
 
-def _red_team_brief(con, run, node, version, assignee):
+def _red_team_brief(con, run, node, version, assignee, *, save_deliberation=True):
     """What the red team is given for version ``version``: the card's contract for its first review,
     the message it is continued with after. Her reasoning is a fourth material, distinct from the
     three she already holds (conclusion and plan by path, evidence inline): only the thinking and
     working prose of the node's own turns, written once per version."""
     written = [row for row in runs.artifacts(con, run["id"], kind="deliberation", branch_id=node["id"])
                if int(json.loads(row["metadata_json"] or "{}").get("version") or 1) == version]
-    if not written:
+    if not written and save_deliberation:
         deliberation, through = _deliberation(con, run, node, version)
         if deliberation:
             _write(con, run, node, "deliberation", f"Deliberation · {_label(node)}",
@@ -1307,13 +1489,17 @@ def _red_team_brief(con, run, node, version, assignee):
         earlier = _earlier_review(con, run, node, version)
         rereview = {"round": version, "previous": earlier["previous"], "critiques": earlier["critiques"],
                     "dispositions": prompt_guard.untrusted("dispositions", earlier["dispositions"])}
-    return planner.red_team_body(
+    brief = planner.red_team_body(
         node, synthesis_path=runs.artifact_path(_synthesis(con, run, node, version)),
         plan_path=_artifact_paths(con, run, node, "plan"), graph_path=views.graph_path(run),
         deliberation_path=_artifact_path(con, run, node, "deliberation") if written else None,
         evidence=planner.evidence_block(con, run, node),
         own_cards=[row for row in _done(con, run, node, "research") if row["assignee"] == assignee],
         rereview=rereview, deliverable=runs.versioned("critique.md", version))
+    if rereview and (red := _red_team_card(con, run, node)) is not None:
+        destination = Path(red["output_dir"], runs.versioned("critique.md", version))
+        brief += f"\nSave this review in your own card at `{posix_relpath(destination, run['workspace'])}`.\n"
+    return brief
 
 
 async def _after_review(con, run, node, set_node):
@@ -1452,6 +1638,8 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
             set_node(status="planning")
 
         elif status in ("planning", "waiting_input", "awaiting_approval"):
+            if runs.skipped(con, run["id"], nid):
+                return await _skip_node(con, run, node, progress)
             round, command = runs.current_plan(con, run["id"], nid)
             round = round or 1
             plan = command["payload"] if command else None
@@ -1465,6 +1653,9 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
             else:
                 session_file = command["session_file"]
                 plan = _changed_plan(plan, runs.plan_changes(con, run["id"], nid, round))
+            modes.check_scope(run, plan.get("tasks") or [], round=round)
+            if modes.is_standard(run) and plan.get("decisions"):
+                raise ValueError("Standard mode needs the user's choice before it can branch.")
             _write_plan(con, run, node, plan, round)
             if runs.is_root(node):
                 session_file = run["root_session"] or session_file
@@ -1477,7 +1668,9 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
                 return {"reason": "waiting_input", "questions": plan["clarifying_questions"],
                         "run": runs.summary(con, run["id"])}
             needs_approval = status == "awaiting_approval" or planner.plan_needs_user(cfg, run, plan)
-            if needs_approval and not runs.plan_started(con, run["id"], nid):
+            if needs_approval and not runs.plan_started(con, run["id"], nid) and (
+                    status != "planning" or not command
+                    or runs.plan_pending_approval(con, run["id"], nid, current=(round, command), planning=True)):
                 halted = await _await_approval(con, cfg, runner, worker, run, node, round=round,
                                                poll_seconds=poll_seconds, progress=progress)
                 if halted == "skipped":
@@ -1517,6 +1710,7 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
                 continue
             previous = [row for row in runs.tasks(con, run["id"], kind="research", node_id=nid)
                         if row["status"] == "done" and int(row["round"] or 1) < round]
+            runs.validate_objection_plan_commitments(con, run["id"], nid, round, plan["tasks"])
             await _submit_tasks(con, run, node, plan["tasks"], kind="research", progress=progress,
                                 round=round, previous=previous)
             set_node(status="executing")
@@ -1557,14 +1751,29 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
             done = _done(con, run, node, "research")
             round = max((int(row["round"] or 1) for row in runs.tasks(con, run["id"], kind="research", node_id=nid)),
                         default=1)
+            pending_objections = runs.member_objections(con, run["id"], node_id=nid, unresolved_only=True)
+            if pending_objections:
+                await _progress(progress, "member_objections",
+                                f"{_label(node)}: {len(pending_objections)} substantive member objection(s) "
+                                "await coordinator disposition.", run, node=nid, **{ANNOUNCES_PHASE: True})
+                dispositions = await asyncio.to_thread(
+                    planner.dispose_objections, con, run, cfg, worker, node, pending_objections, round=round)
+                with runs.owned_txn(con, owner_run, owner_node):
+                    _record_objection_dispositions(con, run, node, dispositions, round=round)
             later = runs.plan_round(con, run["id"], nid)
-            if later > round and (later_plan := runs.action(con, run["id"], nid, runs.plan_key(later))) and not _changed_tasks(
+            if later > round and (later_plan := runs.action(con, run["id"], nid, runs.plan_key(later))) and not runs.changed_tasks(
                     later_plan["payload"]["tasks"], runs.plan_changes(con, run["id"], nid, later)):
                 _withdraw_emptied_round(con, run, node, later)
             left = runs.current_limits(con, run)["max_followups"] - (round - 1)
+            commitments = runs.pending_objection_commitments(con, run["id"], node_id=nid)
             version = _revisions(con, run, node) + _revisions(con, run, node, loop="gaps") + 1
             reviewer = "diverging" if _divergence_card(con, run, node) is not None else "critiquing"
-            if _synthesis(con, run, node, version):
+            if not commitments and (saved_synthesis := _synthesis(con, run, node, version)):
+                if modes.is_standard(run):
+                    await asyncio.to_thread(planner.assess_deferred_choice, con, run, cfg, worker, node, saved_synthesis)
+                    check()
+                    request = await run_in_thread(modes.ask_if_needed, con, run, node, cfg.get("token_cap"))
+                    return request or await run_in_thread(_close, con, run, node, "closed")
                 set_node(status=reviewer)
                 continue
             if _followup_recorded(con, run, node, round):
@@ -1577,7 +1786,12 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
                             + ".", run)
             followup = _followup_tool(con, cfg, run, node, round) if left > 0 else None
             with runs.owned_txn(con, owner_run, owner_node):
-                runs.delete_action(con, run["id"], nid, runs.dissolve_key(version))
+                sources = sorted((row["id"], row["generation"], _submitted_event_id(con, row["id"], row["generation"]))
+                                 for row in done)
+                key = f"synthesis:{version}:{round}:" + drafts.digest(json.dumps([node["question"], sources]))
+                draft = drafts.Draft(con, run["id"], nid, key)
+                if not draft.entries():
+                    runs.delete_action(con, run["id"], nid, runs.dissolve_key(version))
             revision = None
             if version > 1:
                 earlier = (_earlier_divergence(con, run, node, version) if reviewer == "diverging"
@@ -1585,23 +1799,46 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
                 revision = {"version": version, "review": version - 1, "previous": earlier["previous"],
                             "critiques": earlier["last_critiques"], "dispositions": earlier["last_dispositions"],
                             "reviewer": "divergence" if reviewer == "diverging" else "red_team"}
-            text = await asyncio.to_thread(planner.synthesize, con, run, cfg, worker, node, done,
-                                           followup=followup, round=round, left=max(left, 0), revision=revision,
-                                           dissolve=_dissolve_tool(con, run, node, version),
-                                           erratum=_erratum_tool(con, run, node))
-            if _followup_recorded(con, run, node, round):
-                with runs.owned_txn(con, owner_run, owner_node):
-                    runs.delete_action(con, run["id"], nid, runs.dissolve_key(version))
-                new_round, command = runs.current_plan(con, run["id"], nid)
-                _write_plan(con, run, node, command["payload"], new_round)
-                await _progress(progress, "followup_planned",
-                                f"Last Order asked for round {new_round} on {_label(node)}: "
-                                f"{len(command['payload']['tasks'])} more card(s).", run, node=nid, round=new_round)
-                set_node(status="planning")
+            max_attempts = 3 if commitments and left > 0 else 1
+            text = ""
+            for attempt in range(1, max_attempts + 1):
+                if attempt > 1:
+                    await _progress(progress, "member_objections",
+                                    f"{_label(node)}: conclusion omitted committed follow-up plan; "
+                                    f"repairing (attempt {attempt - 1}/2).", run, node=nid)
+                text = await asyncio.to_thread(
+                    planner.synthesize, con, run, cfg, worker, node, done,
+                    followup=followup, round=round, left=max(left, 0), revision=revision, draft=draft,
+                    dissolve=_dissolve_tool(con, run, node, version),
+                    erratum=_erratum_tool(con, run, node),
+                )
+                if _followup_recorded(con, run, node, round):
+                    with runs.owned_txn(con, owner_run, owner_node):
+                        runs.delete_action(con, run["id"], nid, runs.dissolve_key(version))
+                    new_round, command = runs.current_plan(con, run["id"], nid)
+                    _write_plan(con, run, node, command["payload"], new_round)
+                    await _progress(progress, "followup_planned",
+                                    f"Last Order asked for round {new_round} on {_label(node)}: "
+                                    f"{len(command['payload']['tasks'])} more card(s).", run, node=nid, round=new_round)
+                    set_node(status="planning")
+                    break
+                if commitments:
+                    with runs.owned_txn(con, owner_run, owner_node):
+                        runs.delete_action(con, run["id"], nid, draft.key)
+                        runs.delete_action(con, run["id"], nid, runs.dissolve_key(version))
+            else:
+                if commitments:
+                    raise RuntimeError(
+                        f"Node {nid} concluded without scheduling committed objection follow-up plan(s): "
+                        + ", ".join(f"{c['id']} ({c['disposition']})" for c in commitments)
+                    )
+                _write(con, run, node, "synthesis", f"Conclusion · {_label(node)}" + (f" · version {version}" if version > 1 else ""),
+                       runs.versioned("synthesis.md", version), text, version=version)
+                if modes.is_standard(run):
+                    continue  # The saved candidate and a reopened run enter the same checks above.
+                set_node(status=reviewer)
                 continue
-            _write(con, run, node, "synthesis", f"Conclusion · {_label(node)}" + (f" · version {version}" if version > 1 else ""),
-                   runs.versioned("synthesis.md", version), text, version=version)
-            set_node(status=reviewer)
+            continue
 
         elif status == "critiquing":
             version = len(views.syntheses(con, run, node))
@@ -1654,10 +1891,10 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
             if not _reviewed(con, red, version):
                 await asyncio.sleep(poll_seconds)
                 continue
-            if version > 1:
-                critique = Path(red["output_dir"], runs.versioned("critique.md", version))
-                if not critique.is_file() or critique.stat().st_size == 0:
-                    return await fail(red, f"Red-team card {red['id']} did not deliver {critique.name} for version {version}.")
+            if not await run_in_thread(_review_file_matches, con, run, node, red, version):
+                expected = runs.versioned("critique.md", version)
+                return await fail(red, f"Red-team card {red['id']} did not deliver a verifiable {expected} "
+                                       f"under its own output directory for version {version}.")
             unusable = _receive_critique(con, run, node, red, version)
             if unusable:
                 return await fail(red, unusable)
@@ -1752,10 +1989,14 @@ async def _expand_owned(con, cfg, runner, worker, run, node, *, context, tool_ca
                 await asyncio.sleep(poll_seconds)
                 continue
             request = _divergence_request(con, card, version)
-            if request["round"] > 1:
-                review = Path(card["output_dir"], runs.versioned("divergence.md", request["round"]))
-                if not review.is_file() or review.stat().st_size == 0:
-                    return await fail(card, f"Divergence card {card['id']} did not deliver {review.name} for version {version}.")
+            # Original first-pass records could contain only structured alternatives.
+            # A declared review file, or any re-review, must match this submission.
+            needs_file = request["round"] > 1 or bool(_submitted_payload(con, card).get("artifacts"))
+            if needs_file and not await run_in_thread(_review_file_matches, con, run, node, card, request["round"],
+                                                      kind="divergence"):
+                review = runs.versioned("divergence.md", request["round"])
+                return await fail(card, f"Divergence card {card['id']} did not deliver a verifiable {review} "
+                                        f"under its own output directory for version {version}.")
             unusable = _receive_divergence(con, run, node, card, version)
             if unusable:
                 return await fail(card, unusable)
@@ -1862,12 +2103,17 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
     roster = planner._roster({**cfg, "workspace": run["workspace"]})
     forks = planner.decisions_allowed(con, run, node, round)
     review_open = True
+    def validate_review_plan(value):
+        checked = planner.validate_assignment(
+            run, value, roster, round=round, forks=forks, root=runs.is_root(node) and round <= 1)
+        runs.validate_objection_plan_commitments(
+            con, run["id"], nid, round, checked.get("tasks") or ())
+        return checked
+
     tools = commands.review_tools(
         con, run, current, session_file=session_file, round=round, forks=forks,
         active=lambda: review_open,
-        validate=lambda value: planner.validate_plan(value, roster, decisions_allowed=forks,
-                                                     root=runs.is_root(node) and round <= 1,
-                                                     red_team_required=round <= 1, workspace=run["workspace"]))
+        validate=validate_review_plan)
     plan = runs.action(con, run["id"], nid, runs.plan_key(round))
     if runs.is_root(node) and not getattr(worker, "headless", False):
         where = "in this window"
@@ -1882,6 +2128,9 @@ async def _await_approval(con, cfg, runner, worker, run, node, *, poll_seconds, 
     def decision_for(latest):
         if latest is None:
             return "withdrawn"
+        if latest["payload"].get("status") == "clarify":
+            # Re-enter planning so the persisted question follows the normal waiting_input path.
+            return "clarify"
         if runs.skipped(con, run["id"], nid):
             return "skipped"
         if runs.plan_started(con, run["id"], nid, current=(round, latest)):
@@ -1955,6 +2204,20 @@ def _session_control(session):
         return None
 
 
+async def _answer_late_objections(con, run, cfg, window):
+    """Hand unresolved objections from already closed nodes to the owning root session."""
+    pending = runs.member_objections(con, run["id"], unresolved_only=True)
+    if not pending:
+        return
+    root = runs.root(con, run["id"])
+    if root["status"] not in runs.NODE_TERMINAL:
+        return
+    answers = await asyncio.to_thread(planner.dispose_objections, con, run, cfg, window, root, pending,
+                                      round=max(item["round"] for item in pending))
+    with runs.owned_txn(con, run):
+        _record_objection_dispositions(con, run, root, answers, round=max(item["round"] for item in pending))
+
+
 def _unfinished_reason(con, run_id):
     """What stands between the run and its final adjudication: a missing root, a failed or
     unfinished node, an option without an outcome, or a reconciliation recorded and never applied."""
@@ -1974,6 +2237,9 @@ def _unfinished_reason(con, run_id):
     unapplied = [str(item["round"]) for item in runs.reconcile_rounds(con, run_id) if item["applied_at"] is None]
     if unapplied:
         return f"reconciliation {', '.join(unapplied)} was recorded but never applied"
+    blockers = runs.member_objection_blockers(con, run_id)
+    if blockers:
+        return "; ".join(item["message"] for item in blockers)
     return None
 
 
@@ -2224,6 +2490,14 @@ def _note_node_exit(con, run, observed, runner_key, reason):
         current = runs.node(con, observed["id"])
         if current != observed or current["runner_key"] not in (None, runner_key) or runs.stop_requested(con, run["id"]):
             return False
+        if current["status"] in {"awaiting_approval", "planning"}:
+            saved = runs.current_plan(con, run["id"], current["id"])
+            if ((current["status"] == "awaiting_approval" or runs.plan_requires_approval(run, saved))
+                    and runs.plan_pending_approval(con, run["id"], current["id"], current=saved,
+                                                   planning=current["status"] == "planning")):
+                con.execute("UPDATE research_execution SET status='awaiting_approval',last_error=NULL WHERE id=?",
+                            (current["id"],))
+                return False
         con.execute("UPDATE research_execution SET last_error=?,status='failed',updated_at=? WHERE id=?",
                     (reason, int(time.time()), current["id"]))
         return True
@@ -2303,6 +2577,7 @@ async def _wait_level(con, cfg, spawner, run, handles, *, poll_seconds, progress
     last = {}
     keys = {nid: runs.node(con, nid)["runner_key"] for nid in handles}
     pending, hold = list(pending), False
+    lost_review = False
     warming = {}
 
     def still_warming():
@@ -2359,6 +2634,8 @@ async def _wait_level(con, cfg, spawner, run, handles, *, poll_seconds, progress
                         await _progress(progress, "node_failed", f"{_label(node)} failed: {reason}. The level goes on. "
                                         f"If the cause was passing, misaka_research_retry(node=\"{nid}\") runs it again now; "
                                         "otherwise the resume after this level retries it.", run, node=nid)
+                    elif runs.node(con, nid)["status"] == "awaiting_approval":
+                        lost_review = hold = True
                 handles.pop(nid)
                 _clear_runner(con, "research_execution", nid, key=keys[nid])
                 hold = hold or node["status"] == "waiting_input"
@@ -2370,6 +2647,8 @@ async def _wait_level(con, cfg, spawner, run, handles, *, poll_seconds, progress
         return "stopped"
     if budget.exhausted(con, task_id=run["id"]):
         return "budget"
+    if lost_review:
+        return "interrupted_review"
     waiting = [n for n in runs.nodes(con, run["id"]) if n["status"] == "waiting_input"]
     if waiting:
         questions = [f"[{n['id']}] {q}" for n in waiting
@@ -2585,10 +2864,12 @@ class ResumeHandoff:
     root_session: str | None
     acknowledge: Callable[[], None]
     adopt_here: bool = False
+    automatic: reopen.Grant | None = None
+    selection: recovery.ResumeSelection | None = None
 
 
 async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=None,
-              resume=False, clarification="", origin_session=None, session=None, handoff=None):
+              resume=False, clarification="", origin_session=None, session=None, handoff=None, mode_choice=None):
     """Advance one persisted research run until it finishes, stops, or needs user input.
     Reuse the supplied root session or own one headless root through final adjudication.
     Only fork node LOs are processes managed by ``spawner``."""
@@ -2596,15 +2877,25 @@ async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=
     run = runs.get(con, run_id)
     if not run:
         raise ValueError(f"Research run not found: {run_id}")
+    from misaka.core.research.scope import require_scope
     from misaka.core.runtime_trace import scope_event, trace_scope
 
+    require_scope(run["workspace"])
+    pending = modes.pending(con, run)
+    if mode_choice is not None:
+        if (not resume or clarification or not pending or len(mode_choice) != 2
+                or mode_choice[0] != pending["request_id"] or mode_choice[1] not in ("deep", "finish")
+                or handoff and (handoff.automatic or handoff.adopt_here or handoff.selection)):
+            raise ValueError("This choice must name the pending request in its original root session.")
+    elif pending and not run["stop_requested"]:
+        return modes.waiting(con, run, pending)
     with trace_scope(run_id, runs.diagnostics_enabled(run)):
         scope_event("research_started", status="resumed" if resume else "started")
         status = "failed"
         try:
             result = await _drive_run(con, cfg, spawner, run, poll_seconds=poll_seconds, progress=progress,
                                       resume=resume, clarification=clarification, origin_session=origin_session,
-                                      session=session, handoff=handoff)
+                                      session=session, handoff=handoff, mode_choice=mode_choice)
             reason = result.get("reason")
             status = reason if reason in {"done", "waiting_input", "stopped", "failed"} else "unknown"
             return result
@@ -2616,9 +2907,9 @@ async def run(con, cfg, spawner, *, run_id, poll_seconds=POLL_SECONDS, progress=
 
 
 async def _drive_run(
-    con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session, handoff
+    con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session, handoff,
+    mode_choice=None,
 ):
-    from misaka.core.research import recovery
     from misaka.core.research.window import reserve_saved_root
 
     run_id = run["id"]
@@ -2638,7 +2929,7 @@ async def _drive_run(
         return await _drive_verified_run(
             con, cfg, spawner, run, poll_seconds=poll_seconds, progress=progress, resume=resume,
             clarification=clarification, origin_session=origin_session, session=session, handoff=handoff,
-            takeover=takeover, root_writer=writer,
+            takeover=takeover, root_writer=writer, mode_choice=mode_choice,
         )
 
 
@@ -2653,28 +2944,67 @@ def _bind_origin(con, run_id, session_id):
                 "lease_expires=NULL WHERE id=?", (subscription,))
 
 
+def _independent_reviewer(con, run, cfg):
+    """Pick one eligible reviewer who did not author a research card in this run."""
+    authors = {row["assignee"] for row in runs.tasks(con, run["id"], kind="research")}
+    roster = planner.sister_catalog(cfg.get("profiles_root"), workspace=run["workspace"])
+    return next((item["id"] for item in roster if item["id"] not in authors), None)
+
+
+def _final_reviewer(con, run, cfg, draft):
+    # A resumed review remains bound to the same card and draft.
+    prior = runs.tasks(con, run["id"], kind="final_review")
+    if not modes.is_standard(run):
+        return (prior[0]["assignee"] if prior else _red_team_assignee(con, run, runs.root(con, run["id"]))), []
+    risks = report.review_risks(con, run, draft)
+    if prior:
+        return prior[0]["assignee"], risks
+    return (_independent_reviewer(con, run, cfg) if risks else None), risks
+
+
 async def _drive_verified_run(
     con, cfg, spawner, run, *, poll_seconds, progress, resume, clarification, origin_session, session, handoff,
-    takeover, root_writer,
+    takeover, root_writer, mode_choice=None,
 ):
     from misaka.core.runtime_trace import scope_event
 
     run_id = run["id"]
     driver_lock = f"driver:{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(3)}"
-    if not runs.acquire_driver(
-        con,
-        run_id,
-        driver_lock,
-        expected_lock=takeover.expected_lock,
-        expected_root_session=takeover.expected_root_session,
-        expected_claims=takeover.expected_claims,
-        verified_stale_lock=takeover.verified_stale_lock,
-    ):
-        raise RuntimeError(f"Research run {run_id} changed ownership before the driver lease was acquired; "
-                           "keeping existing state untouched.")
+    automatic = handoff.automatic if handoff is not None else None
+    selection = handoff.selection if handoff is not None else None
+    reviewer = None
+    if mode_choice and mode_choice[1] == "deep":
+        reviewer = await asyncio.to_thread(_independent_reviewer, con, run, cfg)
+        if not reviewer:
+            raise ValueError("Deep research needs another eligible Sister. Add one, or choose finish.")
+    with task_store.write_txn(con) if automatic or selection or mode_choice else contextlib.nullcontext():
+        if selection:
+            selection.check(con, run_id)
+        if automatic and (automatic.run_id != run_id or not takeover.verified_stale_lock
+                          or resume or clarification or handoff.adopt_here or not session
+                          or not reopen.valid(con, automatic, session)):
+            raise RuntimeError(f"Research run {run_id} changed before automatic continuation. Review it again.")
+        if not runs.acquire_driver(
+            con,
+            run_id,
+            driver_lock,
+            expected_lock=takeover.expected_lock,
+            expected_root_session=takeover.expected_root_session,
+            expected_claims=takeover.expected_claims,
+            verified_stale_lock=takeover.verified_stale_lock,
+        ):
+            raise RuntimeError(f"Research run {run_id} changed ownership before the driver lease was acquired; "
+                               "keeping existing state untouched.")
+        if mode_choice:
+            modes.choose(con, runs.get(con, run_id), *mode_choice, reviewer=reviewer)
+            # Resume under the choice fence. A later stop belongs to the new decision.
+            if resume:
+                runs.resume(con, run_id, driver_lock=driver_lock, clarification=clarification)
     run = {**run, "driver_lock": driver_lock}
     cfg = dict(cfg)
-    halts = {"stopped": "The user requested a stop.", "budget": "The run reached research.token_cap; raise it and resume the run to go on."}
+    halts = {"stopped": "The user requested a stop.",
+             "budget": "The run reached research.token_cap; raise it and resume the run to go on.",
+             "interrupted_review": "A review window closed. The plan remains pending approval. Resume to review it."}
     window = root_runner = root_context = root_owner = None
     lost = asyncio.Event()
     keeper = asyncio.create_task(_keep_lease(con, run_id, driver_lock, lost))
@@ -2710,8 +3040,10 @@ async def _drive_verified_run(
         run = runs.get(con, run_id)
         check_active(allow_stop=True)
         await asyncio.to_thread(runs.recover_publications, con, run)
-        if resume:
+        if resume and not mode_choice:
             with runs.owned_txn(con, run, allow_stop=True):
+                if selection:
+                    selection.check(con, run_id)
                 run = runs.resume(con, run_id, driver_lock=driver_lock, clarification=clarification)
         elif run["status"] == "done":
             raise ValueError(f"Research run {run_id} is done; start a new run.")
@@ -2723,7 +3055,12 @@ async def _drive_verified_run(
         if budget.exhausted(con, task_id=run_id):
             return await partial(halts["budget"])
         from misaka.core.research.node import HeadlessRunner, PaneRunner
-        from misaka.core.research.window import WindowLO, node_description, node_session
+        from misaka.core.research.window import (
+            WindowLO,
+            node_description,
+            node_session,
+            persist_window,
+        )
         root = runs.root(con, run_id)
         with runs.owned_txn(con, run, root):
             runs.prepare_runner(con, "research_execution", root["id"])
@@ -2736,6 +3073,7 @@ async def _drive_verified_run(
             root_context = context
             session = window.session
         else:
+            await persist_window(session)
             window = WindowLO(session, check_active, describe=lambda: node_description(con, root["id"]))
         check_active()
         bound = runs.node(con, root["id"])["session_file"]
@@ -2783,12 +3121,19 @@ async def _drive_verified_run(
                                              driver_lock=driver_lock)
             if isinstance(result, dict):
                 if result.get("reason") == "waiting_input":
-                    runs.set_state(con, run_id, phase="waiting_input", status="waiting_input", driver_lock=driver_lock)
-                    result["run"] = runs.summary(con, run_id)
+                    with runs.owned_txn(con, run, allow_stop=True):
+                        check_active()
+                        if result.get("upgrade"):
+                            current = modes.pending(con, runs.get(con, run_id))
+                            if not current or current["request_id"] != result["upgrade"]["request_id"]:
+                                raise InterruptedError("The pending user decision was replaced.")
+                        runs.set_state(con, run_id, phase="waiting_input", status="waiting_input", driver_lock=driver_lock)
+                        result["run"] = runs.summary(con, run_id)
                 return result
             if result in halts:
                 return await partial(halts[result])
         check_active()
+        await _answer_late_objections(con, runs.get(con, run_id), cfg, window)
         unfinished = _unfinished_reason(con, run_id)
         if unfinished:
             await _progress(progress, "unfinished", f"The run cannot be adjudicated: {unfinished}", run)
@@ -2798,41 +3143,52 @@ async def _drive_verified_run(
         if halted:
             return await partial(halts[halted])
         runs.set_state(con, run_id, phase="finalizing", driver_lock=driver_lock)
-        await _progress(progress, "finalizing", "Every node is closed; Last Order is drafting the report for independent red-team review.", run)
+        await _progress(progress, "finalizing", "Checking the candidate report and its supporting evidence.", run)
         draft = await asyncio.to_thread(report.prepare, con, runs.get(con, run_id), cfg, window,
                                         check_active=check_active)
         check_active()
         root = runs.root(con, run_id)
-        spec = {"local_id": "@final-review", "title": "Red team · final report",
-                "assignee": _red_team_assignee(con, run, root), "instructions": report.review_body(con, run, draft)}
-        linked = await _submit_tasks(con, run, root, [spec], kind="final_review", progress=progress)
-        check_active()
-        review_id = linked["@final-review"]
-        target = {"artifact": draft["id"], "sha256": draft["sha256"]}
-        previous = task_store.latest_payload(con, review_id, "research_review_target")
-        if previous is None:
-            task_store.add_event(con, review_id, "research_review_target", target)
-        elif json.loads(previous) != target:
-            raise ValueError("Final red-team card belongs to a different draft.")
-        await _progress(progress, "final_review", "The independent red team is reviewing the saved report draft.", run,
-                        task_id=review_id, draft_path=draft["path"])
-        outcome = await _drive_tasks(con, cfg, root_runner, run_id, scope={review_id},
-                                     tool_call_id=f"research:{run_id}:final-review", poll_seconds=poll_seconds,
-                                     progress=progress, check_active=lambda: check_active(allow_stop=True), session=session,
-                                     owner=(run, None))
-        check_active(allow_stop=True)
-        await run_in_thread(settle_done_tasks, con, run_id=run_id)
-        if outcome in halts:
-            return await partial(halts[outcome])
-        if outcome != "done":
-            return await partial("Final-report red-team review failed.", status="failed")
-        try:
-            report.review_receipt(con, run, draft, review_id)
-        except (OSError, TypeError, ValueError) as error:
-            task_store.add_event(con, review_id, "research_review_missing", {"reason": str(error)})
-            return await partial(str(error), status="failed")
-        check_active()
-        await _progress(progress, "adjudicating", "Last Order is weighing the final red team's objections; objections are not automatic verdicts.", run)
+        reviewer, risks = await asyncio.to_thread(_final_reviewer, con, run, cfg, draft)
+        review_id = None
+        if not reviewer:
+            if risks:
+                await _progress(progress, "review_unavailable",
+                                "No independent reviewer available. Disclose the unreviewed risks.", run, risks=risks)
+        else:
+            instructions = report.review_body(con, run, draft)
+            if risks:
+                instructions += "\nCheck these material risks in one review: " + ", ".join(risks)
+            spec = {"local_id": "@final-review", "title": "Red team · final report",
+                    "assignee": reviewer, "instructions": instructions}
+            linked = await _submit_tasks(con, run, root, [spec], kind="final_review", progress=progress)
+            check_active()
+            review_id = linked["@final-review"]
+            target = {"artifact": draft["id"], "sha256": draft["sha256"]}
+            previous = task_store.latest_payload(con, review_id, "research_review_target")
+            if previous is None:
+                task_store.add_event(con, review_id, "research_review_target", target)
+            elif json.loads(previous) != target:
+                raise ValueError("Final red-team card belongs to a different draft.")
+            await _progress(progress, "final_review", "The independent red team is reviewing the saved report draft.", run,
+                            task_id=review_id, draft_path=draft["path"])
+            outcome = await _drive_tasks(con, cfg, root_runner, run_id, scope={review_id},
+                                         tool_call_id=f"research:{run_id}:final-review", poll_seconds=poll_seconds,
+                                         progress=progress, check_active=lambda: check_active(allow_stop=True), session=session,
+                                         owner=(run, None))
+            check_active(allow_stop=True)
+            await run_in_thread(settle_done_tasks, con, run_id=run_id)
+            if outcome in halts:
+                return await partial(halts[outcome])
+            if outcome != "done":
+                return await partial("Final-report red-team review failed.", status="failed")
+            try:
+                report.review_receipt(con, run, draft, review_id)
+            except (OSError, TypeError, ValueError) as error:
+                task_store.add_event(con, review_id, "research_review_missing", {"reason": str(error)})
+                return await partial(str(error), status="failed")
+            check_active()
+            await _progress(progress, "adjudicating", "Last Order is weighing the final review.", run)
+        await _answer_late_objections(con, runs.get(con, run_id), cfg, window)
         result = await asyncio.to_thread(report.finalize, con, runs.get(con, run_id), cfg, window,
                                          review_task_id=review_id, check_active=check_active)
         check_active()
@@ -2850,6 +3206,11 @@ async def _drive_verified_run(
         if owned:
             await _settle_stopped_tasks(con, cfg, run_id)
             await partial(halts["stopped"])
+        raise
+    except DraftStalled as error:
+        return await partial(str(error))
+    except recovery.ChangedSelection:
+        # The intervening close/stop/revision belongs to the user. Do not mark it failed.
         raise
     except InterruptedError:
         return await partial(halts["stopped"])

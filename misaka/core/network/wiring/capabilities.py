@@ -3,6 +3,7 @@ import json
 from contextlib import contextmanager
 
 from misaka.config.product import ProfilePermissionError
+from misaka.core.network import profile_summary
 from misaka.core.network.roster import (
     coordinator_profile,
     read_catalog_profile,
@@ -15,14 +16,6 @@ from misaka.utils.values import read_field
 WORKFLOW_TOOLS_ENTRY = "workflow-tools"
 
 
-def _snapshot_is_current(entry) -> bool:
-    """A frozen catalog may start a model refresh only while its fingerprint still matches the files on disk."""
-    fingerprint, root = entry.get("profile_fingerprint"), entry.get("profile_root")
-    if not fingerprint or not root:
-        return False
-    return read_catalog_profile(entry["id"], root)[0].get("profile_fingerprint") == fingerprint
-
-
 class SisterCapabilitiesPart:
     def __init__(self, workspace, catalog=None, *, workflow_context=False, sister_id=None):
         self.tools = []
@@ -30,6 +23,7 @@ class SisterCapabilitiesPart:
         self.workspace = workspace
         self.sister_id = sister_id
         self.catalog = catalog
+        self._frozen = {}
         self.workflow_context = workflow_context
         self.session = None
 
@@ -76,7 +70,8 @@ class SisterCapabilitiesPart:
     @contextmanager
     def snapshot(self, catalog=None):
         """Publish the workflow's context and, when supplied, the validator's exact catalog."""
-        previous = self.catalog, self.workflow_context
+        previous = self.catalog, self.workflow_context, self._frozen
+        self._frozen = {}
         if catalog is not None:
             self.catalog = catalog
         self.workflow_context = True
@@ -85,9 +80,50 @@ class SisterCapabilitiesPart:
                 self._settle_tools()
             yield
         finally:
-            self.catalog, self.workflow_context = previous
+            self.catalog, self.workflow_context, self._frozen = previous
             if not previous[1]:
                 self._settle_tools()
+
+    async def session_shutdown(self, event, ctx):
+        await profile_summary.cancel_refreshes(profile_summary.owner_id(ctx))
+        self._frozen.clear()
+
+    def _phase_catalog(self, owner):
+        # Preserve the phase's routing decision across tool turns. Revalidate
+        # read permissions and opt-outs before reusing any frozen card.
+        from misaka.config import sisters
+        visible = []
+        roots = {}
+        for entry in self.catalog:
+            sid, root = entry["id"], entry.get("profile_root")
+            if not root:
+                visible.append(coordinator_profile(entry))
+                continue
+            if root not in roots:
+                roots[root] = sisters(root)
+            if sid not in roots[root]:
+                self._frozen.pop(sid, None)
+                continue
+            current, errors, _ = read_catalog_profile(sid, root)
+            if any(error != "missing" for error in errors.values()) or (
+                "DESCRIBE.md" in errors and (entry.get("description") or entry.get("profile"))
+            ):
+                self._frozen.pop(sid, None)
+                continue
+            permitted = current["shares_soul"] and "SOUL.md" not in errors
+            if sid in self._frozen and self._frozen[sid][0] and not permitted:
+                self._frozen.pop(sid)
+            if sid not in self._frozen:
+                snapshot = entry
+                if entry.get("shares_soul") and not permitted:
+                    snapshot = current
+                fresh = current["profile_fingerprint"] == snapshot.get("profile_fingerprint")
+                self._frozen[sid] = (
+                    bool(snapshot.get("shares_soul")),
+                    coordinator_profile(snapshot, allow_background=fresh and owner is not None, owner=owner),
+                )
+            visible.append(self._frozen[sid][1])
+        return visible
 
     async def before_agent_start(self, event, ctx):
         sections = event["systemPromptOptions"]["sections"]
@@ -102,19 +138,21 @@ class SisterCapabilitiesPart:
             sections["workflow"] = "\n\n".join(context)
         else:
             sections.pop("workflow", None)
+        sections["sister_capabilities"] = self.sister_capabilities(profile_summary.owner_id(ctx))
+
+    def sister_capabilities(self, owner=None):
+        """Render the current sharing scope. Only a run start can enqueue new background work."""
         try:
-            compact = (
-                [coordinator_profile(entry, allow_background=_snapshot_is_current(entry)) for entry in self.catalog]
-                if self.catalog is not None
-                else routing_catalog()
-            )
+            if self.catalog is not None:
+                compact = self._phase_catalog(owner)
+            else:
+                compact = routing_catalog(owner=owner) if owner and not self.workflow_context else routing_catalog()
         except ProfilePermissionError:
-            sections["sister_capabilities"] = "The Sister catalog is unavailable: permission denied listing profiles."
-            return
+            return "The Sister catalog is unavailable: permission denied listing profiles."
         if self.sister_id is not None:
             compact = [entry for entry in compact if entry["id"] != self.sister_id]
         view_tool = self.session is not None and "misaka_sister_view" in self.session.getActiveToolNames()
-        sections["sister_capabilities"] = (
+        return (
             "## Sister capability profiles\n"
             "Choose collaborators by fit. `summary` is an automatically maintained routing card for quick delegation only. "
             + ("Whenever assignment is uncertain, or the user asks you to inspect, evaluate, or verify edits to a Sister's "
