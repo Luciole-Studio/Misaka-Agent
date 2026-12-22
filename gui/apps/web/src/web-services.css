@@ -1,0 +1,147 @@
+.web-services {
+  display: grid;
+  gap: 14px;
+  margin: 14px 0;
+  min-width: 0;
+}
+
+.web-services > details,
+.web-services .tool-confirm {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--surface-1);
+}
+
+.web-services summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.web-services label {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  min-width: 0;
+}
+
+.web-services :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background: var(--well);
+  border-radius: 9px;
+  padding: 9px 11px;
+  color: var(--text-main);
+}
+
+.web-services code,
+.web-services pre {
+  overflow-wrap: anywhere;
+}
+
+.web-services pre {
+  white-space: pre-wrap;
+  max-height: 18rem;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--well);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.web-matrix-wrap {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.web-matrix {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.web-matrix th,
+.web-matrix td {
+  padding: 9px 10px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.web-matrix th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-1);
+  z-index: 1;
+}
+
+.web-matrix tr:last-child td {
+  border-bottom: 0;
+}
+
+.web-matrix td:first-child {
+  min-width: 170px;
+}
+
+.web-matrix td small {
+  display: block;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.web-matrix tr.restricted {
+  color: var(--muted);
+  background: var(--well);
+}
+
+.web-status-grid,
+.web-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.web-form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.web-status-grid article {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-0);
+}
+
+.web-status-grid b,
+.web-status-grid small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.web-status-grid small {
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.web-credential-list {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+.web-credential-list li {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 570px) {
+  .web-status-grid,
+  .web-form-grid {
+    grid-template-columns: 1fr;
+  }
+}

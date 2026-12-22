@@ -1,0 +1,213 @@
+.tool-box,
+.tools-panel fieldset,
+.tool-confirm,
+.tool-log {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+  min-width: 0;
+}
+.tool-box {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  background: var(--surface-0);
+}
+.tools-panel label,
+.tool-box label:not(.tool-tick) {
+  display: grid;
+  gap: 6px;
+  font-size: 0.92rem;
+}
+.tools-panel summary,
+.tool-log summary {
+  cursor: pointer;
+  padding-block: 6px;
+  font-weight: 550;
+}
+.tools-panel summary svg {
+  vertical-align: text-bottom;
+  color: var(--accent);
+}
+.tool-row,
+.tool-box .tool-tick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.tool-box .tool-tick {
+  flex-wrap: nowrap;
+}
+.tool-tick small {
+  display: block;
+  color: var(--muted);
+}
+.tool-box input:not([type='checkbox']),
+.tools-panel input,
+.tool-box textarea,
+.tool-box select,
+.tools-panel select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background: var(--well);
+  border-radius: 9px;
+  padding: 9px 11px;
+  color: var(--text-main);
+}
+.tool-box pre,
+.tool-result pre,
+.tools-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14rem;
+  overflow: auto;
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 10px;
+  background: var(--well);
+  border-radius: 8px;
+}
+.tool-confirm {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--wash);
+}
+.tool-box button,
+.tools-panel button {
+  justify-self: start;
+}
+.tool-result {
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.assignment-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+}
+.assignment-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding: 12px 16px;
+  gap: 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.assignment-list small,
+.assignment-list p {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+.assignment-list span,
+.assignment-list small {
+  color: var(--muted);
+}
+.assignment-list p {
+  max-height: 10em;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.tool-confirm dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.tool-confirm dl > div {
+  display: grid;
+  grid-template-columns: minmax(68px, 25%) minmax(0, 1fr);
+  gap: 8px;
+}
+.tool-confirm dt {
+  color: var(--muted);
+}
+.tool-confirm dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool-result .tool-value {
+  font-size: 1.25rem;
+  color: var(--accent-soft);
+  margin-top: 8px;
+}
+.mcp-account-panel {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+  min-width: 0;
+}
+.mcp-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mcp-provider-grid article {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.mcp-provider-grid b,
+.mcp-provider-grid small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.mcp-provider-grid small {
+  color: var(--muted);
+  margin-top: 3px;
+}
+.mcp-account-panel details {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.mcp-account-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.mcp-account-panel label {
+  display: grid;
+  gap: 6px;
+  margin: 9px 0;
+}
+.mcp-account-panel .market-list article {
+  display: grid;
+  gap: 5px;
+  padding: 9px 0;
+}
+.mcp-account-row {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.mcp-account-row > div:first-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.mcp-account-row small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mcp-role-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.mcp-role-controls label {
+  margin: 0;
+  min-width: 120px;
+}
+@media (max-width: 570px) {
+  .mcp-provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

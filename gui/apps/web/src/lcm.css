@@ -1,0 +1,476 @@
+.lcm-center {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lcm-center h4,
+.lcm-center h5 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lcm-center h5 {
+  margin-top: 14px;
+  font-size: 14px;
+}
+
+.lcm-notice,
+.lcm-message {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-0);
+  color: var(--text-secondary);
+  line-height: 1.65;
+}
+
+.lcm-message {
+  border-color: var(--border-accent);
+  color: var(--accent-soft);
+}
+
+.lcm-pending,
+.lcm-backup {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px;
+  border: 1px solid var(--border-accent);
+  border-radius: 9px;
+  background: var(--wash);
+}
+
+.lcm-pending > svg,
+.lcm-backup > svg {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--accent-soft);
+}
+
+.lcm-pending p,
+.lcm-backup p {
+  margin: 4px 0 0;
+}
+
+.lcm-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.lcm-tabs button {
+  flex: 1;
+  justify-content: center;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.lcm-tabs button svg {
+  width: 16px;
+  height: 16px;
+}
+
+.lcm-tabs button[aria-selected='true'] {
+  background: var(--surface-1);
+  color: var(--text-main);
+  box-shadow: 0 1px 3px var(--shade);
+}
+
+.lcm-session {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lcm-session label {
+  display: grid;
+  gap: 5px;
+  flex: 1;
+  min-width: 180px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.lcm-session select,
+.lcm-parameters :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-1);
+  color: inherit;
+}
+
+.lcm-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lcm-search {
+  position: relative;
+  flex: 1;
+  min-width: 170px;
+}
+
+.lcm-search svg {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 9px;
+  top: 10px;
+  color: var(--muted);
+}
+
+.lcm-search input {
+  width: 100%;
+  padding: 8px 8px 8px 32px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-1);
+  color: inherit;
+}
+
+.lcm-filters {
+  display: flex;
+  gap: 3px;
+}
+
+.lcm-filters button {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lcm-filters button[aria-pressed='true'] {
+  border-color: var(--border-accent);
+  background: var(--wash);
+  color: var(--accent-soft);
+}
+
+.lcm-catalog {
+  display: grid;
+  gap: 5px;
+  max-height: 244px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.lcm-catalog > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-0);
+}
+
+.lcm-catalog > button:hover,
+.lcm-catalog > button[aria-pressed='true'] {
+  border-color: var(--border-accent);
+  background: var(--wash);
+}
+
+.lcm-catalog > button > span:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lcm-catalog strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.lcm-catalog small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.lcm-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: none;
+}
+
+.lcm-badges i,
+.lcm-effect {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.lcm-detail,
+.lcm-confirm,
+.lcm-result-panel,
+.lcm-receipt,
+.lcm-usage {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-0);
+}
+
+.lcm-detail > header,
+.lcm-usage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lcm-detail > header code {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.lcm-detail > p {
+  margin: 10px 0;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+.lcm-facts,
+.lcm-result {
+  display: grid;
+  gap: 0;
+  margin: 10px 0 0;
+}
+
+.lcm-facts > div,
+.lcm-result > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.lcm-facts dt,
+.lcm-result dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lcm-facts dd,
+.lcm-result dd {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.lcm-parameters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.lcm-parameters > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.lcm-parameters small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.lcm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.lcm-check input {
+  margin-top: 3px;
+  flex: none;
+}
+
+.lcm-confirm,
+.lcm-result-panel,
+.lcm-receipt {
+  margin-top: 12px;
+  border-color: var(--border-accent);
+  background: var(--wash);
+}
+
+.lcm-receipt > p {
+  margin: 6px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.lcm-recording {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.lcm-recording svg {
+  width: 17px;
+  height: 17px;
+  color: var(--accent-soft);
+}
+
+.lcm-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 7px;
+  margin: 0 0 12px;
+}
+
+.lcm-metrics > div {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-1);
+}
+
+.lcm-metrics dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.lcm-metrics dd {
+  margin: 3px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.lcm-metrics small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.lcm-unknowns {
+  margin: 0 0 12px;
+}
+
+.lcm-unknowns summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.lcm-table-wrap {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+
+.lcm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lcm-table th,
+.lcm-table td {
+  padding: 7px 8px;
+  border-top: 1px solid var(--line);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.lcm-table th:first-child,
+.lcm-table td:first-child {
+  text-align: left;
+}
+
+.lcm-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.lcm-table td code,
+.lcm-table td small {
+  display: block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lcm-table td small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.lcm-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.lcm-privacy svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+}
+
+@media (max-width: 560px) {
+  .lcm-catalog > button,
+  .lcm-detail > header,
+  .lcm-usage-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .lcm-badges {
+    justify-content: flex-start;
+  }
+
+  .lcm-facts > div,
+  .lcm-result > div {
+    grid-template-columns: 62px minmax(0, 1fr);
+  }
+}

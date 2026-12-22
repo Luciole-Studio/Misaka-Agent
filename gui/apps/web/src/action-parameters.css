@@ -1,0 +1,200 @@
+.action-parameters {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.action-parameters fieldset {
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 14px;
+  min-width: 0;
+}
+
+.action-parameter {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.action-parameter > span:first-child,
+.action-parameter legend {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.action-parameter small,
+.action-contract small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.action-parameter input,
+.action-parameter textarea,
+.action-parameter select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 9px;
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+}
+
+.action-parameter textarea {
+  resize: vertical;
+}
+
+.action-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.action-check input {
+  width: auto;
+  margin-top: 4px;
+}
+
+.action-check span {
+  display: grid;
+  gap: 3px;
+}
+
+.action-source-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+  padding: 8px;
+  border-radius: 9px;
+  background: var(--wash);
+}
+
+.action-source-choices label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.action-source-choices input {
+  width: auto;
+}
+
+.action-contract {
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.action-contract summary {
+  cursor: pointer;
+  color: var(--accent-soft);
+}
+
+.action-contract dl {
+  display: grid;
+  grid-template-columns: minmax(90px, 130px) minmax(0, 1fr);
+  gap: 7px 12px;
+  margin: 12px 0 2px;
+  font-size: 0.9rem;
+}
+
+.action-contract dt {
+  color: var(--muted);
+}
+
+.action-contract dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.action-contract ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.action-preview,
+.action-receipt,
+.action-tree {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.action-preview h3,
+.action-receipt h3,
+.action-tree h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.action-preview pre {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+}
+
+.action-confirmation {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.action-preview ol {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.action-receipt h3,
+.action-receipt p:has(svg) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.action-tree .result span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.action-tree .result small {
+  color: var(--muted);
+}
+
+.action-cost-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.action-cost-line span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+@media (max-width: 620px) {
+  .action-contract dl {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+
+  .action-contract dd {
+    margin-bottom: 7px;
+  }
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+*.tsbuildinfo
+*.log
+artifacts/
+coverage/
+playwright-report/
+test-results/
+__pycache__/
+*.pyc
+.DS_Store
+.env*
+Misaka_Preview.html

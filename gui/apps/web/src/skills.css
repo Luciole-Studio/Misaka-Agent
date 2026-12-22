@@ -1,0 +1,213 @@
+.skill-operations {
+  margin-top: 18px;
+  min-width: 0;
+}
+
+.skill-operations-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.skill-operations-head h3 {
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+
+.skill-operations-head p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.skill-operations-head > strong {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: right;
+}
+
+.skill-quicklinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 18px;
+}
+
+.skill-operation-group {
+  margin: 18px 0;
+}
+
+.skill-operation-group h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.skill-operation-card {
+  cursor: pointer;
+}
+
+.skill-operation-card > code {
+  display: inline-block;
+  margin: 2px 0 6px;
+  color: var(--accent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.skill-operation-card > span {
+  align-items: flex-start;
+}
+
+.skill-support-supported {
+  color: var(--positive, #2f7d5a);
+}
+
+.skill-support-partial {
+  color: var(--warning, #9a6a16);
+}
+
+.skill-support-restricted {
+  color: var(--danger, var(--accent));
+}
+
+.skill-operation-detail > code {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.skill-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--line);
+}
+
+.skill-facts > div {
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--surface-1);
+}
+
+.skill-facts dt {
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.skill-facts dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.skill-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.skill-form > label:not(.skill-checkbox) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.skill-form :is(input:not([type='checkbox']), textarea, select) {
+  width: 100%;
+  min-width: 0;
+}
+
+.skill-form label > small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.skill-checkbox {
+  align-items: flex-start;
+}
+
+.skill-checkbox > span {
+  display: grid;
+  gap: 4px;
+}
+
+.skill-json {
+  max-height: 32dvh;
+  overflow: auto;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.skill-target code {
+  overflow-wrap: anywhere;
+}
+
+.skill-receipt-lookup {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.skill-receipt-lookup summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.skill-receipt-lookup .market-buttons {
+  margin-top: 8px;
+}
+
+.skill-receipt-lookup input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.skill-receipt-bad {
+  color: var(--danger, var(--accent));
+}
+
+.skill-result {
+  margin: 14px 0;
+}
+
+.skill-result .market-list article {
+  min-width: 0;
+}
+
+.skill-result .market-list article > b,
+.skill-result .market-list article > small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 570px) {
+  .skill-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .skill-operations-head > strong {
+    text-align: left;
+  }
+}
