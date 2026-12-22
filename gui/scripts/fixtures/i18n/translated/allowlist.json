@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "scripts/fixtures/i18n/translated/Demo.tsx",
+      "text": "内部标记",
+      "reason": "CLI 测试夹具中的内部标记",
+      "category": "non-ui"
+    }
+  ]
+}

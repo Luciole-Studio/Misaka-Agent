@@ -1,0 +1,187 @@
+name: Desktop candidate rehearsal (internal, no publication)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing desktop-vX.Y.Z prerelease tag in the monorepo
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: windows-x86_64 }
+          - { runner: ubuntu-24.04, target: linux-x86_64 }
+          - { runner: macos-15, target: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: pwsh
+    timeout-minutes: 120
+    env:
+      AGENT_TAG: ${{ inputs.tag }}
+      DESKTOP_TARGET: ${{ matrix.target }}
+      PYTHONUTF8: "1"
+      POWERSHELL_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Reject tag drift and external GUI pin in the monorepo
+        id: pin
+        run: |
+          python scripts/build_desktop.py --verify-only --target "$env:DESKTOP_TARGET" --gui-dir gui --tag "$env:AGENT_TAG"
+          if ($LASTEXITCODE) { throw "Version check failed" }
+          $pair = Get-Content release/desktop/versions.json -Raw | ConvertFrom-Json
+          if ($null -ne $pair.gui_repository -or $null -ne $pair.gui_commit) {
+            throw "Monorepo workflow expects no external GUI repository or commit pin"
+          }
+          "pnpm=$($pair.pnpm)" >> $env:GITHUB_OUTPUT
+          "node=$($pair.node)" >> $env:GITHUB_OUTPUT
+      - name: Inspect only the matching existing prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh release view "$env:AGENT_TAG" --repo "$env:GITHUB_REPOSITORY" --json isPrerelease,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -or -not $release.isPrerelease) { throw "Expected a prerelease" }
+          $names = @($release.assets | ForEach-Object { $_.name })
+          ConvertTo-Json -InputObject $names | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/assets.json"
+          python scripts/build_desktop.py --verify-only --target "$env:DESKTOP_TARGET" --gui-dir gui --tag "$env:AGENT_TAG" --existing-assets "$env:RUNNER_TEMP/assets.json"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pin.outputs.node }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ steps.pin.outputs.pnpm }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Check the desktop release version and signing defaults
+        run: |
+          $v = Get-Content release/desktop/versions.json -Raw | ConvertFrom-Json
+          if ($v.desktop_version -ne $v.gui_version) { throw "Desktop and GUI versions differ" }
+          if ((Get-Content gui/apps/desktop/package.json -Raw | ConvertFrom-Json).version -ne $v.desktop_version) {
+            throw "Desktop checkout drift"
+          }
+      - name: Prepare NSIS
+        if: runner.os == 'Windows'
+        run: |
+          choco install nsis --version=3.11 --no-progress -y
+          if ($LASTEXITCODE) { throw "NSIS setup failed" }
+          "${env:ProgramFiles(x86)}\NSIS" >> $env:GITHUB_PATH
+      - name: Prepare Ubuntu desktop probes
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth weston libfuse2t64 libgtk-3-0t64 libnss3 libasound2t64 fonts-noto-cjk libsecret-tools gnome-keyring dbus-x11
+      - name: Verify source contracts and native service
+        env:
+          MISAKA_HOME: ${{ runner.temp }}/misaka-test
+          MISAKA_OFFLINE: "1"
+        run: |
+          python scripts/build_desktop.py --verify-only --target "$env:DESKTOP_TARGET" --gui-dir gui --tag "$env:AGENT_TAG"
+          if ($LASTEXITCODE) { throw "Source pair check failed" }
+          uv sync --locked --group dev --extra serve
+          if ($LASTEXITCODE) { throw "Agent setup failed" }
+          uv run --frozen --group dev --extra serve python -m pytest -q tests/serve tests/test_release_packaging.py
+      - name: Install frozen web dependencies
+        working-directory: gui
+        run: pnpm install --frozen-lockfile
+      - name: Install frozen desktop dependencies
+        working-directory: gui/apps/desktop
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw "Desktop setup failed" }
+          node node_modules/electron/install.js
+      - name: Check the web client
+        working-directory: gui
+        run: |
+          pnpm run check
+          if ($LASTEXITCODE) { throw "Web check failed" }
+          pnpm run build
+      - name: Check desktop lifecycle and protocol
+        working-directory: gui/apps/desktop
+        env:
+          MISAKA_DEV_AGENT_DIR: ${{ github.workspace }}
+        run: |
+          npm test
+          if ($LASTEXITCODE) { throw "Desktop unit tests failed" }
+          if ($IsLinux) { xvfb-run -a npm run test:e2e } else { npm run test:e2e }
+      - name: Assemble a native candidate outside the CLI distribution
+        run: python scripts/build_desktop.py --target "$env:DESKTOP_TARGET" --gui-dir gui --tag "$env:AGENT_TAG" --existing-assets "$env:RUNNER_TEMP/assets.json" --output-dir "$env:RUNNER_TEMP/candidate"
+      - name: Check the candidate version against the application, not the CLI
+        run: |
+          $pair = Get-Content release/desktop/versions.json -Raw | ConvertFrom-Json
+          $manifest = Get-Content "$env:RUNNER_TEMP/candidate/desktop-manifest*.json" -Raw | ConvertFrom-Json
+          if ($manifest.appVersion -ne $pair.desktop_version -or $manifest.agentVersion -ne $pair.agent_version) {
+            throw "Unexpected release identity"
+          }
+      - name: Test default and custom installation, failed upgrade and removal on this disposable VM
+        if: runner.os == 'Windows'
+        timeout-minutes: 30
+        run: ./release/desktop/windows-smoke.ps1 -Candidate "$env:RUNNER_TEMP/candidate" -Gui ./gui
+      - name: Install deb, test X11 and Wayland, remove, then launch the portable AppImage
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        shell: bash
+        working-directory: ${{ runner.temp }}/candidate
+        run: |
+          set -euo pipefail
+          sha256sum -c Desktop-SHA256SUMS-linux-x64
+          export HOME="$(mktemp -d "$RUNNER_TEMP/中文 用户.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/wayland.XXXXXXXX")"
+          mkdir -p "$HOME/.config/Misaka/MisakaHome"
+          echo '{}' > "$HOME/.config/Misaka/MisakaHome/settings.json"
+          echo 'fixture' > "$HOME/原文.md"
+          test "$(dpkg-deb --field ./Misaka-Desktop-*-linux-x64.deb Version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").appVersion')"
+          sudo apt-get install -y ./Misaka-Desktop-*-linux-x64.deb
+          binary="$(dpkg-query -L misaka-desktop | grep -E '^/opt/[^/]+/misaka-desktop$')"
+          xvfb-run -a "$binary" --ozone-platform=x11 --misaka-verify-install
+          weston --backend=headless-backend.so --socket=wayland-1 --idle-time=0 &
+          compositor=$!
+          trap 'kill "$compositor" || true' EXIT
+          for i in {1..30}; do test -S "$XDG_RUNTIME_DIR/wayland-1" && break; sleep 1; done
+          WAYLAND_DISPLAY=wayland-1 "$binary" --ozone-platform=wayland --misaka-verify-install
+          sudo apt-get remove -y misaka-desktop
+          test ! -e "$binary"
+          xvfb-run -a ./Misaka-Desktop-*-linux-x64.AppImage --misaka-verify-install
+          grep -Fx '{}' "$HOME/.config/Misaka/MisakaHome/settings.json"
+          grep -Fx fixture "$HOME/原文.md"
+      - name: Mount DMG and run the copied app on Apple Silicon
+        if: runner.os == 'macOS'
+        timeout-minutes: 30
+        shell: bash
+        working-directory: ${{ runner.temp }}/candidate
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          shasum -a 256 -c Desktop-SHA256SUMS-macos-arm64
+          mount="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXXXX")"
+          dest="$(mktemp -d "$RUNNER_TEMP/中文 用户.XXXXXXXX")"
+          echo 'fixture' > "$dest/原文.md"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" ./Misaka-Desktop-*-macos-arm64.dmg
+          ditto "$mount/Misaka.app" "$dest/Misaka.app"
+          hdiutil detach "$mount"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$dest/Misaka.app/Contents/Info.plist")" = "$(node -p 'require("./desktop-manifest-macos-arm64.json").appVersion')"
+          codesign --verify --strict --deep "$dest/Misaka.app"
+          "$dest/Misaka.app/Contents/MacOS/Misaka" --misaka-verify-install
+          mv "$dest/Misaka.app" "$RUNNER_TEMP/removed-Misaka.app"
+          grep -Fx fixture "$dest/原文.md"
+      - name: Recompute the final digests
+        run: python scripts/build_desktop.py --verify-only --target "$env:DESKTOP_TARGET" --gui-dir gui --tag "$env:AGENT_TAG" --existing-assets "$env:RUNNER_TEMP/assets.json" --output-dir "$env:RUNNER_TEMP/candidate"

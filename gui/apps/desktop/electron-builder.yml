@@ -1,0 +1,48 @@
+appId: studio.luciole.misaka.desktop
+productName: Misaka
+npmRebuild: false
+asar: true
+files:
+  - dist/*.js
+  - dist/bundle.json
+  - build/brand-icon.png
+  - build/migrate-profile.py
+  - package.json
+electronLanguages: [zh-CN, zh-TW, en-US, ja]
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+win:
+  icon: build/misaka.ico
+  signExecutable: false
+  requestedExecutionLevel: asInvoker
+  target:
+    - target: dir
+      arch: [x64]
+linux:
+  executableName: misaka-desktop
+  maintainer: Luciole Studio
+  category: Office
+  icon: build/brand-icon.png
+  target:
+    - target: deb
+      arch: [x64]
+    - target: AppImage
+      arch: [x64]
+appImage:
+  executableArgs: []
+mac:
+  icon: build/brand-icon.png
+  category: public.app-category.productivity
+  identity: "-"
+  notarize: false
+  # Runtime Mach-O files already have ad-hoc signatures before hashing.
+  signIgnore: ["/Contents/Resources/agent/"]
+  target:
+    - target: dmg
+      arch: [arm64]

@@ -17,6 +17,10 @@
 
 <p align="center"><a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a></p>
 
+**Windows 桌面内测**　[图形界面入门](docs/desktop/quickstart.md) · [安装、数据与排错](docs/desktop/troubleshooting.md) · [构建与验收](docs/desktop/release.md)
+
+这个开发分支支持以独立配置使用本机服务。桌面内测包尚未签名或公开发布。
+
 与协调者 **Last Order**（最后之作）一起拆解问题，完善研究计划，把研究的各个分支领域调查任务派发给善于报告-联络-讨论的 **Sisters**（妹妹们），将各位专家的调研报告汇总归纳，阅读和撰写，与评审员完成答辩，将结论无法涵盖的方向转化为新的研究。用图论算法来管理研究分支图，最终报告以研究论文的形式写进你的项目文件夹，每一处引用都可溯源。
 
 <p align="center">
@@ -38,6 +42,8 @@
 </table>
 
 ## 快速开始
+
+Windows 研究者可用桌面工作台或浏览器打开项目。终端和工作台共用本仓的 Agent，GUI 源码位于 [gui](gui/README.md)。[本地运行、项目连接与研究导出](docs/desktop/local.md)介绍三个启动入口。开发版请先安装锁定依赖。
 
 ```sh
 uv tool install "misaka[providers] @ git+https://github.com/Luciole-Studio/Misaka-Agent.git"

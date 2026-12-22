@@ -1,0 +1,29 @@
+{
+  "agent_version": "0.19.31",
+  "gui_version": "0.6.0",
+  "desktop_version": "0.6.0",
+  "gui_repository": null,
+  "gui_commit": null,
+  "api_major": 1,
+  "targets": {
+    "windows-x86_64": {
+      "platform": "win32", "arch": "x64", "python": "python/python.exe", "tools": "tools",
+      "unpacked": "win-unpacked", "executable": "Misaka.exe", "resources": "resources",
+      "signature": "unsigned-internal", "formats": ["Setup.exe"]
+    },
+    "linux-x86_64": {
+      "platform": "linux", "arch": "x64", "python": "python/bin/python3", "tools": "tools",
+      "unpacked": "linux-unpacked", "executable": "misaka-desktop", "resources": "resources",
+      "signature": "unsigned-internal", "formats": ["deb", "AppImage"]
+    },
+    "darwin-arm64": {
+      "platform": "darwin", "arch": "arm64", "python": "python/bin/python3", "tools": "tools",
+      "unpacked": "mac-arm64/Misaka.app", "executable": "Contents/MacOS/Misaka", "resources": "Contents/Resources",
+      "signature": "adhoc-internal", "formats": ["dmg"]
+    }
+  },
+  "node": "24.24.0",
+  "pnpm": "11.25.0",
+  "electron": "45.7.0",
+  "electron-builder": "26.18.0"
+}

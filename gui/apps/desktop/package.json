@@ -1,0 +1,29 @@
+{
+  "name": "misaka-desktop",
+  "version": "0.6.0",
+  "productName": "Misaka",
+  "description": "Misaka 本地研究工作台",
+  "author": "Luciole Studio",
+  "homepage": "https://github.com/Luciole-Studio/Misaka-Agent/releases",
+  "license": "Apache-2.0",
+  "private": true,
+  "main": "dist/main.js",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:e2e": "npm run build && playwright test",
+    "dist:native": "npm run build && node build/pack.mjs",
+    "dist:win": "npm run build && node build/pack.mjs win32",
+    "dist:linux": "npm run build && node build/pack.mjs linux",
+    "dist:mac": "npm run build && node build/pack.mjs darwin"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.10.1",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "typescript": "6.0.3"
+  }
+}

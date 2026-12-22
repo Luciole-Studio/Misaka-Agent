@@ -22,7 +22,8 @@ ARM, where conda-forge has git and not poppler: poppler then comes from the
 MSYS2 clangarm64 repository.
 
 Run ``python scripts/build_release.py`` on the target machine. The release
-workflow runs it once per architecture.
+workflow runs it once per architecture. Use ``--desktop`` on a supported native host to
+stage an independent, locked runtime for the desktop packager, without a CLI archive.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import urllib.error
 import urllib.parse
@@ -94,6 +96,7 @@ TARGETS: dict[str, Target] = {
 }
 
 BUNDLED_BINARIES = ("uv", "git", "rg", "fd", "pdftotext")
+DESKTOP_TARGETS = ("windows-x86_64", "linux-x86_64", "darwin-arm64")
 
 
 def project_version(root: Path = ROOT) -> str:
@@ -233,6 +236,21 @@ def _slim_prefix(prefix: Path) -> None:
         shutil.rmtree(prefix / relative, ignore_errors=True)
     for path in list(prefix.rglob("*")):
         if path.is_file() and path.suffix in {".a", ".la"}:
+            path.unlink()
+
+
+def _remove_linker_scripts(prefix: Path) -> None:
+    """Remove GNU ld text inputs from a runtime-only tree before validating ELF files."""
+    import re
+
+    for path in (prefix / "lib").glob("*.so"):
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 8192:
+            continue
+        data = path.read_bytes()
+        if not data.isascii() or b"\0" in data:
+            continue
+        script = re.sub(rb"/\*.*?\*/", b"", data, flags=re.DOTALL).strip()
+        if re.fullmatch(rb"(?:OUTPUT_FORMAT\s*\([^)]*\)\s*)?(?:INPUT|GROUP)\s*\([\s\w.()+,=/:\-]+\)\s*;?", script):
             path.unlink()
 
 
@@ -504,10 +522,12 @@ def _micromamba(target: Target, cache: Path) -> Path:
     return _find_named(tree, {"micromamba", "micromamba.exe"})
 
 
-def _conda_create(micromamba: Path, prefix: Path, packages: list[str], cache: Path) -> None:
+def _conda_create(
+    micromamba: Path, prefix: Path, packages: list[str], cache: Path, *, desktop: bool = False
+) -> None:
     if prefix.exists():
         shutil.rmtree(prefix)
-    env = os.environ.copy()
+    env = desktop_environment(prefix.parents[2]) if desktop else os.environ.copy()
     env["MAMBA_ROOT_PREFIX"] = str(cache / "mamba-root")
     env["CONDA_PKGS_DIRS"] = str(cache / "conda-pkgs")
     print(f"conda-forge {' '.join(packages)}", flush=True)
@@ -532,13 +552,16 @@ _PE_MACHINE = {"arm64": 0xAA64, "x64": 0x8664}
 
 
 def _pe_machine(path: Path) -> int | None:
-    data = path.read_bytes()
-    if len(data) < 0x40 or data[:2] != b"MZ":
+    # A packaged Electron executable can be hundreds of megabytes.
+    with path.open("rb") as handle:
+        data = handle.read(0x40)
+        if len(data) < 0x40 or data[:2] != b"MZ":
+            return None
+        handle.seek(int.from_bytes(data[0x3C:0x40], "little"))
+        header = handle.read(6)
+    if len(header) != 6 or header[:4] != b"PE\0\0":
         return None
-    offset = int.from_bytes(data[0x3C:0x40], "little")
-    if offset < 0 or offset + 6 > len(data) or data[offset : offset + 4] != b"PE\0\0":
-        return None
-    return int.from_bytes(data[offset + 4 : offset + 6], "little")
+    return int.from_bytes(header[4:], "little")
 
 
 def _compiler_can_target(compiler: str, arch: str) -> bool:
@@ -668,6 +691,16 @@ def _wrap(exec_path: str, args: list[str], env: list[tuple[str, str]], prepend: 
     return lines
 
 
+def cli_wrapper(python: str, shared_env: list[tuple[str, str]], *, desktop: bool) -> list[str]:
+    """Keep desktop launches from modifying the runtime hashed by the GUI."""
+    env = [*shared_env, ("PYTHONNOUSERSITE", "1"), ("PYTHONSAFEPATH", "1")]
+    args = ["-m", "misaka"]
+    if desktop:
+        args = ["-I", "-B", "-X", "utf8", *args]
+        env.append(("PYTHONDONTWRITEBYTECODE", "1"))  # Also inherited by child interpreters.
+    return _wrap(python, args, env, ["../tools"])
+
+
 WIN_ARM64_CRYPTOGRAPHY = "46.0.3"
 VENDORED_WHEELS = ROOT / "release" / "wheels"
 
@@ -715,22 +748,59 @@ def pip_install_command(uv: Path, python: Path, windows_arch: str | None) -> lis
     return command
 
 
-def _install_project(uv: Path, python: Path) -> None:
-    env = os.environ.copy()
+def desktop_environment(home: Path) -> dict[str, str]:
+    """Keep operator credentials, signing identities and project/user configs out of builds."""
+    names = (
+        "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "PROCESSOR_ARCHITECTURE",
+        "LIB", "LIBPATH", "INCLUDE", "LANG", "LC_ALL", "TZ",
+    )
+    env = {name: os.environ[name] for name in names if name in os.environ}
+    env.update(
+        HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "Roaming"),
+        LOCALAPPDATA=str(home / "Local"), MISAKA_HOME=str(home / "misaka"),
+        MISAKA_OFFLINE="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
+        PYTHONNOUSERSITE="1", UV_NO_CONFIG="1", CSC_IDENTITY_AUTO_DISCOVERY="false",
+        NPM_CONFIG_USERCONFIG=str(home / ".npmrc"), NPM_CONFIG_UPDATE_NOTIFIER="false",
+        NPM_CONFIG_OFFLINE="true", NPM_CONFIG_AUDIT="false", NPM_CONFIG_FUND="false",
+    )
+    return env
+
+
+def probe_desktop(python: Path, version: str, env: dict[str, str]) -> None:
+    """Resolve serve from the installed package, never the checkout or user site."""
+    script = (
+        "from importlib.metadata import version; import sys, uvicorn, starlette, jwt; "
+        "from cryptography.hazmat.primitives.asymmetric import rsa; "
+        "from misaka.serve.app import create_app; "
+        "sys.exit(0 if version('misaka') == sys.argv[1] else 'wrong Misaka version')"
+    )
+    subprocess.run(
+        [str(python), "-I", "-B", "-c", script, version],
+        cwd=env["HOME"], env=env, check=True, timeout=90,
+    )
+
+
+def _install_project(uv: Path, python: Path, *, desktop: bool = False) -> None:
+    # POSIX places python3 one extra level down. Keep uv's home outside the runtime.
+    env = desktop_environment(uv.parent.parent.parent) if desktop else os.environ.copy()
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["UV_PYTHON_DOWNLOADS"] = "never"
     windows_arch = _host_windows_arch()
     if windows_arch is not None:
         env["VSCMD_ARG_TGT_ARCH"] = windows_arch
-    requirements = ROOT / "dist" / "cache" / "requirements-providers.txt"
+    filename = "requirements-desktop.txt" if desktop else "requirements-providers.txt"
+    requirements = ROOT / "dist" / "cache" / filename
     export = [
         str(uv),
         "export",
         "--extra",
         "providers",
+        *(["--extra", "serve"] if desktop else []),
         "--no-dev",
-        "--frozen",
+        "--locked" if desktop else "--frozen",
         "--no-emit-project",
         "-o",
         str(requirements),
@@ -748,6 +818,10 @@ def _install_project(uv: Path, python: Path) -> None:
     )
     install = [str(uv), "pip", "install", "--python", str(python), "--link-mode", "copy"]
     dependencies = pip_install_command(uv, python, windows_arch)
+    if desktop:
+        if exported.returncode:
+            raise SystemExit("Desktop dependency export failed. Check pyproject.toml and uv.lock.")
+        dependencies.append("--require-hashes")
     if exported.returncode == 0:
         if windows_arch == "arm64":
             rewritten = windows_arm64_wheel_requirements(requirements.read_text(encoding="utf-8"))
@@ -800,12 +874,12 @@ def _write_bundled(
     (stage / "BUNDLED.txt").write_text(text, encoding="utf-8")
 
 
-def _smoke(stage: Path, version: str) -> None:
+def _smoke(stage: Path, version: str, *, desktop: bool = False) -> None:
     home = stage.parent / "smoke-home"
     if home.exists():
         shutil.rmtree(home)
     home.mkdir()
-    env = os.environ.copy()
+    env = desktop_environment(home) if desktop else os.environ.copy()
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
     env["MISAKA_HOME"] = str(home / "misaka")
@@ -835,6 +909,8 @@ def _smoke(stage: Path, version: str) -> None:
             )
         return completed
 
+    if desktop:
+        probe_desktop(python_executable(stage), version, env)
     version_out = run([str(launcher), "--version"])
     if version not in version_out.stdout:
         raise SystemExit(f"misaka --version did not report {version}: {version_out.stdout!r}")
@@ -858,30 +934,118 @@ def _smoke(stage: Path, version: str) -> None:
         raise SystemExit(f"pdftotext did not read the sample PDF:\n{text.stdout}\n{text.stderr}")
 
 
-def build(target_name: str) -> Path:
+def materialize_desktop_links(stage: Path) -> None:
+    """Conda uses symlinks. Seal an independent tree before hashing and copying it."""
+    root = stage.resolve(strict=True)
+    links = []
+    for path in stage.rglob("*"):
+        if not path.is_symlink():
+            continue
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"Broken link in desktop runtime: {path.relative_to(stage)}") from exc
+        if not resolved.is_relative_to(root) or path.is_relative_to(resolved):
+            raise ValueError("Desktop link leaves or recurses into the runtime.")
+        links.append((path, resolved))
+    for path, resolved in links:
+        if resolved.is_file():
+            path.unlink()
+            shutil.copy2(resolved, path)
+    # Resolve directory aliases only after their contents are link-free. Never
+    # follow a nested alias blindly (including cycles that span two directories).
+    pending = [(path, resolved) for path, resolved in links if path.is_symlink()]
+    while pending:
+        for path, resolved in pending:
+            if resolved.is_dir() and not any(p.is_relative_to(resolved) for p, _ in pending):
+                path.unlink()
+                shutil.copytree(resolved, path, symlinks=True)
+                pending.remove((path, resolved))
+                break
+        else:
+            raise ValueError("Unresolved directory link in desktop runtime.")
+
+
+def _prepare_desktop_runtime(stage: Path, target: Target) -> None:
+    license_path = stage / "python/LICENSE.txt"
+    if not license_path.is_file():
+        python_license = _find_named(stage / "python/lib", {"LICENSE.txt"})
+        if not python_license.parent.name.startswith("python3."):
+            raise ValueError("Missing CPython license.")
+        shutil.copy2(python_license, license_path)
+    # The CLI wheel includes all six optional terminal libraries. Only the one
+    # matching this desktop belongs in the native runtime.
+    for lib in (stage / "python").glob("**/misaka/ui/panel/lib/libghostty-vt-*"):
+        if lib.stem != f"libghostty-vt-{target.name}":
+            lib.unlink()
+    if target.name == "windows-x86_64":
+        return
+    materialize_desktop_links(stage)
+    if target.name == "linux-x86_64":
+        _remove_linker_scripts(stage / "opt/conda")
+    if target.name == "darwin-arm64":
+        # Conda prefix rewriting invalidates prior signatures. Ad-hoc signatures
+        # are local execution metadata only, never a Developer ID or notarization.
+        for path in stage.rglob("*"):
+            if not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                if stream.read(4) not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+                    continue
+            subprocess.run(
+                ["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(path)],
+                env=desktop_environment(stage.parent), check=True,
+            )
+
+
+def build(target_name: str, *, desktop: bool = False) -> Path:
+    if desktop and target_name not in DESKTOP_TARGETS:
+        raise SystemExit("The desktop runtime requires " + ", ".join(DESKTOP_TARGETS) + ".")
     if target_name != host_target():
         raise SystemExit(
             f"this machine builds {host_target()}, not {target_name}. "
             "Each archive is built on its own architecture."
         )
     target = TARGETS[target_name]
-    versions = tool_versions()
     version = project_version()
     folder = f"misaka-{version}-{target.name}"
-    cache = ROOT / "dist" / "cache"
+    if desktop:
+        dest = ROOT / "dist" / "desktop" / "runtime"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            raise SystemExit("Move the existing desktop runtime before staging another build.")
+        with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+            stage = Path(temp) / "runtime"
+            _stage_runtime(target, stage, version, desktop=True)
+            stage.rename(dest)
+        print(f"staged desktop runtime at {dest}", flush=True)
+        return dest
     stage = ROOT / "dist" / "work" / folder
     if stage.exists():
         shutil.rmtree(stage)
+    _stage_runtime(target, stage, version, desktop=False)
+    archive_path = _archive(stage, target.archive)
+    print(f"wrote {archive_path}", flush=True)
+    return archive_path
+
+
+def _stage_runtime(target: Target, stage: Path, version: str, *, desktop: bool) -> None:
+    versions = tool_versions()
+    cache = ROOT / "dist" / "cache"
     stage.mkdir(parents=True)
     (stage / "bin").mkdir()
     (stage / "tools").mkdir()
-    print(f"building {folder}", flush=True)
+    print(f"building {stage.name}", flush=True)
     _stage_python(target, stage, cache, versions)
     _stage_static_tools(target, stage / "tools", cache, versions)
     prefix = stage / "opt" / "conda"
     packages = ["git"] if target.poppler == "msys2" else ["git", "poppler"]
-    _conda_create(_micromamba(target, cache), prefix, packages, cache)
+    _conda_create(_micromamba(target, cache), prefix, packages, cache, desktop=desktop)
     _break_hardlinks(prefix)
+    if desktop and target.name != "windows-x86_64":
+        # Resolve aliases while their original targets (including development
+        # files pruned below) still exist. Reject escapes and cycles as usual.
+        materialize_desktop_links(prefix)
     _slim_prefix(prefix)
     prefixes = [prefix]
     poppler_version = ""
@@ -914,12 +1078,7 @@ def build(target_name: str) -> Path:
     _place_wrapper(
         launcher,
         bin_dir / _exe("misaka"),
-        _wrap(
-            _rel(bin_dir, python_executable(stage)),
-            ["-m", "misaka"],
-            [*shared_env, ("PYTHONNOUSERSITE", "1"), ("PYTHONSAFEPATH", "1")],
-            ["../tools"],
-        ),
+        cli_wrapper(_rel(bin_dir, python_executable(stage)), shared_env, desktop=desktop),
     )
     tool_env = [
         ("GIT_EXEC_PATH", _rel(tools, git_exec)),
@@ -949,11 +1108,10 @@ def build(target_name: str) -> Path:
         shutil.copy2(ROOT / name, stage / name)
     shutil.copytree(ROOT / "LICENSES", stage / "LICENSES", dirs_exist_ok=True)
     _write_bundled(stage, version, target, versions, git_version, poppler_version, poppler_origin)
-    _install_project(tools / _exe("uv"), python_executable(stage))
-    _smoke(stage, version)
-    archive_path = _archive(stage, target.archive)
-    print(f"wrote {archive_path}", flush=True)
-    return archive_path
+    _install_project(tools / _exe("uv"), python_executable(stage), desktop=desktop)
+    if desktop:
+        _prepare_desktop_runtime(stage, target)
+    _smoke(stage, version, desktop=desktop)
 
 
 def _archive(stage: Path, kind: ArchiveKind) -> Path:
@@ -1187,6 +1345,7 @@ def checked_in_distribution() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the MISAKA release archive for this machine.")
+    parser.add_argument("--desktop", action="store_true", help="stage an isolated native desktop runtime with serve")
     parser.add_argument("--target", choices=sorted(TARGETS), help="defaults to this machine")
     parser.add_argument(
         "--render-checksums",
@@ -1200,13 +1359,15 @@ def main(argv: list[str] | None = None) -> int:
         help="rewrite release/homebrew and release/winget with placeholder sha256 values",
     )
     args = parser.parse_args(argv)
+    if args.desktop and (args.write_placeholders or args.render_checksums or args.publish_dir):
+        parser.error("--desktop is independent of the CLI distribution files")
     if args.write_placeholders:
         checked_in_distribution()
         return 0
     if args.render_checksums:
         render_distribution(args.render_checksums, args.publish_dir or (ROOT / "dist" / "publish"))
         return 0
-    build(args.target or host_target())
+    build(args.target or host_target(), desktop=args.desktop)
     return 0
 
 

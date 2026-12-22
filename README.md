@@ -17,6 +17,10 @@
 
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
 
+**Windows desktop preview** · [Quick start in Chinese](docs/desktop/quickstart.md) · [Maintainer notes](docs/desktop/release.md)
+
+This development branch supports an optional local service and an isolated desktop profile. The internal installer is unsigned and has no public release yet.
+
 Break the question down with **Last Order**, the coordinator, and refine the research plan; send
 each branch of the inquiry to **Sisters**, specialists who report, liaise and consult; gather
 their reports, read them and write; defend the conclusion before the reviewers; and turn whatever
@@ -42,6 +46,8 @@ the final report arrives in your project folder as a research article, every cit
 </table>
 
 ## Quick start
+
+The Python CLI and desktop client share one Agent and one versioned API contract. The CLI runs independently. See [the desktop client](gui/README.md) and [Windows development instructions](docs/desktop/local.md).
 
 ```sh
 uv tool install "misaka[providers] @ git+https://github.com/Luciole-Studio/Misaka-Agent.git"
