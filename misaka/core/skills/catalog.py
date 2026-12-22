@@ -104,6 +104,7 @@ def _op(id: str, parameters: tuple[Parameter, ...] = (), *, permissions: tuple[P
 _LOCAL_READ = ("local.read",)
 _LOCAL_WRITE = ("local.read", "local.write")
 _NETWORK_READ = ("local.read", "network.read")
+_NETWORK_IMPORT = ("local.read", "local.write", "network.read")
 _NETWORK_WRITE = ("local.read", "local.write", "network.read", "network.write")
 
 OPERATIONS: tuple[Operation, ...] = (
@@ -137,16 +138,16 @@ OPERATIONS: tuple[Operation, ...] = (
                         _p("location", description="可选的公开 GitHub 位置，用于显式检查。"),),
         permissions=_LOCAL_READ, cost=Cost(network="read"), recipient="selected-market-sources",
         execution_mode="read", recovery="none"),
-    _op("hub-install", (NAME, _p("version", description="可选：已审核 market 缓存的精确版本。"), CATEGORY, FORCE, SOURCE), permissions=_NETWORK_READ,
+    _op("hub-install", (NAME, _p("version", description="可选：已审核 market 缓存的精确版本。"), CATEGORY, FORCE, SOURCE), permissions=_NETWORK_IMPORT,
         cost=Cost(network="read"), recipient="role-skills", recovery="ledger-rollback"),
     _op("hub-installed", permissions=_LOCAL_READ, execution_mode="read", recovery="none"),
     _op("hub-uninstall", (NAME,), permissions=_LOCAL_WRITE, recovery="ledger-rollback"),
-    _op("hub-update", (NAME, FORCE, SOURCE), permissions=_NETWORK_READ,
+    _op("hub-update", (NAME, FORCE, SOURCE), permissions=_NETWORK_IMPORT,
         cost=Cost(network="read"), recipient="role-skills", recovery="ledger-rollback"),
     _op("hub-update-check", (SOURCE,), permissions=_NETWORK_READ, cost=Cost(network="read"),
         recipient="selected-market-sources", execution_mode="read", recovery="none"),
     _op("hub-snapshot-export", permissions=_LOCAL_READ, execution_mode="read", recovery="none"),
-    _op("hub-snapshot-import", (SNAPSHOT, FORCE), permissions=_NETWORK_READ,
+    _op("hub-snapshot-import", (SNAPSHOT, FORCE), permissions=_NETWORK_IMPORT,
         cost=Cost(network="read"), recipient="role-skills", recovery="ledger-rollback"),
     _op("hub-publish", (NAME, REPO), permissions=_NETWORK_WRITE, cost=Cost(network="write", billing="remote"),
         recipient="github-public", recovery="remote-manual", support="restricted",
@@ -168,7 +169,7 @@ OPERATIONS: tuple[Operation, ...] = (
     _op("sync-off", (NAME,), permissions=_LOCAL_WRITE, recovery="usage-state-reversible"),
     _op("sync-device", (NAME,), permissions=_LOCAL_WRITE, recipient="configured-sync-service",
         recovery="configuration-reversible"),
-    _op("sync-pull", (REMOTE_ORIGIN,), permissions=_NETWORK_READ, cost=Cost(network="read"),
+    _op("sync-pull", (REMOTE_ORIGIN,), permissions=_NETWORK_IMPORT, cost=Cost(network="read"),
         recipient="configured-sync-service", recovery="ledger-rollback"),
     _op("sync-push", (REMOTE_ORIGIN,), permissions=_NETWORK_WRITE, cost=Cost(network="write", billing="remote"),
         recipient="configured-sync-service", recovery="remote-reconciliation"),
@@ -177,7 +178,7 @@ OPERATIONS: tuple[Operation, ...] = (
     _op("org-propose", (NAME, REMOTE_ORIGIN), permissions=_NETWORK_WRITE,
         cost=Cost(network="write", billing="remote"), recipient="configured-organization",
         recovery="remote-reconciliation"),
-    _op("org-pull", (REMOTE_ORIGIN,), permissions=_NETWORK_READ, cost=Cost(network="read"),
+    _op("org-pull", (REMOTE_ORIGIN,), permissions=_NETWORK_IMPORT, cost=Cost(network="read"),
         recipient="configured-organization", recovery="ledger-rollback"),
     _op("curator-status", permissions=_LOCAL_READ, execution_mode="read", recovery="none"),
     _op("curator-run", (DRY_RUN, _p("consolidate", "boolean", description="可选模型辅助整理；默认关闭。")),

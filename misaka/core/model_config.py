@@ -168,7 +168,12 @@ class ModelConfig:
         # Signed-in plans are generated locally. A user-supplied models.json
         # cannot override a registered account or direct it to another URL.
         plans = {}
-        if Path(path) == home.path("models"):
+        primary = home.path("models")
+        try:
+            is_primary = Path(path) == primary or Path(path).samefile(primary)
+        except OSError:
+            is_primary = False
+        if is_primary:
             catalog = await asyncio.to_thread(chatgpt.providers)
             if catalog:
                 plans = dict(ModelsConfigSchema.model_validate({"providers": catalog}).providers)

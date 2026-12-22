@@ -2289,6 +2289,8 @@ def launch(*, diagnostics=False):
         active = {c["id"] for c in cards_cache["items"] if c["status"] in GIT_OWNED}
         _poll_git_cache(now, polled, active, git_cache, git_jobs, git_pool.submit)
 
+    from misaka.core.session_history import open_log
+
     def session_entry_ids(path):
         """Every entry id in a session file, cached by mtime: the divergence test for forks."""
         try:
@@ -2299,7 +2301,7 @@ def launch(*, diagnostics=False):
         if meta_cache.get(key, (None,))[0] != stamp:
             ids = set()
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
+                with open_log(path) as f:
                     for line in f:
                         try:
                             entry_id = json.loads(line).get("id")
@@ -2307,7 +2309,7 @@ def launch(*, diagnostics=False):
                             continue
                         if isinstance(entry_id, str):
                             ids.add(entry_id)
-            except OSError:
+            except (OSError, ValueError):
                 pass
             meta_cache[key] = (stamp, frozenset(ids))
         return meta_cache[key][1]
@@ -2324,7 +2326,7 @@ def launch(*, diagnostics=False):
         if meta_cache.get(key, (None,))[0] != stamp:
             cwd, parent, users = None, None, []
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
+                with open_log(path) as f:
                     for line in f:
                         try:
                             obj = json.loads(line)
@@ -2348,7 +2350,7 @@ def launch(*, diagnostics=False):
                             users.append((obj.get("id"), " ".join(text.split())[:60]))
                             if parent is None:
                                 break              # a plain session: the first one is the title
-            except OSError:
+            except (OSError, ValueError):
                 pass
             title = users[0][1] if users else ""
             if parent and users:

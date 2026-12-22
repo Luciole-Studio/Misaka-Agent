@@ -467,3 +467,39 @@ def test_conversion_failure_and_competing_save_preserve_data(sister, monkeypatch
     monkeypatch.setattr(windows_security, "_replace_profile", race)
     assert windows_security.rewrite_profile_file(path, original, "new text") == (False, "changed")
     assert path.read_bytes() == b"concurrent save"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native atomic conversion")
+@pytest.mark.parametrize("second_save", ["rename", "in_place"])
+def test_second_save_during_conversion_rollback_keeps_both_edits(sister, monkeypatch, second_save):
+    from misaka.utils import windows_security
+
+    path = sister / "SOUL.md"
+    original = path.read_bytes()
+    replace = windows_security._replace_profile
+    calls = []
+
+    def race(kernel, target, staged, backup):
+        calls.append(backup)
+        if len(calls) == 1:
+            first = sister / "first-edit"
+            first.write_bytes(b"first edit")
+            assert replace(kernel, target, first, sister / "original.bak")
+        elif len(calls) == 2:
+            if second_save == "rename":
+                latest = sister / "second-edit"
+                latest.write_bytes(b"second edit")
+                assert replace(kernel, target, latest, sister / "conversion.bak")
+            else:
+                target.write_bytes(b"second edit")
+        else:
+            pytest.fail("A further rollback could overwrite another editor's changes")
+        return replace(kernel, target, staged, backup)
+
+    monkeypatch.setattr(windows_security, "_replace_profile", race)
+    ok, reason = windows_security.rewrite_profile_file(path, original, "converted")
+    assert not ok and len(calls) == 2
+    assert path.read_bytes() == b"first edit"
+    assert (sister / "original.bak").read_bytes() == original
+    assert calls[1].read_bytes() == b"second edit"
+    assert calls[1].name in reason

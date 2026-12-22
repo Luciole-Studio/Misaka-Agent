@@ -333,7 +333,6 @@ def stream(
                     403: "此 ChatGPT 账户未授权当前模型，请检查订阅。",
                     429: "ChatGPT 订阅或用量受限，请检查 ChatGPT 的用量设置。",
                 }.get(code, "ChatGPT 请求未完成，请检查授权和用量。没有切换至付费 API。")
-                error = RuntimeError(output.errorMessage)
             recordProviderFailure(output, error, stage=stage)
             stream.push(ErrorEvent(reason=output.stopReason, error=output), cause=error)
             stream.end()

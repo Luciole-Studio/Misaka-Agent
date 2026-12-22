@@ -65,6 +65,8 @@ def _fetch(identifier, sources):
     meta, bundle, _source = _resolve_source_meta_and_bundle(identifier, sources)
     if bundle is None:
         raise ValueError("No source returned the requested Skill: " + identifier)
+    if bundle.identifier != identifier:
+        raise ValueError('Fetched Skill bundle identity differs from the resolved identifier.')
     bundle.metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}
     return bundle
 
@@ -73,8 +75,9 @@ def _install(identifier, *, sources, category='', force=False, update=False, bun
     from .vendor import skillevaluator_scan as tier1
     from .vendor import skills_hub as hub
     from .vendor import skills_hub_install as native
-    bundle = bundle if bundle is not None else _fetch(identifier, sources)
-    if bundle.identifier != identifier:
+    if bundle is None:
+        bundle = _fetch(identifier, sources)
+    elif bundle.identifier != identifier:
         raise ValueError('Reviewed Skill bundle identity differs from the requested identifier.')
     existing = hub.HubLockFile().get_installed(bundle.name)
     if existing and not update and not force:

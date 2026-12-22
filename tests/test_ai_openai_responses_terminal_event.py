@@ -399,3 +399,39 @@ async def test_rejects_failed_terminal_events_with_the_provider_error():
     with pytest.raises(RuntimeError, match="server_error: boom"):
         await processResponsesStream(createFailedEvents(), output, AssistantMessageEventStream(), model)
     assert output.rawStopReason == "failed"
+
+
+@pytest.mark.parametrize("local", [False, True])
+async def test_desktop_failure_keeps_origin_but_displays_only_localized_reason(monkeypatch, local):
+    from misaka.ai.runtime_observation import observation_context
+    from misaka.ai.utils import diagnostics
+
+    class Rejected(RuntimeError):
+        status_code = 401
+
+    problem = Rejected("private raw upstream body")
+
+    async def reject(*args, **kwargs):
+        raise problem
+
+    monkeypatch.setattr(_openai_sdk, "_create_with_response", reject)
+    model = createModel().model_copy(update={"provider": "desktop-chatgpt-fixture"})
+    options = {"apiKey": "fixture", "maxRetries": 0}
+    if local:
+        options["onPayload"] = reject
+    with observation_context(request_id="local-rejection"):
+        stream = streamOpenAIResponses(model, _hiContext(), options)
+        message = await stream.result()
+        await stream.settled()
+    assert message.stopReason == "error" and "ChatGPT" in message.errorMessage
+    message.requestId = "local-rejection"
+    receipt = diagnostics.failureReceiptForMessage(message)
+    assert receipt and receipt["origin"] == ("local_callback" if local else "provider")
+    assert receipt["status_code"] == 401
+    assert "private raw" not in str(message) + str(receipt)
+    if local:
+        assert diagnostics.isLocalProviderCallbackFailure(message)
+        assert isinstance(stream.error_cause, diagnostics.ProviderCallbackError)
+        assert stream.error_cause.cause is problem
+    else:
+        assert stream.error_cause is problem

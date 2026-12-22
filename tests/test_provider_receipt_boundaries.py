@@ -232,3 +232,10 @@ async def test_local_callback_failure_in_parameter_retry_propagates_and_skips_fa
     assert caught.value is callback
     assert primary.await_count == 2
     fallback.assert_not_awaited()
+
+
+def test_escaped_redaction_starts_only_at_the_backslash_run_boundary():
+    raw = "\\" * 16384 + json.dumps({"request": json.dumps({"token": "private", "body": "retained"})})
+    cleaned = diagnostics.sanitizeDiagnosticText(raw)
+    assert "private" not in cleaned and "retained" in cleaned
+    assert cleaned.startswith("\\" * 16384)

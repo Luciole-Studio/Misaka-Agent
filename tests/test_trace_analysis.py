@@ -65,6 +65,8 @@ def test_analyze_cli_accounts_for_nested_summary_and_no_double_billing(
         normalized=usage,
         raw={"total_tokens": 1100},
     )
+    add("context_citations", "m", 98, counts={"citations": 2})
+    add("tool_returned", "m", 99, tool="doc_verify", status="ok")
     add("model_finished", "m", 100, duration_ms=100, http_attempts=1)
     add("model_started", "lost", 200)
     monkeypatch.setattr(trace, "read_trace", lambda _: (events, False))
@@ -72,6 +74,8 @@ def test_analyze_cli_accounts_for_nested_summary_and_no_double_billing(
     out = json.loads(capsys.readouterr().out)
     assert out["totals"]["total"] == out["groups"]["a"]["total"] == 2200
     assert out["totals"]["reasoning"] == 160
+    assert out["totals"]["citations"] == out["groups"]["a"]["citations"] == 2
+    assert out["totals"]["quotation_checks"] == out["groups"]["a"]["quotation_checks"] == 1
     assert out["totals"]["missing"] == 1
     assert out["totals"]["exclusive_ms"] == 100
     assert out["requests"][0]["publication"]["reason"] == "overflow_recovery"
