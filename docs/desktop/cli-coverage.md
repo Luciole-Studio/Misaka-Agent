@@ -286,14 +286,14 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | `generation-status` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
 | `hub-browse` | — | local.read | 无 | local | `/skills` | 只读 | none | 局部支持：桌面浏览只读本机市场缓存；自动刷新沿用现有 market 缓存策略。 |
 | `hub-inspect` | `name`、`location` | local.read | 网络读取 | selected-market-sources | `/skills` | 只读 | none | 已支持 |
-| `hub-install` | `name（必填）`、`version`、`category`、`force`、`source` | local.read、network.read | 网络读取 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
+| `hub-install` | `name（必填）`、`version`、`category`、`force`、`source` | local.read、local.write、network.read | 网络读取 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
 | `hub-installed` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
 | `hub-publish` | `name（必填）`、`repo（必填）` | local.read、local.write、network.read、network.write | 网络写入、计费=remote | github-public | `/skills` | 预览→确认→执行 | remote-manual | 受限：服务不执行第三方代码，也不替作者公开投稿；仅保留 CLI 的受限登记。 |
 | `hub-search` | `query（必填）`、`online` | local.read | 网络读取 | selected-market-sources | `/skills` | 只读 | none | 已支持 |
 | `hub-snapshot-export` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
-| `hub-snapshot-import` | `snapshot（必填）`、`force` | local.read、network.read | 网络读取 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
+| `hub-snapshot-import` | `snapshot（必填）`、`force` | local.read、local.write、network.read | 网络读取 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
 | `hub-uninstall` | `name（必填）` | local.read、local.write | 无 | local | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
-| `hub-update` | `name（必填）`、`force`、`source` | local.read、network.read | 网络读取 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
+| `hub-update` | `name（必填）`、`force`、`source` | local.read、local.write、network.read | 网络读取 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
 | `hub-update-check` | `source` | local.read、network.read | 网络读取 | selected-market-sources | `/skills` | 只读 | none | 已支持 |
 | `ledger` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
 | `list` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
@@ -302,7 +302,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | `optional-restore` | `name（必填）`、`restore` | local.read、local.write | 无 | local | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
 | `org-clear` | — | local.read、local.write | 无 | role-skills | `/skills` | 预览→确认→执行 | configuration-reversible | 已支持 |
 | `org-propose` | `name（必填）`、`remote_origin` | local.read、local.write、network.read、network.write | 网络写入、计费=remote | configured-organization | `/skills` | 预览→确认→执行 | remote-reconciliation | 已支持 |
-| `org-pull` | `remote_origin` | local.read、network.read | 网络读取 | configured-organization | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
+| `org-pull` | `remote_origin` | local.read、local.write、network.read | 网络读取 | configured-organization | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
 | `pending` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
 | `pin` | `name（必填）` | local.read、local.write | 无 | local | `/skills` | 预览→确认→执行 | usage-state-reversible | 已支持 |
 | `reject` | `name（必填）` | local.read、local.write | 无 | local | `/skills` | 预览→确认→执行 | pending-record | 已支持 |
@@ -314,7 +314,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | `sync-device` | `name（必填）` | local.read、local.write | 无 | configured-sync-service | `/skills` | 预览→确认→执行 | configuration-reversible | 已支持 |
 | `sync-off` | `name（必填）` | local.read、local.write | 无 | local | `/skills` | 预览→确认→执行 | usage-state-reversible | 已支持 |
 | `sync-on` | `name（必填）` | local.read、local.write | 无 | local | `/skills` | 预览→确认→执行 | usage-state-reversible | 已支持 |
-| `sync-pull` | `remote_origin` | local.read、network.read | 网络读取 | configured-sync-service | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
+| `sync-pull` | `remote_origin` | local.read、local.write、network.read | 网络读取 | configured-sync-service | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
 | `sync-push` | `remote_origin` | local.read、local.write、network.read、network.write | 网络写入、计费=remote | configured-sync-service | `/skills` | 预览→确认→执行 | remote-reconciliation | 已支持 |
 | `sync-status` | — | local.read | 无 | local | `/skills` | 只读 | none | 已支持 |
 | `tap-add` | `name（必填）`、`category` | local.read、local.write | 无 | role-skills | `/skills` | 预览→确认→执行 | ledger-rollback | 已支持 |
