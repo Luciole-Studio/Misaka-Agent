@@ -21,6 +21,10 @@
 
 Try the new Misaka desktop workbench! Pre-release installers are available for Windows x64 (`Setup.exe`), Linux x64 (`.deb` / `.AppImage`), and macOS Apple Silicon (`.dmg`), each bundling the web workbench, a matching `misaka` CLI, and an isolated Python runtime without touching your standalone CLI data. Windows and macOS pilot builds are currently unsigned, so allow them on first launch; feedback is welcome in [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues).
 
+<p align="center">
+  <img src="assets/gui-demo.gif" alt="MISAKA desktop workbench demo: opening a study, tracing citations back to original pages, multi-pane comparison, and switching themes" width="820">
+</p>
+
 Break the question down with **Last Order**, the coordinator, and refine the research plan; send
 each branch of the inquiry to **Sisters**, specialists who report, liaise and consult; gather
 their reports, read them and write; defend the conclusion before the reviewers; and turn whatever

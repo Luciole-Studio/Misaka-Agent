@@ -21,6 +21,10 @@
 
 欢迎试用新版图形界面工作台：安装包覆盖 Windows x64（`Setup.exe`）、Linux x64（`.deb` / `.AppImage`）和 macOS Apple Silicon（`.dmg`），内置网页工作台、随包 `misaka` CLI 和完整 Python 运行环境，使用独立资料目录，不影响已有 CLI 数据。当前为公开试用预发布（Pilot），Windows 与 macOS 暂未签名，首次打开请按系统提示放行；欢迎在 [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues) 反馈体验。
 
+<p align="center">
+  <img src="assets/gui-demo.gif" alt="MISAKA 桌面工作台演示：打开研究示例、点击引文溯源原文、多窗对照与切换羊皮纸主题" width="820">
+</p>
+
 与协调者 **Last Order**（最后之作）一起拆解问题，完善研究计划，把研究的各个分支领域调查任务派发给善于报告-联络-讨论的 **Sisters**（妹妹们），将各位专家的调研报告汇总归纳，阅读和撰写，与评审员完成答辩，将结论无法涵盖的方向转化为新的研究。用图论算法来管理研究分支图，最终报告以研究论文的形式写进你的项目文件夹，每一处引用都可溯源。
 
 <p align="center">

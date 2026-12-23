@@ -21,6 +21,10 @@
 
 新しいデスクトップワークベンチ（GUI）をぜひお試しください。Windows x64（`Setup.exe`）、Linux x64（`.deb` / `.AppImage`）、macOS Apple Silicon（`.dmg`）向けのプレリリース版を用意しています。ワークベンチ、同梱の `misaka` CLI、Python 実行環境が一体化されており、既存の CLI データとは独立して動作します。Windows・macOS 版は現在未署名のため初回起動時にシステムの許可が必要です。ご感想は [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues) へお寄せください。
 
+<p align="center">
+  <img src="assets/gui-demo.gif" alt="MISAKA デスクトップワークベンチのデモ：研究サンプルの表示、引用元原文の参照、マルチペイン比較、テーマ切り替え" width="820">
+</p>
+
 MISAKAでは、コーディネーターの**Last Order**と一緒に問いを分解して研究計画を練り上げ、各分野の調査を、報告・連絡・相談を得意とする**Sisters**に割り振ります。専門家の調査報告を集約して読み込み、執筆し、審査員の前で答弁を行い、結論が扱いきれない方向を新たな研究へとつなげます。研究ブランチからなるグラフはグラフ理論のアルゴリズムで管理され、最終報告は研究論文としてプロジェクトフォルダに保存されます。すべての引用は出典までたどれます。
 
 <p align="center">
