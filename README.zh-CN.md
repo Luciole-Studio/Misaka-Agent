@@ -17,9 +17,9 @@
 
 <p align="center"><a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a></p>
 
-**Windows 桌面内测**　[图形界面入门](docs/desktop/quickstart.md) · [安装、数据与排错](docs/desktop/troubleshooting.md) · [构建与验收](docs/desktop/release.md)
+**桌面应用公开试用（Windows / Linux / macOS）**　[下载 Misaka Desktop 0.6.0](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) · [图形界面入门](docs/desktop/quickstart.md) · [安装、数据与排错](docs/desktop/troubleshooting.md) · [构建与验收](docs/desktop/release.md)
 
-这个开发分支支持以独立配置使用本机服务。桌面内测包尚未签名或公开发布。
+欢迎试用新版图形界面工作台：安装包覆盖 Windows x64（`Setup.exe`）、Linux x64（`.deb` / `.AppImage`）和 macOS Apple Silicon（`.dmg`），内置网页工作台、随包 `misaka` CLI 和完整 Python 运行环境，使用独立资料目录，不影响已有 CLI 数据。当前为公开试用预发布（Pilot），Windows 与 macOS 暂未签名，首次打开请按系统提示放行；欢迎在 [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues) 反馈体验。
 
 与协调者 **Last Order**（最后之作）一起拆解问题，完善研究计划，把研究的各个分支领域调查任务派发给善于报告-联络-讨论的 **Sisters**（妹妹们），将各位专家的调研报告汇总归纳，阅读和撰写，与评审员完成答辩，将结论无法涵盖的方向转化为新的研究。用图论算法来管理研究分支图，最终报告以研究论文的形式写进你的项目文件夹，每一处引用都可溯源。
 
@@ -43,7 +43,13 @@
 
 ## 快速开始
 
-Windows 研究者可用桌面工作台或浏览器打开项目。终端和工作台共用本仓的 Agent，GUI 源码位于 [gui](gui/README.md)。[本地运行、项目连接与研究导出](docs/desktop/local.md)介绍三个启动入口。开发版请先安装锁定依赖。
+### 方式一：下载桌面应用（GUI，推荐）
+
+前往 [Misaka Desktop 0.6.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) 下载对应平台的安装包（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）。安装包已自带桌面工作台、随包 `misaka` CLI 与运行环境，装完即可开始研究。更多说明见 [图形界面入门](docs/desktop/quickstart.md) 与 [桌面安装包与命令行](docs/desktop/release.md)。
+
+### 方式二：安装独立 CLI
+
+终端和桌面工作台共用同一套 Agent 内核，GUI 源码位于 [gui](gui/README.md)。[本地运行、项目连接与研究导出](docs/desktop/local.md)介绍源码启动入口。
 
 ```sh
 uv tool install "misaka[providers] @ git+https://github.com/Luciole-Studio/Misaka-Agent.git"

@@ -17,9 +17,9 @@
 
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
 
-**Windows desktop preview** · [Quick start in Chinese](docs/desktop/quickstart.md) · [Maintainer notes](docs/desktop/release.md)
+**Desktop GUI Pilot (Windows / Linux / macOS)** · [Download Misaka Desktop 0.6.0](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) · [Quick start (Chinese)](docs/desktop/quickstart.md) · [Desktop & bundled CLI](docs/desktop/release.md)
 
-This development branch supports an optional local service and an isolated desktop profile. The internal installer is unsigned and has no public release yet.
+Try the new Misaka desktop workbench! Pre-release installers are available for Windows x64 (`Setup.exe`), Linux x64 (`.deb` / `.AppImage`), and macOS Apple Silicon (`.dmg`), each bundling the web workbench, a matching `misaka` CLI, and an isolated Python runtime without touching your standalone CLI data. Windows and macOS pilot builds are currently unsigned, so allow them on first launch; feedback is welcome in [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues).
 
 Break the question down with **Last Order**, the coordinator, and refine the research plan; send
 each branch of the inquiry to **Sisters**, specialists who report, liaise and consult; gather
@@ -47,7 +47,13 @@ the final report arrives in your project folder as a research article, every cit
 
 ## Quick start
 
-The Python CLI and desktop client share one Agent and one versioned API contract. The CLI runs independently. See [the desktop client](gui/README.md) and [Windows development instructions](docs/desktop/local.md).
+### Option 1: Desktop GUI (recommended)
+
+Download the installer for your platform from [Misaka Desktop 0.6.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) (Windows x64 `Setup.exe`, Linux x64 `.deb` / `.AppImage`, macOS Apple Silicon `.dmg`). Each package includes the desktop workbench, a bundled `misaka` CLI, and the Python runtime. See [gui/README.md](gui/README.md) and [docs/desktop/release.md](docs/desktop/release.md).
+
+### Option 2: Standalone CLI
+
+The Python CLI and desktop client share one Agent core and one versioned API contract. The CLI runs independently; see [local development instructions](docs/desktop/local.md) for running from source.
 
 ```sh
 uv tool install "misaka[providers] @ git+https://github.com/Luciole-Studio/Misaka-Agent.git"

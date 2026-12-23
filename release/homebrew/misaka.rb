@@ -3,29 +3,29 @@
 class Misaka < Formula
   desc "A research team of AI agents for the humanities and social sciences"
   homepage "https://github.com/Luciole-Studio/Misaka-Agent"
-  version "0.19.31"
+  version "0.19.32"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.31/misaka-0.19.31-darwin-arm64.tar.gz"
+      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.32/misaka-0.19.32-darwin-arm64.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
 
     on_intel do
-      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.31/misaka-0.19.31-darwin-x86_64.tar.gz"
+      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.32/misaka-0.19.32-darwin-x86_64.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.31/misaka-0.19.31-linux-arm64.tar.gz"
+      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.32/misaka-0.19.32-linux-arm64.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
 
     on_intel do
-      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.31/misaka-0.19.31-linux-x86_64.tar.gz"
+      url "https://github.com/Luciole-Studio/Misaka-Agent/releases/download/v0.19.32/misaka-0.19.32-linux-x86_64.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end

@@ -17,9 +17,9 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · 日本語</p>
 
-**Windows デスクトップ開発版** · [クイックスタート（中国語）](docs/desktop/quickstart.md) · [ビルドと検証（中国語）](docs/desktop/release.md)
+**デスクトップアプリ公開トライアル（Windows / Linux / macOS）** · [Misaka Desktop 0.6.0 をダウンロード](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) · [クイックスタート（中国語）](docs/desktop/quickstart.md) · [デスクトップと同梱 CLI（中国語）](docs/desktop/release.md)
 
-この開発版は専用の設定領域を使用します。署名および一般公開はまだ行っていません。
+新しいデスクトップワークベンチ（GUI）をぜひお試しください。Windows x64（`Setup.exe`）、Linux x64（`.deb` / `.AppImage`）、macOS Apple Silicon（`.dmg`）向けのプレリリース版を用意しています。ワークベンチ、同梱の `misaka` CLI、Python 実行環境が一体化されており、既存の CLI データとは独立して動作します。Windows・macOS 版は現在未署名のため初回起動時にシステムの許可が必要です。ご感想は [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues) へお寄せください。
 
 MISAKAでは、コーディネーターの**Last Order**と一緒に問いを分解して研究計画を練り上げ、各分野の調査を、報告・連絡・相談を得意とする**Sisters**に割り振ります。専門家の調査報告を集約して読み込み、執筆し、審査員の前で答弁を行い、結論が扱いきれない方向を新たな研究へとつなげます。研究ブランチからなるグラフはグラフ理論のアルゴリズムで管理され、最終報告は研究論文としてプロジェクトフォルダに保存されます。すべての引用は出典までたどれます。
 
@@ -42,6 +42,12 @@ MISAKAでは、コーディネーターの**Last Order**と一緒に問いを分
 </table>
 
 ## クイックスタート
+
+### 方法 1：デスクトップアプリ（GUI・おすすめ）
+
+[Misaka Desktop 0.6.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) からお使いの OS 向けインストーラ（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）をダウンロードしてください。ワークベンチと同梱 CLI、Python 実行環境がすべて含まれています。
+
+### 方法 2：スタンドアロン CLI
 
 ```sh
 uv tool install "misaka[providers] @ git+https://github.com/Luciole-Studio/Misaka-Agent.git"
