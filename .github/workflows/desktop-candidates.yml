@@ -14,7 +14,7 @@ jobs:
         include:
           - { runner: windows-2025, target: windows-x86_64, artifact: desktop-windows-x64-candidate }
           - { runner: ubuntu-24.04, target: linux-x86_64, artifact: desktop-linux-x64-awaiting-signature }
-          - { runner: macos-15, target: darwin-arm64, artifact: desktop-macos-arm64-candidate }
+          - { runner: macos-14, target: darwin-arm64, artifact: desktop-macos-arm64-candidate }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -159,5 +159,5 @@ jobs:
             ${{ runner.temp }}/candidate/*.deb
             ${{ runner.temp }}/candidate/*.AppImage
             ${{ runner.temp }}/candidate/*.dmg
-            ${{ runner.temp }}/candidate/desktop-manifest-*.json
-            ${{ runner.temp }}/candidate/Desktop-SHA256SUMS-*
+            ${{ runner.temp }}/candidate/desktop-manifest*.json
+            ${{ runner.temp }}/candidate/Desktop-SHA256SUMS*

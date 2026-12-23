@@ -1,4 +1,4 @@
-# Only for a fresh disposable Windows runner. This installs a real program.
+﻿# Only for a fresh disposable Windows runner. This installs a real program.
 param(
     [Parameter(Mandatory)][string]$Candidate,
     [Parameter(Mandatory)][string]$Gui
@@ -55,7 +55,9 @@ $broken = Join-Path $env:RUNNER_TEMP 'broken-upgrade.exe'
 try {
     # Build an invalid second slot from a disposable copy. Only the staged HTML changes.
     Add-Content -LiteralPath $index -Value '<!-- fixture -->'
-    & makensis /V2 /INPUTCHARSET UTF8 '/DAPP_VERSION=99.0.0' '/DSLOT=invalid-test' "/DOWNED_FILES=$Candidate/installed-files.nsh" "/DPAYLOAD=$payload" "/DOUTPUT=$broken" "$Gui/apps/desktop/build/installer.nsi"
+    $owned = Join-Path $Candidate 'installed-files.nsh'
+    $nsi = Join-Path $Gui 'apps\desktop\build\installer.nsi'
+    & makensis /V2 /INPUTCHARSET UTF8 '/DAPP_VERSION=99.0.0' '/DSLOT=invalid-test' "/DOWNED_FILES=$owned" "/DPAYLOAD=$payload" "/DOUTPUT=$broken" $nsi
     if ($LASTEXITCODE) { throw 'Could not build the damaged upgrade fixture.' }
     $failed = Start-Process -FilePath $broken -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
     if ($failed.ExitCode -eq 0) { throw 'Damaged upgrade was accepted.' }
