@@ -53,17 +53,17 @@ const categories = [
     '服务商 模型 密钥 账户 地址 登录 API Step-5 配置 切换 验证 连接 上下文窗口 最大输出 推理强度 兼容服务',
   ],
   ['研究偏好', SlidersHorizontal, '精简 深度 研究 复核 独立 初读'],
-  ['用量与预算', Wallet, '费用 成本 限额 上限 调用 提醒 余额 token'],
-  ['上下文与用量', Gauge, 'LCM 维护 备份 恢复 用量 trace 缓存 推理 检索 引用 压缩 费用'],
-  ['成员与协作', Users, '总管 角色 Sister 添加 专长 模型 摘要 独立初读 复核'],
-  ['材料与隐私', ShieldCheck, '本机 资料 授权 外发 批注 OCR 私注 指定本机模型'],
+  ['外观与快捷键', Palette, '主题 外观 颜色 键盘 发送 快捷键'],
   ['阅读与写作', BookOpen, '阅读器 字体 排版 字号 草稿 自动保存 Word'],
+  ['材料与隐私', ShieldCheck, '本机 资料 授权 外发 批注 OCR 私注 指定本机模型'],
+  ['用量与预算', Wallet, '费用 成本 限额 上限 调用 提醒 余额 token'],
+  ['成员与协作', Users, '总管 角色 Sister 添加 专长 模型 摘要 独立初读 复核'],
   ['插件与连接', Boxes, '市场 方法 安装 Zotero 插件 Web MCP 多账户 提供者 连接'],
+  ['上下文与用量', Gauge, 'LCM 维护 备份 恢复 用量 trace 缓存 推理 检索 引用 压缩 费用'],
   ['上下文与记忆', BrainCircuit, '上下文 术语 召回 历史 记忆'],
   ['数据与维护', HardDrive, '目录 版本 诊断 修复 备份 恢复 升级 迁移 会话 导入 历史'],
-  ['外观与快捷键', Palette, '主题 外观 颜色 键盘 发送 快捷键'],
 ] as const
-const lcmSection = categories[4][0]
+const lcmSection = categories[9][0]
 
 export function workspaceSetup(w: string, capable: boolean) {
   return capable ? paths.setup + (w ? '?workspaceId=' + url(w) : '?scope=desktop') : paths.setup
@@ -316,11 +316,11 @@ function Center({
   const language = useLocale()
   const [section, select] = useState<Section>(
     firstSection === 'team'
-      ? categories[5][0]
+      ? categories[7][0]
       : firstSection === 'data'
-        ? categories[10][0]
+        ? categories[11][0]
         : firstSection === 'lcm'
-          ? categories[4][0]
+          ? categories[9][0]
           : categories[1][0],
   )
   const [query, search] = useState('')

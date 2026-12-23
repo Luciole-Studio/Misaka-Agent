@@ -746,28 +746,29 @@ export function GoalPanel({
               />
             </label>
             <label>
-              {tr('验收标准（每行一条）')}
-              <textarea
-                rows={3}
-                value={acceptanceText}
-                onChange={(e) => setAcceptanceText(e.target.value)}
-                placeholder={tr('可以留空')}
+              {tr('预算上限')}
+              <input
+                type="number"
+                step="1"
+                min="0"
+                value={budgetCapText}
+                onChange={(e) => setBudgetCapText(e.target.value)}
               />
             </label>
-            <label>
-              {tr('必答项（可选，每行一条）')}
-              <textarea rows={2} value={requiredText} onChange={(e) => setRequiredText(e.target.value)} />
-            </label>
-            <div className="row" style={{ gap: 12 }}>
+            <details>
+              <summary>{tr('更多')}</summary>
               <label>
-                {tr('预算上限')}
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={budgetCapText}
-                  onChange={(e) => setBudgetCapText(e.target.value)}
+                {tr('验收标准（每行一条）')}
+                <textarea
+                  rows={3}
+                  value={acceptanceText}
+                  onChange={(e) => setAcceptanceText(e.target.value)}
+                  placeholder={tr('可以留空')}
                 />
+              </label>
+              <label>
+                {tr('必答项（可选，每行一条）')}
+                <textarea rows={2} value={requiredText} onChange={(e) => setRequiredText(e.target.value)} />
               </label>
               <label>
                 {tr('收尾预留')}
@@ -779,7 +780,7 @@ export function GoalPanel({
                   onChange={(e) => setReserveText(e.target.value)}
                 />
               </label>
-            </div>
+            </details>
             <div className="foot">
               <button type="button" className="secondary" onClick={() => setMode('view')}>
                 {tr('取消')}
