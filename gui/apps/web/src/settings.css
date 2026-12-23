@@ -1,0 +1,265 @@
+dialog.wide:has(.prefs-center) {
+  width: min(850px, 95vw);
+  max-height: 92dvh;
+}
+dialog:has(.prefs-center) > section {
+  padding: 0;
+}
+dialog:has(.prefs-center) .dialog-title {
+  padding: 15px 24px;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+.prefs-center {
+  display: grid;
+  grid-template-columns: 214px minmax(0, 1fr);
+  height: min(685px, calc(92dvh - 70px));
+  font-size: 14px;
+}
+.prefs-center aside {
+  padding: 17px 12px;
+  background: var(--sidebar);
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+}
+.prefs-center .prefs-query {
+  position: relative;
+  margin: 0 0 14px;
+}
+.prefs-center .prefs-query svg {
+  width: 16px;
+  height: 16px;
+  position: absolute;
+  left: 10px;
+  top: 11px;
+  color: var(--muted);
+}
+.prefs-center .prefs-query input[type='search'] {
+  padding-left: 34px;
+  background: var(--surface-1);
+}
+.prefs-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.prefs-nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 9px 13px;
+  font-size: 14px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+.prefs-nav svg {
+  width: 17px;
+  height: 17px;
+  color: var(--muted);
+}
+.prefs-nav button:hover {
+  background: var(--surface-2);
+}
+.prefs-nav button[aria-current='page'] {
+  background: var(--wash);
+  font-weight: 600;
+  color: var(--accent-soft);
+}
+.prefs-nav button[aria-current='page'] svg {
+  color: inherit;
+}
+.prefs-main {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 24px 0;
+  overflow-wrap: anywhere;
+}
+.prefs-main header,
+.prefs-label,
+.prefs-footer,
+.prefs-actions,
+.prefs-origin,
+.prefs-scope,
+.settings-danger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.prefs-main header,
+.prefs-label {
+  justify-content: space-between;
+}
+.prefs-main h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.prefs-caption,
+.prefs-origin {
+  font-size: 12px;
+  color: var(--muted);
+}
+.prefs-caption {
+  padding: 7px 0 12px;
+}
+.prefs-main .prefs-scope {
+  gap: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  padding: 3px;
+  border-radius: 9px;
+}
+.prefs-scope button {
+  font-size: 13px;
+  padding: 4px 13px;
+  color: var(--muted);
+}
+.prefs-scope button[aria-pressed='true'] {
+  background: var(--surface-1);
+  color: var(--text-main);
+  border-radius: 6px;
+  box-shadow: 0px 1px 3px var(--shade);
+}
+.prefs-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 8px 18px 0;
+  flex: 1;
+}
+.prefs-pane .explain,
+.prefs-pane .hint {
+  line-height: 1.75;
+  margin: 10px 0;
+}
+.prefs-field {
+  border-top: 1px solid var(--line);
+  padding: 17px 0;
+}
+.prefs-label {
+  margin-bottom: 10px;
+}
+.prefs-label b {
+  font-weight: 550;
+}
+.prefs-origin .text-btn {
+  font-size: 12px;
+}
+.prefs-pane .prefs-checkbox {
+  display: flex;
+  align-items: flex-start;
+  line-height: 1.65;
+  gap: 9px;
+  color: var(--muted);
+  font-weight: 400;
+  margin: 0;
+}
+.prefs-checkbox input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.prefs-pane textarea,
+.prefs-pane pre,
+.prefs-info {
+  background: var(--surface-0);
+  border: 1px solid var(--line);
+  padding: 14px;
+  border-radius: 10px;
+  font: inherit;
+  line-height: 1.7;
+}
+.prefs-pane textarea {
+  width: 100%;
+  min-height: 9rem;
+  resize: vertical;
+  color: inherit;
+}
+.prefs-pane pre {
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.prefs-info {
+  font-size: 13px;
+  color: var(--muted);
+}
+.prefs-info strong {
+  color: var(--text-main);
+}
+.prefs-info p {
+  margin-top: 6px;
+}
+.prefs-pane details {
+  margin: 20px 0 5px;
+}
+.prefs-pane summary {
+  cursor: pointer;
+}
+.prefs-footer {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  justify-content: flex-end;
+}
+.settings-danger {
+  color: var(--accent-soft);
+  padding: 9px;
+  line-height: 1.7;
+  border: 1px solid var(--border-accent);
+  border-radius: 8px;
+}
+.prefs-pane input:not([type='checkbox']),
+.prefs-pane select {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+.prefs-pane .service-select > * {
+  min-width: 0;
+}
+:root[data-reading-size='compact'] .desk-leaf p {
+  font-size: 1rem;
+}
+:root[data-reading-size='large'] .desk-leaf p {
+  font-size: 1.45rem;
+}
+:root[data-reading-font='sans'] .desk-leaf p {
+  font-family: var(--font-sans);
+}
+:root[data-text-width='compact'] .desk-leaf {
+  padding-inline: 13%;
+}
+:root[data-text-width='wide'] .desk-leaf {
+  padding-inline: 3%;
+}
+@media (max-width: 665px) {
+  .prefs-center {
+    display: flex;
+    flex-direction: column;
+  }
+  .prefs-center aside {
+    padding: 10px 12px 6px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    overflow: visible;
+  }
+  .prefs-center .prefs-query {
+    margin-bottom: 6px;
+  }
+  .prefs-nav {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .prefs-nav button {
+    gap: 6px;
+    padding: 7px 10px;
+  }
+  .prefs-main {
+    padding: 12px 14px 0;
+    flex: 1;
+  }
+  .prefs-pane {
+    padding-right: 0;
+  }
+}

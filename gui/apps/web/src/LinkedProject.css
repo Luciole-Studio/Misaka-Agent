@@ -1,0 +1,51 @@
+.linked-project {
+  display: grid;
+  gap: 14px;
+  padding: 0;
+  border: none;
+  overflow-wrap: anywhere;
+}
+.linked-project .linked-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.linked-project .linked-study {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--project-surface);
+}
+.linked-project small {
+  color: var(--muted);
+}
+.linked-project input[type='number'] {
+  width: 6rem;
+  margin-inline-start: 6px;
+}
+.linked-project select {
+  width: 100%;
+  margin-top: 8px;
+}
+.linked-project code {
+  user-select: text;
+}
+.linked-project .link-ticket {
+  user-select: all;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--wash);
+}
+.linked-project .linked-preview {
+  max-height: 18rem;
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-0);
+}

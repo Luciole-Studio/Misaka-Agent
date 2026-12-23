@@ -1,0 +1,110 @@
+dialog.wide:has(.team-board) {
+  width: min(1010px, 96vw);
+}
+dialog.wide:has(.team-board) > section {
+  padding: 18px 20px;
+}
+.team-board .text-btn[aria-pressed='false'] {
+  color: var(--muted);
+}
+.team-board .text-btn[aria-pressed='true'] {
+  background: var(--wash);
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+.team-board .team-grid > section {
+  padding: 0;
+  min-width: 0;
+}
+.team-board {
+  padding: 16px 24px;
+  overflow: auto;
+  max-height: calc(84vh - 80px);
+  color: var(--text-main);
+}
+.team-board .team-row,
+.team-board .team-choice,
+.team-board .text-btn {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.team-board .team-row {
+  justify-content: space-between;
+}
+.team-board [aria-pressed='true'] {
+  color: var(--accent);
+}
+.team-grid {
+  display: grid;
+  grid-template-columns: minmax(250px, 2fr) minmax(0, 3fr);
+  gap: 24px;
+  margin-top: 16px;
+  align-items: start;
+}
+.team-grid fieldset,
+.team-grid label:not(.team-choice) {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.team-grid fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  gap: 14px;
+}
+.team-grid :is(select, textarea, input:not([type='checkbox'])) {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--well);
+  padding: 10px;
+  color: inherit;
+}
+.team-grid textarea {
+  resize: vertical;
+}
+.team-grid article,
+.team-preview,
+.team-message {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.team-grid :is(small, .hint) {
+  color: var(--muted);
+}
+.team-grid :is(pre, p, blockquote) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-grid blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin: 12px 0;
+}
+.team-grid pre {
+  font: inherit;
+  max-height: 240px;
+  overflow: auto;
+}
+.team-grid summary {
+  cursor: pointer;
+}
+.team-grid article .team-message {
+  padding: 12px 0;
+  border: none;
+}
+.team-grid .secondary {
+  margin: 6px 0;
+}
+@media (max-width: 780px) {
+  .team-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

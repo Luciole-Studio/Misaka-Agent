@@ -1,0 +1,36 @@
+name: GUI checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: npm --prefix apps/desktop ci --ignore-scripts
+      - name: Classify i18n candidates
+        run: node scripts/check-i18n.mjs --report
+      - name: Upload i18n classification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-i18n-report
+          path: |
+            reports/i18n.json
+            reports/i18n.md
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Check i18n coverage
+        run: node scripts/check-i18n.mjs --check
+      - run: pnpm run check
+      - run: node scripts/notices.mjs --check
+      - run: npm --prefix apps/desktop test
+      - run: pnpm run build
+      - run: node scripts/preview.mjs Misaka_Preview.html
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: MISAKA_TEST_URL="file://$PWD/Misaka_Preview.html" pnpm exec playwright test e2e/finish.spec.ts e2e/user.spec.ts e2e/languages.spec.ts

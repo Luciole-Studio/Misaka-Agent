@@ -1,0 +1,194 @@
+.start-links,
+.recent-work,
+.recent-docs {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+}
+.start-links {
+  margin: 14px 0;
+  align-items: stretch;
+}
+.start-links button {
+  flex: 1;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  justify-items: start;
+  gap: 5px 10px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  text-align: left;
+  color: var(--text-main);
+}
+.start-links button:hover,
+.recent-work:hover,
+.project-line button:hover,
+.recent-docs button:hover {
+  background: color-mix(in srgb, var(--accent-soft) 10%, var(--surface-1));
+  color: var(--text-main);
+}
+.start-links svg,
+.recent-work svg {
+  color: var(--accent-soft);
+  width: 18px;
+  height: 18px;
+}
+.start-links small {
+  grid-column: 2;
+  font-size: 12px;
+  color: var(--muted);
+}
+.recent-work {
+  padding: 10px 12px;
+  border-radius: 9px;
+  color: var(--text-main);
+  text-align: left;
+}
+.recent-work b {
+  font-weight: 540;
+  white-space: nowrap;
+}
+.recent-work span,
+.recent-docs button {
+  font-size: 0.92rem;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+  display: block;
+}
+.recent-docs {
+  padding: 9px 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.recent-docs button {
+  padding: 5px;
+  border-radius: 5px;
+  max-width: 28%;
+}
+.research-home.home {
+  padding-top: clamp(20px, calc(26dvh - 117px), 100px);
+}
+.project-line {
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.project-line button {
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+}
+.project-line button:first-child {
+  max-width: 56%;
+}
+.lesson-strip,
+.quick-check article,
+.coverage-line {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent-soft) 5%, var(--surface-1));
+  padding: 12px 16px;
+  margin: 12px 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.working-plans {
+  color: var(--muted);
+  font-size: 0.93rem;
+  margin-bottom: 10px;
+}
+.working-plans summary {
+  cursor: pointer;
+}
+.working-plans button {
+  display: block;
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.lesson-strip p {
+  margin: 4px 0;
+}
+.lesson-strip progress {
+  max-width: 110px;
+  accent-color: var(--accent-soft);
+}
+.quick-check .grow {
+  flex: 1 1 220px;
+  margin: 4px 0;
+}
+.quick-check fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+}
+[data-reading='large'] .desk-leaf p {
+  font-size: 1.34rem;
+  line-height: 2.1;
+}
+[data-reading='compact'] .desk-leaf p {
+  font-size: 1rem;
+  line-height: 1.65;
+}
+.two-books {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 10px 0;
+}
+.two-books article,
+.book-hits {
+  max-height: 45vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.85;
+}
+.two-books article {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.book-hits button {
+  display: block;
+  text-align: left;
+  padding: 8px;
+  font-size: 0.95em;
+}
+.browse-tools select {
+  max-width: 45%;
+}
+.browse-tools summary {
+  cursor: pointer;
+}
+.browse-tools {
+  font-size: 0.94rem;
+}
+.material-groups select {
+  max-width: 100%;
+}
+@media (max-width: 640px) {
+  .start-links {
+    flex-direction: column;
+    gap: 5px;
+  }
+  .start-links button {
+    display: flex;
+    justify-content: flex-start;
+    padding: 9px 12px;
+  }
+  .start-links small {
+    margin-left: auto;
+  }
+  .recent-docs button {
+    max-width: 50%;
+  }
+  .recent-work {
+    flex-wrap: wrap;
+  }
+}

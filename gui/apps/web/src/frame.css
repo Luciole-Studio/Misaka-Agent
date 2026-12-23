@@ -1,0 +1,211 @@
+:root {
+  --title-height: 42px;
+  --chrome: color-mix(in srgb, var(--sidebar) 94%, var(--accent) 6%);
+  --hairline: color-mix(in srgb, var(--text-main) 10%, transparent);
+  --rim: color-mix(in srgb, var(--text-main) 16%, transparent);
+  --panel-depth: 0 1px 2px var(--shade), 0 8px 30px -18px var(--shade);
+}
+.app {
+  background: linear-gradient(145deg, var(--chrome), var(--sidebar) 38%);
+  isolation: isolate;
+}
+.appbar {
+  background: transparent;
+  box-shadow: none;
+  gap: 4px;
+  padding-inline: 13px;
+  min-width: 0;
+}
+.appbar .icon,
+.appbar .menutext {
+  border-radius: 7px;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.appbar .icon:hover,
+.appbar [aria-expanded='true'] {
+  background: var(--hairline);
+  color: var(--text-main);
+}
+.appbar .icon:nth-child(3) {
+  margin-right: 8px;
+}
+.appbar .window-name {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  letter-spacing: 0;
+  font-weight: 460;
+  font-size: 0.89rem;
+  color: var(--muted);
+  min-width: 0;
+  max-width: min(44vw, calc(100% - 640px));
+  white-space: nowrap;
+}
+.window-name img {
+  border-radius: 6px;
+}
+.window-name b {
+  color: var(--text-main);
+  font-weight: 620;
+  letter-spacing: 0.02em;
+}
+.window-name span:not(.window-separator) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.window-separator {
+  color: var(--dim);
+  opacity: 0.72;
+}
+.appbar[data-focus='false'] .window-name {
+  opacity: 0.68;
+}
+.app .side {
+  background: transparent;
+  border-right: none;
+}
+.side-head {
+  padding-block: 8px;
+}
+.side .navrow {
+  border-radius: 9px;
+  min-height: 36px;
+  gap: 9px;
+}
+.side .navrow[aria-current='true']:not(.project) {
+  background: var(--wash);
+  color: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.side .label {
+  font-weight: 550;
+  letter-spacing: 0.015em;
+  margin-top: 8px;
+}
+.side .navfoot {
+  border-top: 1px solid var(--hairline);
+  margin-inline: 9px;
+  padding-inline: 2px;
+}
+.bodyarea {
+  background: var(--surface-0);
+  overflow: hidden;
+}
+@media (min-width: 820px) {
+  .app .bodyarea {
+    border: 1px solid var(--hairline);
+    border-radius: 16px;
+    margin: 0 9px 9px 0;
+    box-shadow: var(--panel-depth);
+  }
+  .app.folded .bodyarea {
+    margin-left: 9px;
+  }
+  .app:has(.appbar[data-focus='true']) .bodyarea {
+    border-color: var(--rim);
+  }
+  .app .top {
+    min-height: 52px;
+    padding-inline: 16px;
+  }
+  .app .home.research-home {
+    padding-top: clamp(14px, calc(30dvh - 145px), 158px);
+  }
+}
+@media (max-width: 960px) {
+  .appbar .window-name {
+    display: none;
+  }
+}
+@media (max-width: 819px) {
+  .app.nav-open .side {
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+    border-radius: 0 16px 16px 0;
+  }
+  .app .bodyarea {
+    border-top: 1px solid var(--hairline);
+  }
+}
+@media (max-width: 620px) {
+  .appbar {
+    padding-inline: 4px;
+    gap: 1px;
+  }
+  .appbar .menutext {
+    padding-inline: 4px;
+  }
+  .appbar .icon:nth-child(3) {
+    margin-right: 0;
+  }
+  .appbar .icon {
+    width: 24px;
+  }
+}
+@media (max-width: 485px) {
+  .appbar .menutext {
+    font-size: 12px;
+  }
+}
+.view .composer {
+  border-color: var(--rim);
+  box-shadow:
+    0 1px 0 var(--shadow-catch) inset,
+    0 3px 12px -6px var(--shade);
+}
+.view .composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--rim));
+  box-shadow: 0 0 0 3px var(--wash);
+}
+.app .desk-entry {
+  margin-top: 20px;
+  border-color: var(--hairline);
+  padding-top: 9px;
+}
+.desk-entry button.desk-launch {
+  border-radius: 11px;
+}
+dialog[open] {
+  border: 1px solid var(--rim);
+  border-radius: 20px;
+  box-shadow:
+    0 26px 86px -18px #08091067,
+    0 3px 12px var(--shade);
+}
+dialog[open]::backdrop {
+  background: color-mix(in srgb, var(--shadow-ink) 45%, transparent);
+  backdrop-filter: blur(5px);
+}
+dialog.wide:has(.market),
+dialog.wide:has(.settings-center) {
+  width: min(900px, 94vw);
+}
+dialog .market nav {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+dialog .market nav button {
+  flex: none;
+}
+dialog[open] :where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+  border-radius: 10px;
+}
+dialog[open] :where(input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.app .pop {
+  border-radius: 13px;
+  border: 1px solid var(--rim);
+  box-shadow:
+    0 12px 34px -7px var(--shade),
+    0 3px 8px var(--shade);
+}
+@media (prefers-reduced-motion: reduce) {
+  .appbar .icon,
+  .appbar .menutext {
+    transition: none;
+  }
+}

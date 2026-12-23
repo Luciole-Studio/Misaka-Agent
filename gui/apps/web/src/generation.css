@@ -1,0 +1,61 @@
+.model-limits,
+.model-usage {
+  margin-block: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.model-limits summary,
+.model-usage summary {
+  cursor: pointer;
+}
+.model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 10px;
+  margin-block: 10px;
+}
+.model-grid label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.model-grid :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  background: var(--surface-1);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.model-usage {
+  font-size: 0.9em;
+  color: var(--text-secondary);
+}
+.model-limits [role='alert'] {
+  color: var(--danger);
+}
+.model-limits > label {
+  display: block;
+  margin-block: 7px;
+}
+
+.window-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.window-presets button {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: inherit;
+  font-size: 0.9em;
+  border-radius: 6px;
+  padding: 4px 9px;
+}
+.window-presets button[aria-pressed='true'],
+.window-presets button:hover {
+  color: var(--accent-soft);
+  border-color: var(--border-accent);
+}
