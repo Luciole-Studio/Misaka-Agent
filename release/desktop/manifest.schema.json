@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Misaka Desktop native desktop candidate",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "commit": {"type": "string", "pattern": "^(?!0{40}$)[a-f0-9]{40}$"},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "bytes", "sha256"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^Misaka-Desktop-[0-9]+\\.[0-9]+\\.[0-9]+-(windows-x64-Setup\\.exe|linux-x64\\.(deb|AppImage)|macos-arm64\\.dmg)$"},
+        "bytes": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    }
+  },
+  "required": [
+    "schema", "platform", "arch", "signature", "apiMajor", "appVersion",
+    "agentVersion", "agentCommit", "guiVersion", "guiCommit", "runtimeSha256",
+    "webSha256", "bundleSha256", "asarSha256", "licenses", "installer"
+  ],
+  "properties": {
+    "schema": {"enum": [1, 2]},
+    "platform": {"enum": ["win32", "linux", "darwin"]},
+    "arch": {"enum": ["x64", "arm64"]},
+    "python": {"enum": ["python/python.exe", "python/bin/python3"]},
+    "tools": {"const": "tools"},
+    "signature": {"enum": ["unsigned-internal", "adhoc-internal", "authenticode", "developer-id-notarized", "ed25519-manifest"]},
+    "apiMajor": {"const": 1},
+    "appVersion": {"$ref": "#/$defs/version"},
+    "agentVersion": {"$ref": "#/$defs/version"},
+    "agentCommit": {"$ref": "#/$defs/commit"},
+    "guiVersion": {"$ref": "#/$defs/version"},
+    "guiCommit": {"$ref": "#/$defs/commit"},
+    "runtimeSha256": {"$ref": "#/$defs/sha256"},
+    "webSha256": {"$ref": "#/$defs/sha256"},
+    "bundleSha256": {"$ref": "#/$defs/sha256"},
+    "asarSha256": {"$ref": "#/$defs/sha256"},
+    "licenses": {
+      "type": "object",
+      "required": [
+        "LICENSE.electron.txt", "LICENSES.chromium.html",
+        "resources/agent/LICENSE", "resources/agent/NOTICE",
+        "resources/agent/THIRD_PARTY_NOTICES.md", "resources/agent/BUNDLED.txt",
+        "resources/agent/python/LICENSE.txt", "resources/notices/LICENSE",
+        "resources/notices/NOTICE", "resources/notices/THIRD_PARTY_NOTICES.md",
+        "resources/notices/provenance.md"
+      ],
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    },
+    "installer": {"$ref": "#/$defs/file"},
+    "portable": {"$ref": "#/$defs/file"}
+  },
+  "if": {"properties": {"schema": {"const": 2}}},
+  "then": {"required": ["python", "tools"]},
+  "else": {"properties": {"platform": {"const": "win32"}, "python": false, "tools": false}},
+  "oneOf": [
+    {"properties": {
+      "platform": {"const": "win32"}, "arch": {"const": "x64"},
+      "python": {"const": "python/python.exe"}, "signature": {"enum": ["unsigned-internal", "authenticode"]},
+      "installer": {"properties": {"name": {"pattern": "-windows-x64-Setup\\.exe$"}}}, "portable": false
+    }},
+    {"required": ["portable"], "properties": {
+      "platform": {"const": "linux"}, "arch": {"const": "x64"},
+      "python": {"const": "python/bin/python3"}, "signature": {"enum": ["unsigned-internal", "ed25519-manifest"]},
+      "installer": {"properties": {"name": {"pattern": "-linux-x64\\.deb$"}}},
+      "portable": {"properties": {"name": {"pattern": "-linux-x64\\.AppImage$"}}}
+    }},
+    {"properties": {
+      "platform": {"const": "darwin"}, "arch": {"const": "arm64"},
+      "python": {"const": "python/bin/python3"}, "signature": {"enum": ["adhoc-internal", "developer-id-notarized"]},
+      "installer": {"properties": {"name": {"pattern": "-macos-arm64\\.dmg$"}}}, "portable": false
+    }}
+  ]
+}

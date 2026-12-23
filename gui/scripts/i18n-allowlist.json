@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "apps/web/src/LanguagePicker.tsx",
+      "text": "简体中文 · 日本語 · English",
+      "reason": "语言选择器展示各语言的自称，不应翻译为第三种语言",
+      "category": "non-ui"
+    },
+    {
+      "file": "apps/web/src/LanguagePicker.tsx",
+      "text": "语言 / Language / 言語",
+      "reason": "无障碍语言标签同时列出三语名称，属于语言选择器本身",
+      "category": "non-ui"
+    },
+    {
+      "file": "apps/web/src/LanguagePicker.tsx",
+      "text": "简体中文",
+      "reason": "中文语言选项使用语言自称",
+      "category": "non-ui"
+    },
+    {
+      "file": "apps/web/src/LanguagePicker.tsx",
+      "text": "日本語",
+      "reason": "日文语言选项使用语言自称",
+      "category": "non-ui"
+    }
+  ]
+}

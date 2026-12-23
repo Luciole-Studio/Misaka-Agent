@@ -1,0 +1,83 @@
+name: Linux desktop candidate
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-linux.yml
+      - release/desktop/update-public-key.txt
+      - scripts/build_desktop.py
+      - gui/apps/desktop/build/pack.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      MISAKA_TELEMETRY: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - name: Install locked dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libfuse2t64 libsecret-tools fonts-noto-cjk
+          pnpm --dir gui install --frozen-lockfile
+          cd gui/apps/desktop
+          npm ci --no-audit --no-fund
+          node node_modules/electron/install.js
+      - name: Build with the public update key
+        run: |
+          export MISAKA_UPDATE_PUBLIC_KEY="$(cat release/desktop/update-public-key.txt)"
+          export MISAKA_RELEASE_AGENT_COMMIT="$(git rev-parse HEAD)"
+          export MISAKA_RELEASE_GUI_COMMIT="$MISAKA_RELEASE_AGENT_COMMIT"
+          python scripts/build_desktop.py --distribution --target linux-x86_64 --gui-dir gui --output-dir "$RUNNER_TEMP/candidate"
+      - name: Verify the bundled CLI and desktop in a temporary profile
+        working-directory: ${{ runner.temp }}/candidate
+        run: |
+          set -euo pipefail
+          sha256sum -c Desktop-SHA256SUMS-linux-x64
+          export HOME="$(mktemp -d "$RUNNER_TEMP/Misaka test.XXXXXXXX")"
+          export MISAKA_HOME="$HOME/cli"
+          test "$(linux-unpacked/resources/agent/bin/misaka --version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").agentVersion')"
+          linux-unpacked/resources/agent/bin/misaka goal --help
+          test "$(dpkg-deb --field ./Misaka-Desktop-*-linux-x64.deb Version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").appVersion')"
+          sudo apt-get install -y ./Misaka-Desktop-*-linux-x64.deb
+          binary="$(dpkg-query -L misaka-desktop | grep -E '^/opt/[^/]+/misaka-desktop$')"
+          xvfb-run -a "$binary" --ozone-platform=x11 --misaka-verify-install
+          sudo apt-get remove -y misaka-desktop
+          test ! -e "$binary"
+          # Ubuntu 24.04 runners restrict unprivileged user namespaces via AppArmor,
+          # which blocks FUSE-mounted AppImage Chromium namespace sandboxes (SUID is unavailable on FUSE).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a ./Misaka-Desktop-*-linux-x64.AppImage --misaka-verify-install
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-x64-awaiting-signature
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/candidate/*.deb
+            ${{ runner.temp }}/candidate/*.AppImage
+            ${{ runner.temp }}/candidate/desktop-manifest-linux-x64.json
+            ${{ runner.temp }}/candidate/Desktop-SHA256SUMS-linux-x64

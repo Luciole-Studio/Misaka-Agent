@@ -9,11 +9,11 @@ permissions:
 
 jobs:
   package:
-    if: github.event.release.prerelease == true
+    if: github.event.release.prerelease == true && startsWith(github.event.release.tag_name, 'v')
     uses: ./.github/workflows/package.yml
 
   publish:
-    if: github.event.release.prerelease == true
+    if: github.event.release.prerelease == true && startsWith(github.event.release.tag_name, 'v')
     needs: package
     runs-on: ubuntu-24.04
     steps:

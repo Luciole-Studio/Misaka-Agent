@@ -15,3 +15,45 @@ concurrency:
 jobs:
   package:
     uses: ./.github/workflows/package.yml
+
+  runtime-regressions:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      MISAKA_OFFLINE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Install
+        run: |
+          python -m pip install uv
+          uv sync --group dev
+      - name: Test session ownership, recovery and provider boundaries
+        run: >-
+          uv run python -m pytest -q -p no:cacheprovider
+          tests/test_board_boundary.py tests/test_extension_boundary.py
+          tests/test_v2_session_ownership.py tests/test_settled_command_guard.py
+          tests/test_session_jsonl_record_boundaries.py tests/test_research_reopen_policy.py
+          tests/test_research_takeover_guards.py tests/test_research_resume_session_guard.py
+          tests/test_research_missing_session.py tests/test_legacy_final_recovery.py
+          tests/test_research_all_cards_cancelled.py tests/test_research_plan_change.py
+          tests/test_card_consultation.py tests/test_claim_through_launcher.py tests/test_research_consultation.py
+          tests/test_research_dialogue.py tests/test_research_node_routine.py tests/test_research_phase_contracts.py
+          tests/test_profile_card_contract.py tests/test_user_friendly_extensions.py
+          tests/test_provider_receipt_boundaries.py tests/test_ai_openai_codex_stream.py
+          tests/test_openai_runtime_observation.py tests/test_context_diagnostics.py
+          tests/test_research_usage.py tests/test_research_long_artifacts.py
+          tests/test_research_modes_v3.py tests/test_research_navigation_v3.py
+          tests/test_research_fact_checks.py tests/test_research_publication_v3.py
+          tests/test_research_recompute.py tests/test_research_verification.py
+          tests/test_research_v3_contract.py tests/test_trace_analysis.py
+          tests/test_lcm_capacity_policy.py tests/test_lcm_decision_budget.py
+          tests/test_lcm_summary_failures.py tests/test_lcm_provider_stream.py
+          tests/test_lcm_anchor_identity.py tests/test_lcm_fork_frames.py
+          tests/test_lcm_closed_tool_batches.py tests/test_transcript_prefix.py
+          tests/test_ai_transcript_tool_changes.py tests/test_reading_extension.py
