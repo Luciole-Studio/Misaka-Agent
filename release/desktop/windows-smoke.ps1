@@ -12,8 +12,8 @@ $Gui = (Resolve-Path $Gui).Path
 $manifest = Get-Content "$Candidate/desktop-manifest.json" -Raw | ConvertFrom-Json
 $installer = Join-Path $Candidate $manifest.installer.name
 $slot = $manifest.bundleSha256.Substring(0, 12)
-$parent = Join-Path $env:LOCALAPPDATA 'Programs/Misaka'
-$profile = Join-Path $env:APPDATA 'Misaka/MisakaHome'
+$parent = Join-Path $env:LOCALAPPDATA 'Programs\Misaka'
+$profile = Join-Path $env:APPDATA 'Misaka\MisakaHome'
 $key = 'HKCU:\Software\Luciole Studio\Misaka'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Misaka.lnk'
 $cliLink = Join-Path ([Environment]::GetFolderPath('Programs')) "Misaka\Misaka CLI $($manifest.appVersion) $slot.lnk"
@@ -34,8 +34,10 @@ function Invoke-DesktopProbe([string]$Program, [string]$Argument) {
 function Test-InstalledCli([string]$SlotPath) {
     if (-not (Test-Path -LiteralPath $cliLink -PathType Leaf)) { throw 'CLI shortcut missing.' }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($cliLink)
-    $expected = Join-Path $SlotPath 'resources\agent\bin\misaka.exe'
-    if ($link.TargetPath -ne $expected) { throw 'CLI shortcut points outside the installed slot.' }
+    $expected = [IO.Path]::GetFullPath((Join-Path $SlotPath 'resources\agent\bin\misaka.exe'))
+    if ([IO.Path]::GetFullPath($link.TargetPath) -ne $expected) {
+        throw "CLI shortcut points outside the installed slot: $($link.TargetPath) != $expected"
+    }
     $env:MISAKA_HOME = Join-Path $env:RUNNER_TEMP 'cli-probe'
     $env:MISAKA_OFFLINE = '1'
     $reported = & $expected --version
