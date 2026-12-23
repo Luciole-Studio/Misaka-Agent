@@ -2,19 +2,30 @@ name: Desktop three-platform candidates
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Target platform to build and verify (all, windows-x86_64, linux-x86_64, darwin-arm64)
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-x86_64
+          - linux-x86_64
+          - darwin-arm64
 
 permissions:
   contents: read
 
 jobs:
   candidate:
+    if: inputs.target == 'all' || inputs.target == '' || inputs.target == matrix.target
     strategy:
       fail-fast: false
       matrix:
         include:
           - { runner: windows-2025, target: windows-x86_64, artifact: desktop-windows-x64-candidate }
           - { runner: ubuntu-24.04, target: linux-x86_64, artifact: desktop-linux-x64-awaiting-signature }
-          - { runner: macos-14, target: darwin-arm64, artifact: desktop-macos-arm64-candidate }
+          - { runner: macos-15, target: darwin-arm64, artifact: desktop-macos-arm64-candidate }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
