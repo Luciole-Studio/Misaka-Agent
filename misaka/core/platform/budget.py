@@ -64,7 +64,18 @@ def spent(con, *, task_ids=None):
     Task deletion and transaction rollback can remove already-seen rows, including writes
     from other connections. An append-only connection cache is therefore not authoritative.
     """
-    total = 0
+    return sum(tokens for _, tokens in _charges(con, task_ids))
+
+
+def spent_by_task(con, *, task_ids):
+    """Group the same ledger as spent() in one scan."""
+    totals = {}
+    for task_id, tokens in _charges(con, task_ids):
+        totals[task_id] = totals.get(task_id, 0) + tokens
+    return totals
+
+
+def _charges(con, task_ids):
     scope = None if task_ids is None else set(task_ids)
     for task_id, kind, payload in con.execute(
             "SELECT task_id,kind,payload FROM events "
@@ -78,15 +89,14 @@ def spent(con, *, task_ids=None):
             continue
         if kind == "budget_usage":
             if isinstance(d.get("totalTokens"), int):
-                total += d["totalTokens"]
+                yield task_id, d["totalTokens"]
             continue
         if d.get("type") != "agent_end":
             continue
         for m in d.get("messages") or []:
             u = m.get("usage") if isinstance(m, dict) else None
             if isinstance(u, dict) and isinstance(u.get("totalTokens"), int):
-                total += u["totalTokens"]
-    return total
+                yield task_id, u["totalTokens"]
 
 
 def _charge_expired_reservations(con, now):
@@ -333,6 +343,15 @@ def ledger():
     the owners' cap as settings.json reads at this request: a driver and its cards that each
     kept the value they started with disagreed once it was edited, and the driver relaunched cards
     the cap refused, for ever (0.18.9 sweep)."""
+    current = billing_assignment()
+    if current is None:
+        return None
+    path, task_id, generation, cap = current
+    return path, task_id, generation, default_cap() if cap is None else cap
+
+
+def billing_assignment():
+    """Keep a settings-backed limit unresolved when transferring a turn to another process."""
     context = _USAGE_CONTEXT.get()
     if context is None:
         raw_cap = os.environ.get("MISAKA_USAGE_TOKEN_CAP", "")
@@ -341,7 +360,7 @@ def ledger():
     path, task_id, generation, cap = context
     if not path or not task_id:
         return None
-    return path, task_id, str(generation or ""), default_cap() if cap is None else int(cap or 0)
+    return path, task_id, str(generation or ""), None if cap is None else int(cap or 0)
 
 
 def record_external_call(service, *, subject="", **facts):

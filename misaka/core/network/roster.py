@@ -376,7 +376,7 @@ def _ally_entry(ally):
             "description": f"Ally -- an external agent misaka drives over ACP, not a Sister: {ally.description}"}
 
 
-def coordinator_profile(entry, *, root=None, allow_background=False):
+def coordinator_profile(entry, *, root=None, allow_background=False, owner=None):
     """LO's routing summary, backed by fingerprint-cached summaries with structural fallback."""
     from misaka.core.network.profile_summary import get_summary
 
@@ -393,6 +393,7 @@ def coordinator_profile(entry, *, root=None, allow_background=False):
         soul_bytes=entry.get("soul_bytes"),
         fingerprint=fingerprint,
         allow_background=allow_background,
+        owner=owner,
     )
     out = {
         "id": entry["id"],
@@ -414,9 +415,11 @@ def _profile_read_error(error):
     return "read_error"
 
 
-def read_catalog_profile(sid, root):
-    """Read both profile files once for routing and tool display, with path-free errors."""
-    from misaka.core.network.profile_summary import profile_fingerprint
+def read_catalog_profile(sid, root, *, private_view=False):
+    """A shared card admits only permitted sources. A direct profile view can still read both files."""
+    from misaka.core.network.profile_summary import profile_fingerprint, share_soul
+
+    shared = share_soul(sid)
 
     errors = {}
     description, body, desc_enc, desc_bytes = None, None, "utf-8", b""
@@ -427,13 +430,14 @@ def read_catalog_profile(sid, root):
         )
     except (OSError, UnicodeDecodeError) as error:
         errors["DESCRIBE.md"] = _profile_read_error(error)
-    try:
-        soul, soul_enc, soul_bytes = read_soul(sid, root, require_readable=True)
-    except (OSError, UnicodeDecodeError) as error:
-        errors["SOUL.md"] = _profile_read_error(error)
+    if private_view or shared:
+        try:
+            soul, soul_enc, soul_bytes = read_soul(sid, root, require_readable=True)
+        except (OSError, UnicodeDecodeError) as error:
+            errors["SOUL.md"] = _profile_read_error(error)
 
     status = next((kind for kind in ("permission_denied", "decode_error", "read_error") if kind in errors.values()), None)
-    fingerprint = None if status else profile_fingerprint(desc_bytes, soul_bytes)
+    fingerprint = None if status else profile_fingerprint(desc_bytes, soul_bytes if shared else None)
     encodings = {"DESCRIBE.md": desc_enc, "SOUL.md": soul_enc}
     if status is None and any(encoding != "utf-8" for encoding in encodings.values()):
         status = "encoding_compat"
@@ -444,18 +448,18 @@ def read_catalog_profile(sid, root):
         "soul": soul,
         "profile_root": root,
         "profile_fingerprint": fingerprint,
+        "shares_soul": shared,
     }
     if status:
         entry["status"] = status
     return entry, errors, encodings
 
 
-def routing_catalog(root=None):
+def routing_catalog(root=None, *, owner=None):
     """Public routing summaries, from the fingerprint cache.
 
-    Routing is rebuilt on every dispatch and prompt assembly, so it never starts a
-    model call of its own; the semantic summary is refreshed when a session builds its
-    capability catalog or when a profile is opened.
+    Dispatch-only lookups never schedule work. A live session may refresh a
+    stale card when the user has explicitly configured a summary model.
     """
     root = profile_root(root)
     out = []
@@ -463,7 +467,7 @@ def routing_catalog(root=None):
         if not _valid(sid):
             continue
         entry, errors, _ = read_catalog_profile(sid, root)
-        projected = coordinator_profile(entry)
+        projected = coordinator_profile(entry, allow_background=owner is not None, owner=owner)
         if errors.get("DESCRIBE.md") == "permission_denied":
             projected["description"] = "Permission denied reading DESCRIBE.md"
         out.append(projected)

@@ -151,7 +151,7 @@ TASK_SCHEMA_VERSION = 10
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 FAILURE_LIMIT = 3
 RETRY_STOP_FAILURE_KINDS = frozenset({"circuit_open", "retry_delay_limit", "provider_terminal"})
-TERMINAL_FAILURE_KINDS = frozenset({"auth_or_quota", "configuration"}) | RETRY_STOP_FAILURE_KINDS
+TERMINAL_FAILURE_KINDS = frozenset({"auth_or_quota", "configuration", "repeated_truncation"}) | RETRY_STOP_FAILURE_KINDS
 RETRY_BASE_SECONDS = 30
 RETRY_CAP_SECONDS = 900
 HEARTBEAT_STALE_SECONDS = 3600
@@ -1829,7 +1829,7 @@ def bind_consultation(con, run_id, lock, pid, identity=None):
     with _write_txn(con):
         return con.execute(
             "UPDATE task_runs SET pid=?,process_identity=?,heartbeat_at=? "
-            "WHERE id=? AND phase=? AND status='running' AND claim_lock=?",
+            "WHERE id=? AND phase=? AND status='running' AND claim_lock=? AND pid IS NULL",
             (pid, identity, int(time.time()), run_id, CONSULT, lock)).rowcount == 1
 
 

@@ -124,7 +124,8 @@ def transcript_tail(session_file: str, limit: int = 40) -> str | None:
     with a long-running card.
     """
     try:
-        with open(session_file, "rb") as handle:
+        from misaka.core.session_history import open_log
+        with open_log(session_file) as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
             handle.seek(max(0, size - 128 * 1024))

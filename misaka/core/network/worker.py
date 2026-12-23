@@ -455,6 +455,9 @@ def card_extras(con, task, cfg=None, *, include_materials=True):
         if owner is not None:
             extras["_owner_context"], extras["_owner"] = context, owner.name
             extras["_session_overrides"] = owner.session_overrides(con, context)
+    if (extras["_owner"] and (rebuild := getattr(owner, "resumed_contract", None))
+            and (prompt := rebuild(con, dict(task), context))):
+        extras["body"] = prompt
     if "output_dir" in dict(task):
         try:
             local_work, name = _local_work_record(con, task)
@@ -511,6 +514,10 @@ def card_prompt(task, *, file_scope=None):
         body += "\n\n## Materials already in this workspace\n" + materials
     if file_scope:
         body += "\n\n## Local input files\n" + "\n".join(f"- `{path}`" for path in file_scope.inputs)
+        if any(Path(path).suffix.lower() == ".pdf" for path in file_scope.inputs):
+            body += ("\nFor PDF files, read returns the embedded text with [PDF page N] labels. "
+                     "Offset and limit count lines, not pages. Keep printed page numbers distinct. "
+                     "If the text layer is absent, record the limitation and ask for a transcript.")
         body += f"\n\n## Deliverable location\n`{file_scope.output}`"
         if deliverable_path(task, Path(file_scope.output).name):
             body += "\nThis deliverable already exists. Read and verify it before rewriting it."
@@ -532,9 +539,12 @@ def card_prompt(task, *, file_scope=None):
             f"`misaka_card_complete` {finish}. A session that ends without that call "
             "counts as another failure regardless of what it did."
         )
+    if (task.get("_owner_context") or {}).get("kind") == "research" and not task.get("beast") and not file_scope:
+        return body + ("\n\n## Completion\nSubmit your cited prose directly with misaka_card_complete(text=...). "
+                       "If you already wrote the file, pass summary instead. Call it alone.")
     if file_scope:
         return body + ("\n\n## Completion\nUse the named input files and write the exact deliverable. "
-                       "Record findings and concrete uncertainties with `misaka_card_note`. "
+                       "Separate evidence notes via `misaka_card_note` are optional. "
                        "When finished, call `misaka_card_complete` by itself with a concise summary. "
                        "The runtime submits the card from that call.")
     prompt = body + COMPLETION_INSTRUCTIONS
@@ -680,10 +690,12 @@ def scoped_findings(con, task, findings, *, scope=None):
             if not scope.allows_read(pages.get(saved_page_url_key(source)) or ""):
                 raise InvalidLocalWork(f"Evidence {source!r} does not resolve to a declared local input or the deliverable.")
         elif source:
-            resolved = _scoped_source(source, root, scope)
+            from misaka.core.documents.line_ranges import split_lines
+            name, _span = split_lines(source)
+            resolved = _scoped_source(name, root, scope)
             if resolved is None:
                 raise InvalidLocalWork(f"Evidence {source!r} does not resolve to a declared local input or the deliverable.")
-            finding = {**finding, "source_file": resolved}
+            finding = {**finding, "source_file": resolved + source[len(name):]}
         checked.append(finding)
     return checked
 
@@ -775,13 +787,21 @@ def build_submission(con, task, summary):
         "AND generation=? ORDER BY id", (task["id"], task["generation"]),
     ):
         evidence = json.loads(event["payload"])
-        findings.extend(Finding.model_validate(item).model_dump(exclude_none=True)
+        findings.extend(Finding.model_validate(item, context={"stored": True}).model_dump(exclude_none=True)
                         for item in evidence.get("findings", []))
         uncertain.extend(evidence.get("uncertain", []))
     if scope is None:
+        from misaka.core.documents.line_ranges import split_lines
+
         for finding in findings:
-            if path := _source_artifact(root, output_dir, finding.get("source_file"), artifacts):
-                finding["source_file"] = path
+            source = finding.get("source_file") or ""
+            name, span = split_lines(source)
+            # A line reference to an original input must not become an output artifact.
+            # Only expand a card-local alias if this generation collected that file.
+            if span and _artifact(root, name):
+                continue
+            if path := _source_artifact(root, output_dir, name, artifacts):
+                finding["source_file"] = path + source[len(name):]
                 artifacts.append(path)
     else:
         findings = scoped_findings(con, task, findings, scope=scope)
@@ -846,6 +866,8 @@ def card_session_setup(task, workspace, profile_dir, provider, default_model):
     from misaka.config import identity
     for section in identity.base_prompt_sources(profile_dir, role):
         flags += ["--append-system-prompt", section]
+    for owner in owners.registered():
+        owner.configure_card_session(flags, assembly, task)
     return flags, assembly, prompt, role
 
 

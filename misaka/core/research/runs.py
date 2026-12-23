@@ -136,6 +136,9 @@ RESEARCH_TABLES = (
     "research_runs",
 )
 CRITIQUE_DISPOSITIONS = ("revise", "correct", "rebut", "concede", "covered", "park", "branch")
+MEMBER_OBJECTION_DISPOSITIONS = (
+    "correct", "supplement_evidence", "reassign", "decline_investigation", "escalate_author", "branch",
+)
 PROPOSAL_DISPOSITIONS = ("branch", "covered", "decline")
 RELATION_KINDS = ("converge", "diverge", "resonates", "appropriates", "displaces")
 
@@ -414,6 +417,21 @@ def worker_claim_rows(con, run_id):
     return tuple((w["id"], w["session_file"], w["runner_key"], w["runner_pid"], w["runner_identity"]) for w in workers)
 
 
+def first_root_reservation(con, run, root_id):
+    """Only the driver can have opened this root. No launched child can own it."""
+    if run["root_session"] or run["phase"] != "created" or run["status"] != "active":
+        return False
+    rid = run["id"]
+    nodes_ = nodes(con, rid)
+    return bool(
+        len(nodes_) == 1 and nodes_[0]["id"] == root_id and is_root(nodes_[0])
+        and nodes_[0]["status"] == "queued" and nodes_[0]["runner_key"]
+        and not any(nodes_[0][key] for key in ("runner_pid", "runner_identity", "session_file", "fork_entry"))
+        and not task_count(con, rid) and not plan_round(con, rid, root_id)
+        and not con.execute("SELECT 1 FROM research_artifacts WHERE run_id=? AND kind!='question'", (rid,)).fetchone()
+    )
+
+
 def acquire_driver(
     con,
     run_id,
@@ -438,6 +456,12 @@ def acquire_driver(
                 return False
             if expected_claims is not _UNSET and worker_claim_rows(con, run_id) != expected_claims:
                 return False
+            if expected_claims is not _UNSET:
+                for nid, path, key, pid, identity in expected_claims:
+                    if (key and not path and pid is None and identity is None
+                            and (not verified_stale_lock or current["driver_lock"] != verified_stale_lock
+                                 or not first_root_reservation(con, current, nid))):
+                        return False
 
         def _is_stale(holder):
             return (verified_stale_lock is not None and holder == verified_stale_lock) or _lease_holder_is_dead(holder)
@@ -498,6 +522,14 @@ def _bounded_int(raw, key, low, high):
 
 def normalize_limits(raw=None):
     raw = raw or {}
+    # Raw Board records without a mode keep their original graph and full-review contract.
+    mode = raw.get("mode")
+    if "mode" in raw:
+        if mode not in ("standard", "deep"):
+            raise ValueError("Research mode must be standard or deep.")
+        if mode == "standard":
+            from misaka.core.research.modes import STANDARD
+            raw = {**STANDARD, **raw}
     value = raw.get("max_depth", DEFAULT_LIMITS["max_depth"])
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError("max_depth must be an integer")  # noqa: TRY004
@@ -525,6 +557,14 @@ def normalize_limits(raw=None):
         "max_revisions": _bounded_int(raw, "max_revisions", 0, 6),
         "max_nodes": _bounded_int(raw, "max_nodes", 1, MAX_NODES_CEILING),
     }
+    if mode is not None:
+        result["mode"] = mode
+        if mode == "standard":
+            conflicts = [key for key in ("max_depth", "max_nodes", "max_followups", "max_revisions", "parallel")
+                         if result[key] > STANDARD[key]]
+            if conflicts:
+                raise ValueError("Standard research cannot expand " + ", ".join(conflicts)
+                                 + ". Use --mode deep to enable a research graph.")
     if "plan_approval" in raw:
         if not isinstance(raw["plan_approval"], bool):
             raise ValueError("plan_approval must be a boolean")
@@ -533,6 +573,11 @@ def normalize_limits(raw=None):
         if not isinstance(raw["diagnostics"], bool):
             raise ValueError("diagnostics must be a boolean")
         result["diagnostics"] = raw["diagnostics"]
+    if raw.get("output_language") is not None:
+        language = raw["output_language"]
+        if language not in ("zh-CN", "en", "ja"):
+            raise ValueError("Output language must be zh-CN, en or ja.")
+        result["output_language"] = language
     if raw.get("context_threshold") is not None:
         threshold = raw["context_threshold"]
         if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
@@ -791,18 +836,30 @@ def run_path(run, name):
     return os.path.join("final", f"{run['id']}-{_artifact_name(name)}")
 
 
-def create(con, *, workspace, question, limits=None, token_start=0, origin_session=None):
+def create(con, *, workspace, question, limits=None, token_start=0, origin_session=None, from_run=None,
+           reserved_id=None):
     workspace = os.path.realpath(os.path.expanduser(str(workspace or "")))
     if not os.path.isdir(workspace):
         raise ValueError(f"A research run needs an existing project folder: {workspace}")
     question = str(question or "").strip()
-    if len(question) < 2:
+    if not from_run and len(question) < 2:
         raise ValueError("The research question cannot be empty.")
     init(con)
     now = int(time.time())
-    run_id = "r_" + secrets.token_hex(5)
+    if reserved_id is not None and not re.fullmatch(r"r_[0-9a-f]{10,32}", reserved_id):
+        raise ValueError("Invalid reserved research id.")
+    run_id = reserved_id or "r_" + secrets.token_hex(5)
     spec = normalize_limits(limits)
     with task_store.write_txn(con):
+        if from_run is not None:
+            from misaka.core.research import modes
+
+            if spec.get("mode") != "deep":
+                raise ValueError("A linked research run requires deep mode.")
+            previous, source = modes.prior_report(con, from_run, workspace)
+            question = question or previous["question"]
+            if len(question) < 2:
+                raise ValueError("The research question cannot be empty.")
         con.execute(
             "INSERT INTO research_runs "
             "(id,workspace,question,phase,status,limits_json,token_start,origin_session,created_at,updated_at) "
@@ -819,6 +876,10 @@ def create(con, *, workspace, question, limits=None, token_start=0, origin_sessi
 {question}
 """)
         create_node(con, run_id, question=question, parents=())
+        if from_run is not None:
+            register_file(con, run_id, "prior_report", f"Previous report · {from_run}",
+                          source["path"], sha256=source["sha256"],
+                          metadata={"from_run": from_run, "original_artifact": source["id"]})
     return get(con, run_id)
 
 
@@ -859,9 +920,13 @@ def listing(con, *, workspace=None):
 
 
 def limits(run):
+    raw = None
     try:
-        return normalize_limits(json.loads(run["limits_json"]))
-    except (TypeError, ValueError):
+        raw = json.loads(run["limits_json"])
+        return normalize_limits(raw)
+    except (AttributeError, TypeError, ValueError) as exc:
+        if isinstance(raw, dict) and "mode" in raw:
+            raise ValueError("Saved Research mode or limits are invalid. Restore the original limits before resuming.") from exc
         return dict(DEFAULT_LIMITS)
 
 
@@ -911,6 +976,9 @@ def update_limits(con, run_id, changes):
             raise ValueError(f"Research run not found: {run_id}")
         if run["status"] == "done":
             raise ValueError(f"Research run {run_id} is done; its limits no longer matter.")
+        from misaka.core.research import modes
+        if modes.pending(con, run):
+            raise ValueError("Finish the pending research decision before changing its limits.")
         before = limits(run)
         after = normalize_limits({**json.loads(run["limits_json"] or "{}"), **changes})
         inquiries = graph.snapshot(con, run_id).nodes("inquiry")
@@ -1053,11 +1121,17 @@ def prior_window_runs(con, run_id, roots):
 
 
 def request_stop(con, run_id):
-    con.execute(
-        "UPDATE research_runs SET stop_requested=1,status='stopping',updated_at=? "
-        "WHERE id=? AND status IN ('active','waiting_input','stopping')",
-        (int(time.time()), run_id),
-    )
+    from misaka.core.research import modes
+
+    with task_store.write_txn(con):
+        current = get(con, run_id)
+        if current and current["status"] == "waiting_input":
+            modes.renew_pending(con, current, "stop")
+        con.execute(
+            "UPDATE research_runs SET stop_requested=1,status='stopping',updated_at=? "
+            "WHERE id=? AND status IN ('active','waiting_input','stopping')",
+            (int(time.time()), run_id),
+        )
 
 
 def close(con, run_id, session_id):
@@ -1065,11 +1139,28 @@ def close(con, run_id, session_id):
     longer returns it, so its notice stops standing there, and its cards' notices stop going there.
     A resume binds the resuming window again (``workflow.run``). False when it was not that
     conversation's paused run."""
+    with task_store.write_txn(con):
+        changed = con.execute(
+            "UPDATE research_runs SET origin_session=NULL,updated_at=? "
+            "WHERE id=? AND origin_session=? AND status IN ('stopped','failed')",
+            (int(time.time()), run_id, session_id),
+        ).rowcount == 1
+        if changed:
+            from misaka.core.research import modes
+
+            modes.renew_pending(con, get(con, run_id), "close")
+            con.execute("INSERT INTO events(task_id,kind,run_id,created_at) VALUES(?,?,?,?)",
+                        (run_id, "research_conversation_closed", run_id, int(time.time())))
+        return changed
+
+
+def explicitly_closed(con, run_id):
+    """A shell run can also have no origin. Only an explicit close silences its prompt."""
     return con.execute(
-        "UPDATE research_runs SET origin_session=NULL,updated_at=? "
-        "WHERE id=? AND origin_session=? AND status IN ('stopped','failed')",
-        (int(time.time()), run_id, session_id),
-    ).rowcount == 1
+        "SELECT 1 FROM research_runs r WHERE r.id=? AND r.origin_session IS NULL "
+        "AND EXISTS (SELECT 1 FROM events WHERE task_id=r.id AND kind='research_conversation_closed')",
+        (run_id,),
+    ).fetchone() is not None
 
 
 def resume(con, run_id, *, driver_lock=None, clarification=""):
@@ -1085,16 +1176,27 @@ def _resume(con, run_id, *, driver_lock, clarification):
         raise ValueError(f"Research run not found: {run_id}")
     if current["status"] == "done":
         raise ValueError(f"Research run {run_id} is done; start a new run instead of resuming it.")
+    if current["status"] == "revoked" or current.get("phase") == "withdrawn":
+        raise ValueError(f"Research run {run_id} has been revoked; its authorization cannot be resumed.")
     if (current["driver_lock"] and current["driver_lock"] != driver_lock
             and (current["driver_expires"] is None or current["driver_expires"] >= time.time())):
         raise ValueError(f"Research run {run_id} is already being driven by another process.")
+    from misaka.core.research import modes
+    if modes.pending(con, current):
+        raise ValueError("This run needs an explicit --choice deep or finish with its --request-id.")
     if clarification:
-        n = len(artifacts(con, run_id, kind="clarification")) + 1
-        write_text(con, run_id, "clarification", f"User clarification {n}",
-                   run_path(current, f"clarification-{n}.md"), clarification + "\n")
-        con.execute("UPDATE research_runs SET question=question||? WHERE id=?",
-                    (f"\n\nUser clarification: {clarification}", run_id))
-    manual_approval = keeps_manual_approval(current)
+        existing = artifacts(con, run_id, kind="clarification")
+        suffix = f"\n\nUser clarification: {clarification}"
+        # A handoff receipt can time out after this transaction committed. A subsequent
+        # question can legitimately receive the same answer and must keep its own record.
+        repeated = (existing and current["question"].endswith(suffix)
+                    and current["status"] != "waiting_input"
+                    and not any(n["status"] == "waiting_input" for n in nodes(con, run_id)))
+        if not repeated:
+            n = len(existing) + 1
+            write_text(con, run_id, "clarification", f"User clarification {n}",
+                       run_path(current, f"clarification-{n}.md"), clarification + "\n")
+            con.execute("UPDATE research_runs SET question=question||? WHERE id=?", (suffix, run_id))
     for branch in nodes(con, run_id):
         nid = branch["id"]
         saved = current_plan(con, run_id, nid)
@@ -1102,7 +1204,7 @@ def _resume(con, run_id, *, driver_lock, clarification):
         if previous and previous["payload"].get("status") == "clarify":
             delete_action(con, run_id, nid, plan_key(round))
         elif (
-            branch["status"] == "planning" and manual_approval
+            branch["status"] in {"planning", "failed"} and plan_requires_approval(current, saved)
             and plan_pending_approval(con, run_id, nid, current=saved, planning=True)
         ):
             con.execute(
@@ -1222,7 +1324,10 @@ def _drift_after_declaration(con, task_id, generation):
     declared again since (todo._redeclare_if_done) is not reopened for the older finding."""
     drift = con.execute("SELECT max(id) FROM events WHERE task_id=? AND kind='research_artifact_drift' "
                         "AND generation=?", (task_id, generation)).fetchone()[0]
-    declared = con.execute("SELECT max(id) FROM events WHERE task_id=? AND kind='submitted' AND generation=?",
+    # A halted card can regain the exact submitted bytes. A successful digest check
+    # with the results restored also clears the old drift for resume.
+    declared = con.execute("SELECT max(id) FROM events WHERE task_id=? AND generation=? "
+                           "AND kind IN ('submitted','research_v2_settled','research_submission_verified')",
                            (task_id, generation)).fetchone()[0]
     return drift is not None and (declared is None or drift > declared)
 
@@ -1425,25 +1530,30 @@ def set_fork_entry(con, node_id, entry):
                 (entry, int(time.time()), node_id))
 
 
-def add_issue(con, run_id, *, node, task_id, round, origin, kind, question, rationale, priority=0):
+def add_issue(con, run_id, *, node, task_id, round, origin, kind, question, rationale, priority=0, meta=None):
     """One issue a review card raised: a red-team issue (``origin='critique'``) or a divergence
-    proposal (``origin='divergence'``). Only an exact repeat inside the same card's same round,
-    case and whitespace aside, is the same issue: the same question from another card or another
-    node is its own, answered by its own Last Order, and one a reviewer raises again in a later
-    round is answered again -- matched against the earlier round, it was folded into an issue
-    already answered and the round looked clean (2026-10-01). Semantic judgement is Last Order's,
-    never a match here."""
+    proposal (``origin='divergence'``), or a substantive member objection (``origin='member_objection'``).
+    Only an exact repeat inside the same card's same round, case and whitespace aside, is the same
+    issue: the same question from another card or another node is its own, answered by its own Last
+    Order, and one a reviewer raises again in a later round is answered again -- matched against the
+    earlier round, it was folded into an issue already answered and the round looked clean
+    (2026-10-01). Semantic judgement is Last Order's, never a match here."""
     question = str(question or "").strip()
     if not question:
         return None
     normalized = " ".join(question.casefold().split())
     for found in graph.snapshot(con, run_id).nodes("issue"):
         if (found.attrs["task_id"] == task_id and found.attrs["round"] == int(round)
+                and found.attrs.get("origin") == origin
+                and (origin != "member_objection" or (found.attrs.get("rationale") == rationale
+                     and found.attrs.get("demonstrated_error") == (meta or {}).get("demonstrated_error")))
                 and " ".join(found.attrs["question"].casefold().split()) == normalized):
             return found.id
     attrs = {"task_id": task_id, "round": int(round), "origin": origin, "kind": str(kind or "unclassified"),
              "question": question, "rationale": str(rationale or ""), "priority": int(priority or 0),
              "disposition": None, "reason": None, "created_at": int(time.time())}
+    if meta:
+        attrs.update(meta)
 
     def add(change):
         issue_id = change.add_node("issue", attrs, id="i_" + secrets.token_hex(5))
@@ -1492,17 +1602,28 @@ def issue(con, issue_id):
     return _issue_row(snap, run_id, found) if found is not None and found.kind == "issue" else None
 
 
-def dispose(con, issue_id, disposition, *, option=None, covered_by=None, reason=None):
+def dispose(con, issue_id, disposition, *, option=None, covered_by=None, reason=None,
+            answer=None, correction=None, plan_ref=None, decision_id=None):
     """What Last Order did with one issue. Recorded from her accepted command, never inferred:
     ``option`` is the option that takes the issue up -- a ``branch`` issue's own, or the option
     waiting to be opened that a ``covered`` one falls under -- ``covered_by`` the node that already
-    pursues a ``covered`` one."""
+    pursues a ``covered`` one. Member objections additionally carry distinct ``answer``,
+    ``correction``, optional ``plan_ref``, and optional ``decision_id`` fields."""
     run_id = graph.locate(con, issue_id)
     if run_id is None:
         return
+    updates = {"disposition": disposition, "reason": reason}
+    if answer is not None:
+        updates["answer"] = answer
+    if correction is not None:
+        updates["correction"] = correction
+    if plan_ref is not None:
+        updates["plan_ref"] = plan_ref
+    if decision_id is not None:
+        updates["decision_id"] = decision_id
 
     def record(change):
-        change.update(issue_id, {"disposition": disposition, "reason": reason})
+        change.update(issue_id, updates)
         for kind, target in (("becomes", option), ("covered_by", covered_by)):
             for edge in change.view.out_edges(issue_id, kind):
                 change.retire(edge.id)
@@ -1510,7 +1631,256 @@ def dispose(con, issue_id, disposition, *, option=None, covered_by=None, reason=
                 change.add_edge(kind, issue_id, target)
 
     _commit(con, run_id, "dispose", {"issue": issue_id, "disposition": disposition, "option": option,
-                                     "covered_by": covered_by, "reason": reason}, record)
+                                     "covered_by": covered_by, "reason": reason,
+                                     **({"answer": answer} if answer is not None else {}),
+                                     **({"correction": correction} if correction is not None else {}),
+                                     **({"plan_ref": plan_ref} if plan_ref is not None else {}),
+                                     **({"decision_id": decision_id} if decision_id is not None else {})}, record)
+
+
+def member_objections(con, run_id, *, node_id=None, unresolved_only=False):
+    """Substantive member objections recorded on this run (or node)."""
+    rows = issues(con, run_id, node_id=node_id, origin="member_objection")
+    if unresolved_only:
+        rows = [row for row in rows if row.get("disposition") is None]
+    return rows
+
+
+def _matches_objection_card(card, target, objection_round, original_task_id, *, reassign=False, original_assignee=None):
+    """Match a plan_ref target against a completed later-round card.
+
+    Rejects all same-round and earlier-round cards. Prefixed ``r<round>/<local_id>`` and exact
+    task IDs match any round strictly after ``objection_round``; bare ``local_id`` references
+    match only the exact next round (``objection_round + 1``).
+    """
+    if not target or card["status"] != "done":
+        return False
+    base_round = int(objection_round or 1)
+    card_round = int(card["round"] or 1)
+    if card_round <= base_round:
+        return False
+    local_id = card["local_id"] or ""
+    if target == card["id"]:
+        matched = True
+    elif local_id.startswith(f"r{card_round}/"):
+        matched = target == local_id or (
+            card_round == base_round + 1 and target == local_id[len(f"r{card_round}/"):]
+        )
+    else:
+        matched = card_round == base_round + 1 and target == local_id
+    if not matched:
+        return False
+    return not reassign or card["assignee"] != original_assignee
+
+
+def _card_dependencies(card):
+    """Parse a research_cards row's depends_json list safely."""
+    try:
+        deps = json.loads(card["depends_json"] or "[]")
+    except (TypeError, ValueError, KeyError, IndexError):
+        return []
+    return [str(dep) for dep in deps if str(dep).strip()] if isinstance(deps, list) else []
+
+
+def dynamic_plan_trace(con, run_id):
+    """Trace every member objection from finding -> disposition -> executed cards/branch decision -> manuscript."""
+    objections = member_objections(con, run_id)
+    if not objections:
+        return []
+    all_cards = tasks(con, run_id, kind="research")
+    all_decisions = decisions(con, run_id)
+    all_options = {d["id"]: options(con, run_id, decision_id=d["id"]) for d in all_decisions}
+    traces = []
+    for row in objections:
+        node_cards = [c for c in all_cards if c["branch_id"] == row["branch_id"]]
+        original = next((c for c in node_cards if c["id"] == row["task_id"]), None)
+        target = (row.get("plan_ref") or "").strip()
+        disp = row.get("disposition")
+        executed = []
+        if disp in {"supplement_evidence", "reassign"} and target:
+            base_round = int(row["round"] or 1)
+            matched = [
+                c for c in node_cards
+                if _matches_objection_card(
+                    c, target, base_round, row["task_id"],
+                    reassign=(disp == "reassign"),
+                    original_assignee=original["assignee"] if original else None,
+                )
+            ]
+            # Include direct dependent cards only after they finish in a later round.
+            matched_ids = {c["id"] for c in matched}
+            matched_locals = {c["local_id"] for c in matched if c["local_id"]}
+            for c in node_cards:
+                if c["id"] in matched_ids or c["status"] != "done" or int(c["round"] or 1) <= base_round:
+                    continue
+                deps = set(_card_dependencies(c))
+                if deps & (matched_ids | matched_locals):
+                    matched.append(c)
+            executed = [
+                {
+                    "task_id": c["id"],
+                    "local_id": c["local_id"] or "",
+                    "round": int(c["round"] or 1),
+                    "assignee": c["assignee"],
+                    "status": c["status"],
+                    "dependencies": _card_dependencies(c),
+                }
+                for c in matched
+            ]
+        dec_id = (row.get("decision_id") or (target if disp == "branch" else "") or "").strip()
+        branch_nodes = []
+        if disp == "branch" and dec_id:
+            branch_nodes = [
+                {"option_id": o["id"], "label": o["label"], "node_id": o["node_id"]}
+                for o in all_options.get(dec_id, ())
+            ]
+        traces.append({
+            "issue": row["id"],
+            "node": row["branch_id"],
+            "card": row["task_id"],
+            "finding_id": row.get("finding_id") or "",
+            "claim": row["question"],
+            "evidence": row.get("evidence", ""),
+            "impact": row.get("impact", ""),
+            "minimal_check": row.get("minimal_check", ""),
+            "change_condition": row.get("change_condition", ""),
+            "demonstrated_error": bool(row.get("demonstrated_error", False)),
+            "late": bool(row.get("late", False)),
+            "answer": row.get("answer", ""),
+            "disposition": disp,
+            "correction": row.get("correction", ""),
+            "reason": row.get("reason", ""),
+            "plan_ref": target,
+            "decision_id": dec_id,
+            "executed_cards": executed,
+            "branch_nodes": branch_nodes,
+        })
+    return traces
+
+
+def pending_objection_commitments(con, run_id, *, node_id=None, before_round=None):
+    """Unresolved supplement_evidence/reassign commitments that still lack a completed matching card."""
+    all_cards = tasks(con, run_id, kind="research", node_id=node_id)
+    pending = []
+    for row in member_objections(con, run_id, node_id=node_id):
+        disp = row.get("disposition")
+        if disp not in {"supplement_evidence", "reassign"}:
+            continue
+        base_round = int(row["round"] or 1)
+        if before_round is not None and base_round >= int(before_round):
+            continue
+        node_cards = [c for c in all_cards if c["branch_id"] == row["branch_id"]]
+        original = next((c for c in node_cards if c["id"] == row["task_id"]), None)
+        target = (row.get("plan_ref") or "").strip()
+        if not original or not any(
+            _matches_objection_card(
+                c, target, base_round, row["task_id"],
+                reassign=(disp == "reassign"), original_assignee=original["assignee"],
+            )
+            for c in node_cards
+        ):
+            pending.append({**row, "original_assignee": original["assignee"] if original else ""})
+    return pending
+
+
+def validate_objection_plan_commitments(con, run_id, node_id, round, task_specs, *, existing_cards=()):
+    """Verify a follow-up plan or plan change satisfies all committed objection targets and assignees."""
+    commitments = pending_objection_commitments(con, run_id, node_id=node_id, before_round=round)
+    if not commitments:
+        return
+    plan_round = int(round or 1)
+    by_local = {}
+    for spec in task_specs or ():
+        raw_lid = str(spec.get("local_id") or "").strip()
+        if not raw_lid:
+            continue
+        by_local[raw_lid] = spec
+        if plan_round > 1 and not raw_lid.startswith(f"r{plan_round}/"):
+            by_local[f"r{plan_round}/{raw_lid}"] = spec
+        elif plan_round > 1 and raw_lid.startswith(f"r{plan_round}/"):
+            by_local.setdefault(raw_lid[len(f"r{plan_round}/"):], spec)
+    id_to_local = {}
+    for card in existing_cards or ():
+        lid = str(card["local_id"] or "").strip()
+        if lid:
+            id_to_local[card["id"]] = lid
+    for row in commitments:
+        target = (row.get("plan_ref") or "").strip()
+        disp = row["disposition"]
+        base_round = int(row["round"] or 1)
+        matched = None
+        if target in id_to_local:
+            matched = by_local.get(id_to_local[target])
+        elif target.startswith(f"r{plan_round}/"):
+            matched = by_local.get(target)
+        elif plan_round == base_round + 1:
+            matched = by_local.get(target)
+        if matched is None:
+            raise ValueError(
+                f"Plan for round {plan_round} omits committed {disp} target {target!r} "
+                f"required by objection {row['id']} on card {row['task_id']}."
+            )
+        original_assignee = row.get("original_assignee") or ""
+        if disp == "reassign" and original_assignee and matched.get("assignee") == original_assignee:
+            raise ValueError(
+                f"Objection {row['id']} requires reassigning {target!r} to a different researcher "
+                f"than {original_assignee}; got {matched.get('assignee')!r}."
+            )
+
+
+def member_objection_blockers(con, run_id):
+    """Only an answered objection and a completed requested check or branch decision can clear delivery."""
+    blockers = []
+    for row in member_objections(con, run_id):
+        disp = row.get("disposition")
+        if (disp not in MEMBER_OBJECTION_DISPOSITIONS or not (row.get("answer") or "").strip()
+                or not (row.get("reason") or "").strip()):
+            blockers.append({
+                "code": "member_objection_unresolved",
+                "issue_id": row["id"],
+                "node_id": row["branch_id"],
+                "task_id": row["task_id"],
+                "message": f"Member objection {row['id']} on card {row['task_id']} has no coordinator disposition.",
+            })
+        elif row.get("demonstrated_error") and not (row.get("correction") or "").strip():
+            blockers.append({
+                "code": "demonstrated_error_declined",
+                "issue_id": row["id"],
+                "node_id": row["branch_id"],
+                "task_id": row["task_id"],
+                "message": f"Member objection {row['id']} demonstrates an error and cannot be excused by declining investigation.",
+            })
+        elif (row.get("late") or disp == "correct") and not (row.get("correction") or "").strip():
+            blockers.append({
+                "code": "late_counterevidence_uncorrected",
+                "issue_id": row["id"],
+                "node_id": row["branch_id"],
+                "task_id": row["task_id"],
+                "message": f"Late counterevidence objection {row['id']} requires an explicit correction before final delivery.",
+            })
+        if disp in {"supplement_evidence", "reassign"}:
+            # A plan reference alone cannot create, approve, or finish a card.
+            cards = tasks(con, run_id, node_id=row["branch_id"], kind="research")
+            original = next((c for c in cards if c["id"] == row["task_id"]), None)
+            target = (row.get("plan_ref") or "").strip()
+            if not original or not any(
+                _matches_objection_card(
+                    c, target, row["round"], row["task_id"],
+                    reassign=(disp == "reassign"), original_assignee=original["assignee"],
+                )
+                for c in cards
+            ):
+                blockers.append({"code": "member_objection_check_missing", "issue_id": row["id"],
+                                 "node_id": row["branch_id"], "task_id": row["task_id"],
+                                 "message": f"Objection {row['id']} has no matching completed follow-up card."})
+        elif disp == "branch":
+            dec_id = (row.get("decision_id") or row.get("plan_ref") or "").strip()
+            known = {d["id"] for d in decisions(con, run_id, node_id=row["branch_id"])}
+            if not dec_id or dec_id not in known:
+                blockers.append({"code": "member_objection_branch_missing", "issue_id": row["id"],
+                                 "node_id": row["branch_id"], "task_id": row["task_id"],
+                                 "message": f"Objection {row['id']} requested a branch without a recorded decision."})
+    return blockers
 
 
 def destination(issue):
@@ -1951,6 +2321,20 @@ def plan_change_key(round):
     return f"cards:{int(round)}"
 
 
+def changed_tasks(tasks, changes):
+    """A round's tasks as Last Order changed them while its cards ran, change by change."""
+    by_id = {task["local_id"]: dict(task) for task in tasks}
+    for change in changes:
+        for item in change["cancel"]:
+            by_id.pop(item["local_id"], None)
+        for item in change["reassign"]:
+            if item["local_id"] in by_id:
+                by_id[item["local_id"]].update(assignee=item["assignee"], assignee_reason=item["assignee_reason"])
+        for task in change["add"]:
+            by_id[task["local_id"]] = task
+    return list(by_id.values())
+
+
 def plan_changes(con, run_id, node_id, round):
     """The changes Last Order made to a round's cards while they ran, oldest first."""
     return [row["payload"] for row in actions(con, run_id, node_id, plan_change_key(round) + ":")]
@@ -2015,6 +2399,11 @@ def dispose_key(round):
     return f"dispose:{int(round)}"
 
 
+def objection_dispose_key(round):
+    """The action key of Last Order's dispositions for member objections in round ``round``."""
+    return f"objection_dispose:{int(round)}"
+
+
 def gaps_key(version):
     """The action key of Last Order's answer to the divergence review of version ``version``."""
     return f"gaps:{int(version)}"
@@ -2068,6 +2457,12 @@ def plan_started(con, run_id, node_id, *, current=None):
     return bool(plan and start and start["payload"].get("plan_tool_call_id") == plan["tool_call_id"])
 
 
+def plan_requires_approval(run, current):
+    """A changed question needs consent even when subsequent card assignment is automatic."""
+    _, plan = current
+    return keeps_manual_approval(run) or bool(plan and plan["payload"].get("reframed_question"))
+
+
 def plan_pending_approval(con, run_id, node_id, *, current, planning=False):
     """A ready plan without a decision. Legacy planning rows must not have submitted cards."""
     round, plan = current
@@ -2075,10 +2470,22 @@ def plan_pending_approval(con, run_id, node_id, *, current, planning=False):
         return False
     if plan_started(con, run_id, node_id, current=current) or skipped(con, run_id, node_id):
         return False
-    return not planning or con.execute(
+    if not planning or action(con, run_id, node_id, start_key(round)) or plan["payload"].get("reframed_question"):
+        return True
+    submitted = con.execute(
         "SELECT 1 FROM research_cards WHERE run_id=? AND branch_id=? AND kind='research' AND round=? LIMIT 1",
         (run_id, node_id, round),
-    ).fetchone() is None
+    ).fetchone()
+    if not submitted:
+        # A cancellation can remove the last card and its link. The live change
+        # journal still distinguishes a wholly cancelled round from an unstarted plan.
+        changes = plan_changes(con, run_id, node_id, round)
+        original = plan["payload"].get("tasks") or []
+        if not original or not changes or changed_tasks(original, changes):
+            return True
+    # Cards are evidence for a legacy dispatch only if there is one version of this round.
+    key = plan_key(round)
+    return sum(entry.key == key for entry in graph.entries(con, run_id, scope=node_id, key_prefix=key)) != 1
 
 
 def reframe(con, run_id, node, question):
@@ -2185,8 +2592,8 @@ def frozen_refusal(target):
     """Why a file tool may not write ``target``, or None: a file the workflow wrote and froze for
     a run that is not over -- a node's plan, context and conclusions, the run's survey and report
     draft. A hand edit fails the integrity check of the phase that reads it next; a draft edited
-    during its final review failed a whole run that way (B126). A card's deliverable is registered
-    with its card and stays its Sister's to change, and a finished run's files are anyone's."""
+    during its final review failed a whole run that way (B126). Prior review files are versioned.
+    A new review on the same card must not change the preceding review."""
     from misaka.config import CFG, home
 
     try:
@@ -2197,13 +2604,19 @@ def frozen_refusal(target):
         wanted = home.fold(str(Path(target).resolve()))
         row = next((found for found in con.execute(
             "SELECT a.kind, a.run_id, a.path FROM research_artifacts a JOIN research_runs r ON r.id=a.run_id "
-            "WHERE a.task_id IS NULL AND r.status!='done'") if home.fold(found["path"]) == wanted), None)
+            "WHERE (a.task_id IS NULL OR a.kind IN ('critique','divergence')) AND r.status!='done'")
+            if home.fold(found["path"]) == wanted and (
+                found["kind"] not in ("critique","divergence")
+                or version_of(found["path"], found["kind"] + ".md") is not None)), None)
     except sqlite3.OperationalError:
         return None
     finally:
         con.close()
     if row is None:
         return None
+    if row["kind"] in ("critique", "divergence"):
+        return (f"This review was accepted by research run {row['run_id']}. "
+                "Save a new review at the versioned path in the current assignment.")
     return (f"{target} is the {row['kind']} research run {row['run_id']} saved and froze: an edit here fails "
             "the integrity check of the phase that reads it next. What it should say goes through the phase "
             "that writes it -- a conclusion is revised in the node's next synthesis, the report draft in the "
@@ -2242,7 +2655,7 @@ def recover_publications(con, run):
     from misaka.core.research import publication
 
     root = Path(run["workspace"])
-    paths = {Path(row["path"]) for row in artifacts(con, run["id"])}
+    paths = {Path(row["path"]) for row in artifacts(con, run["id"]) if row["kind"] != "prior_report"}
     for branch in nodes(con, run["id"]):
         for journal in (root / node_dir(branch["id"])).glob(".*.research-publish.json"):
             paths.add(journal.with_name(journal.name[1:-len(".research-publish.json")]))
@@ -2266,12 +2679,15 @@ def read_artifact(con, artifact_id):
 
 
 def summary(con, run_id):
+    from misaka.core.research import modes
+
     run = get(con, run_id)
     if not run:
         return None
     return {
         "id": run["id"], "workspace": run["workspace"], "phase": run["phase"],
         "status": run["status"], "wave": run["wave"], "limits": limits(run),
+        "mode": modes.mode(run), "quality": modes.quality(con, run), "from_run": modes.previous_id(con, run),
         "tasks": task_count(con, run_id), "nodes": len(nodes(con, run_id)),
         "undisposed_issues": sum(1 for row in issues(con, run_id) if row["disposition"] is None),
         "pending_options": len(pending_options(con, run_id)),

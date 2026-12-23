@@ -1,9 +1,9 @@
 """Live, read-only research navigation for Last Order and Sisters."""
 import asyncio
+import json
 import os
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -15,17 +15,16 @@ from misaka.config import CFG
 from misaka.core.extensions.types import ToolDefinition
 from misaka.core.platform import tasks as task_store
 from misaka.core.platform.prompt_guard import untrusted
-from misaka.core.research import ledger, runs, views
-from misaka.core.tools.truncate import TruncationOptions, formatSize, truncateHead
+from misaka.core.research import ledger, navigation, runs, views
 
-WORKSPACE_VIEW_MAX_BYTES = 200 * 1024
+WORKSPACE_VIEW_MAX_BYTES = 8 * 1024
 
 
 def _text(value):
     return {"content": [{"type": "text", "text": value}], "details": {}}
 
 
-def register(harn):
+def register(harn, *, reader_task_id=None):
     class Params(BaseModel):
         view: Literal["run", "graph", "workspace", "issues", "findings"] = Field(
             "run", description=("Information to return: graph gives every node, how it was reached, the decisions "
@@ -35,7 +34,13 @@ def register(harn):
         run_id: str | None = Field(
             None, description="Optional research-run ID; omit to inspect the latest run of the current workspace."
         )
-        node: str | None = Field(None, description="issues only: one node's issues instead of the whole run's.")
+        node: str | None = Field(None, description="Filter workspace, findings or issues by node ID.")
+        card: str | None = Field(None, description="Limit workspace or findings to one card ID.")
+        query: str | None = Field(None, max_length=250, description="Find a path, document title or ID in workspace.")
+        version: str | None = Field(None, max_length=48, description="Poll for changes since this workspace version.")
+        cursor: str | None = Field(None, max_length=80, description="Continue workspace page with the original filters.")
+        detail: bool = Field(False, description="Expand all matching file paths, paginated.")
+        finding_id: str | None = Field(None, description="Retrieve source locations and checks for a particular finding.")
         offset: int = Field(0, ge=0, description="Findings page offset.")
         limit: int = Field(50, ge=1, le=200, description="Findings per page; a next offset is returned when more exist.")
 
@@ -60,19 +65,9 @@ def register(harn):
             return _text("No research run exists.")
         if params.view == "workspace":
             tree = workspace_index.outline(con, workspace=workspace, run_id=run["id"], research_store=runs)
-            stamp = datetime.now(UTC).isoformat(timespec="seconds")
-            truncation = truncateHead(workspace_index.render(tree),
-                                       TruncationOptions(maxLines=2**31 - 1, maxBytes=WORKSPACE_VIEW_MAX_BYTES))
-            text = truncation.content
-            if truncation.truncated:
-                text += (f"\n\n[{formatSize(WORKSPACE_VIEW_MAX_BYTES)} limit reached: {truncation.outputLines} of "
-                         f"{truncation.totalLines} index lines shown. Narrow the question instead of re-reading: "
-                         "doc_list / doc_find for materials, find / grep under a card's folder for its outputs; "
-                         "the run, issues and findings views stay small.]")
-            result = _text(f"Research workspace snapshot at {stamp}; query again for current state.\n"
-                           + untrusted("research-workspace", text))
-            result["details"] = {"truncated": truncation.truncated, "total_lines": truncation.totalLines}
-            return result
+            tree = navigation.filtered(tree, con, run, params)
+            text = navigation.expanded(tree) if params.detail else workspace_index.render(tree)
+            return navigation.page(run["id"], text, params)
         if params.view == "run":
             value = runs.summary(con, run["id"])
             return _text("\n".join(f"{k}: {v}" for k, v in value.items()))
@@ -84,9 +79,24 @@ def register(harn):
             return _text(untrusted("research-issues", "\n".join(
                 f"{r['id']} node {r['branch_id']} round {r['round']} [{r['origin']}/{r['kind']}] "
                 f"→ {r['disposition'] or 'undisposed'}" + (f" ({runs.destination(r)})" if runs.destination(r) else "")
-                + f": {r['question']} — {r['rationale']}" + (f" | Last Order: {r['reason']}" if r["reason"] else "")
+                + f": {r['question']} — {r['rationale']}"
+                + (f" | Answer: {r['answer']}" if r.get("answer") else "")
+                + (f" | Correction: {r['correction']}" if r.get("correction") else "")
+                + (f" | Plan ref: {r['plan_ref']}" if r.get("plan_ref") else "")
+                + (f" | Last Order: {r['reason']}" if r["reason"] else "")
                 for r in rows) or "(empty)"))
-        rows = ledger.findings(con, run["id"], limit=params.limit + 1, offset=params.offset)
+        if params.finding_id:
+            from misaka.core.research import verification
+            detail = verification.finding_detail(con, run, params.finding_id, reader_task_id=reader_task_id)
+            if (not detail or (params.node and detail["branch_id"] != params.node)
+                    or (params.card and detail["task_id"] != params.card)):
+                return _text("Finding not available in this scope.")
+            return _text(untrusted("research-finding", json.dumps(detail, ensure_ascii=False)))
+        rows = ledger.findings(con, run["id"], branch_id=params.node, task_id=params.card,
+                               limit=None if reader_task_id else params.limit + 1, offset=0 if reader_task_id else params.offset)
+        if reader_task_id:
+            from misaka.core.research.verification import visible_findings
+            rows = visible_findings(con, run, rows, reader_task_id)[params.offset:params.offset + params.limit + 1]
         listed = "\n".join(f"{r['id']} [{r['claim_type']}] {r['text']}" for r in rows[:params.limit])
         result = _text(untrusted("research-findings", listed) if listed else "(empty)")
         next_offset = params.offset + params.limit if len(rows) > params.limit else None
@@ -111,7 +121,7 @@ def register(harn):
         promptSnippet="Inspect live research state, material paths, and declarations",
         promptGuidelines=[
             ("For research state or file locations, use misaka_research_view(view='workspace', run_id=...) instead of a saved index. "
-             "Use returned paths verbatim; node IDs and artifact titles are not filenames. "
+             "Use query, card or node to narrow the lookup. Use cursor to continue or version to refresh. Use returned paths verbatim; node IDs and artifact titles are not filenames. "
              "Saved workspace indexes and context packets are snapshots, not live state; query again for newer artifacts.")
         ],
     ))
@@ -153,4 +163,13 @@ SESSION_KINDS = {"foreground", "dm", "card", "child", "bare", "beast"}
 
 
 def activate(spec):
+    if spec.kind in {"card", "beast", "child"} and spec.workflow_context and spec.task_id:
+        from misaka.core.research import card_drafts
+
+        def card_tools(harn):
+            register(harn, reader_task_id=spec.task_id)
+            if spec.kind == "card" and spec.card_file_scope is None and (tool := card_drafts.tool(spec.task_id)):
+                harn.registerTool(tool)
+
+        return card_tools
     return register

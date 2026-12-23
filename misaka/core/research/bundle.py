@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from misaka.core.documents import index as corpus
+from misaka.core.documents.line_ranges import split_lines
 from misaka.core.documents.workspace import SOURCE_DIRECTORY as SOURCES_DIR
 from misaka.core.documents.workspace import SOURCE_MANIFEST as MANIFEST
 from misaka.core.documents.workspace import document_file, project_file
@@ -44,12 +45,12 @@ _RUN_SEEDS = ("final", "partial")
 _STOP = r'''[^\s`'"<>\[\]()]'''
 _SEG = r'''[^\s`'"<>\[\]()/]'''
 _LOCATOR = re.compile(
-    rf"(?<=[`<])(?:{DOWNLOAD_DIR_NAME}|nodes|final|cards)/[^`<>\n]+(?=[`>])"
+    rf"(?<=[`<])(?:{DOWNLOAD_DIR_NAME}|{SOURCES_DIR}|nodes|final|cards)/[^`<>\n]+(?=[`>])"
     rf"|doc:[0-9a-f]{{8,64}}(?:#p\d+)?"
     rf"|https?://{_STOP}+"
-    rf"|(?<![\w/.\-])(?:{DOWNLOAD_DIR_NAME}|nodes|final|cards)/{_STOP}+"
+    rf"|(?<![\w/.\-])(?:{DOWNLOAD_DIR_NAME}|{SOURCES_DIR}|nodes|final|cards)/{_STOP}+"
     rf"|(?<![\w:.])/(?:{_SEG}+/)+{_SEG}+"
-    + (rf"|(?<![\w/\\.\-])(?:{DOWNLOAD_DIR_NAME}|nodes|final|cards)\\{_STOP}+"
+    + (rf"|(?<![\w/\\.\-])(?:{DOWNLOAD_DIR_NAME}|{SOURCES_DIR}|nodes|final|cards)\\{_STOP}+"
        r'''|(?<![\w:.\\/])[A-Za-z]:[\\/](?:[^\s`'"<>\[\]()/\\]+[\\/])+[^\s`'"<>\[\]()/\\]+'''
        if os.name == "nt" else "")
 )
@@ -66,8 +67,11 @@ def _spellings(locator):
     quoted span with words after the path (`downloads/a.pdf p. 3`), the path alone, as it was read
     before quoted spans were taken whole (0.18.9 sweep)."""
     found = [locator]
-    if "%" in locator:
-        found.append(urllib.parse.unquote(locator))
+    name, span = split_lines(locator)
+    if span:
+        found.append(name)
+    if "%" in name:
+        found.append(urllib.parse.unquote(name))
     head = re.match(_STOP + "+", locator)
     if head:
         found.append(head.group(0).rstrip(".,;:!?*"))
@@ -77,7 +81,7 @@ def _spellings(locator):
 
 def locators_in(text):
     """Every source locator a text mentions, in order, once each: ``doc:<id>#p<n>``, URLs, paths
-    under downloads/, nodes/, final/ or cards/, and absolute paths (which count only when they
+    under sources/, downloads/, nodes/, final/ or cards/, and absolute paths (which count only when they
     turn out to be inside the project)."""
     out = []
     for match in _LOCATOR.finditer(text or ""):
@@ -90,14 +94,21 @@ def locators_in(text):
 def place(src, dst):
     """Put ``src`` at ``dst`` without moving it: a hard link, or a copy when the link is refused
     (another device, a filesystem without links). Returns True when it had to copy."""
+    from misaka.core.research.scope import MARKER
+
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    try:
-        os.link(src, dst)
-        return False
-    except OSError as error:
-        if (error.errno not in {errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP}
-                and getattr(error, "winerror", None) not in (1, 50)):
-            raise
+    # A managed excerpt must remain a single-link file throughout the study.
+    # Linking it into a card broke subsequent reads and revocation checks.
+    excerpt = (os.path.basename(src) in ("sources.md", "planning.md")
+               and os.path.isfile(os.path.join(os.path.dirname(src), MARKER)))
+    if not excerpt:
+        try:
+            os.link(src, dst)
+            return False
+        except OSError as error:
+            if (error.errno not in {errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP}
+                    and getattr(error, "winerror", None) not in (1, 5, 50)):
+                raise
     out = open(dst, "xb")  # noqa: SIM115 - an existing target must stay outside failure cleanup
     try:
         with out, open(src, "rb") as source:
@@ -153,7 +164,8 @@ class _Index:
         path = Path(real)
         if path.parent == Path(self.workspace, DOWNLOAD_DIR_NAME, "pages") and path.suffix == ".md":
             meta = evidence.read_provenance(real)
-            return (str(meta.get("title") or ""), str(meta.get("source_url") or meta.get("final_url") or ""))
+            if meta:
+                return (str(meta.get("title") or ""), str(meta.get("source_url") or meta.get("final_url") or ""))
         return self.titles.get(real, ("", ""))
 
     def file_inside(self, path):
@@ -183,8 +195,10 @@ class _Collector:
     def __init__(self, con, run, index):
         self.con, self.run, self.index = con, run, index
         self.sources = {}
+        self.conflicts = set()
         self.unresolved = []
         self.unlocated = []
+        self.folded = []
         self.consulted = set()
         self.seen = set()
         self.cards = {}
@@ -196,7 +210,11 @@ class _Collector:
                 self.cards[os.path.realpath(task["output_dir"])] = task
         self.digests = dict(index.digests)
         for row in runs.artifacts(con, run["id"]):
-            self.digests.setdefault(os.path.realpath(row["path"]), row["sha256"])
+            real = os.path.realpath(row["path"])
+            prior = self.digests.setdefault(real, row["sha256"])
+            if row["kind"] == "task_output" and prior != row["sha256"]:
+                # Re-indexing an edited file cannot ratify a different submitted version.
+                self.conflicts.add(real)
         for node in runs.nodes(con, run["id"]):
             self.nodes[os.path.realpath(os.path.join(index.workspace, runs.node_dir(node["id"])))] = node
 
@@ -205,7 +223,7 @@ class _Collector:
             raise ValueError("source is missing or outside the readable project material")
         actual = corpus.sha256_file(real)
         expected = self.digests.get(real)
-        if expected and actual != expected:
+        if real in self.conflicts or (expected and actual != expected):
             raise ValueError("source changed since its registered sha256; original evidence is unresolved")
         return actual
 
@@ -235,12 +253,16 @@ class _Collector:
                 return scope is None or path == output
         return True
 
-    def cite(self, locator, by, bases, *, origin=None, allowed=None):
+    def cite(self, locator, by, bases, *, origin=None, allowed=None, expected=None, original_only=False):
         real, reason = self._resolve(locator, bases, allowed=allowed)
         if real is None:
             if reason and (locator, reason, by) not in self.unresolved:
                 self.unresolved.append((locator, reason, by))
             return
+        if original_only and not corpus.under(real, os.path.join(self.index.workspace, SOURCES_DIR)):
+            return
+        if expected and self.digests.setdefault(real, expected) != expected:
+            self.conflicts.add(real)
         if real == origin:
             return real
         source = self.sources.get(real)
@@ -296,7 +318,7 @@ class _Collector:
                 self.node(node, allowed=allowed)
                 return
 
-    def scan(self, path, by, bases, *, allowed=None):
+    def scan(self, path, by, bases, *, allowed=None, originals_only=False):
         real = self.index.file_inside(path)
         if not real or not self._allowed(real, allowed) or not real.lower().endswith(_SCAN_SUFFIXES):
             return
@@ -310,7 +332,17 @@ class _Collector:
             self.unresolved.append((posix_relpath(real, self.index.workspace), str(error), by))
             return
         for locator in locators_in(text):
-            self.cite(locator, by, [*bases, os.path.dirname(real)], origin=real, allowed=allowed)
+            if originals_only:
+                # A shortened final report may no longer name this card. Carry only its
+                # explicit project-source references across, within the original read scope.
+                if not locator.replace("\\", "/").startswith(SOURCES_DIR + "/"):
+                    continue
+                if any(".." in Path(name).parts for name in _spellings(locator)):
+                    continue
+                self.cite(locator, by, [self.index.workspace], origin=real, allowed=allowed,
+                          original_only=True)
+            else:
+                self.cite(locator, by, [*bases, os.path.dirname(real)], origin=real, allowed=allowed)
 
     def card(self, task, *, allowed=None):
         scope, output = self.card_scope(task)
@@ -326,15 +358,37 @@ class _Collector:
             for claim in ledger.claims(self.con, finding["id"]):
                 if claim["source_file"]:
                     quote = f' — "{_clip(claim["quote"], 100)}"' if claim["quote"] else ""
-                    real = self.cite(claim["source_file"], by + quote, bases, allowed=allowed)
+                    real = self.cite(claim["source_file"], by + quote, bases, allowed=allowed,
+                                     expected=claim["evidence_sha"])
                     if allowed is None or real is not None:
                         where = ledger.locate(claim, self.index.workspace)
                         if where and not where.startswith("located"):
                             self.unlocated.append((claim["source_file"], where, by + quote))
+                        if where and where.startswith("located") and "[kana-folded match" in where:
+                            # Folded matches away from their cited page are already listed (and
+                            # labelled) under Quotations not where they are cited.
+                            self.folded.append((claim["source_file"], where, by + quote))
         for row in runs.artifacts(self.con, self.run["id"], task_id=task["id"]):
             if scope is None or Path(row["path"]) == output:
                 self.scan(row["path"], f"in `{posix_relpath(row['path'], self.index.workspace)}`", bases, allowed=allowed)
         self.consulted |= self.consulted_by(task, allowed=allowed)
+
+    def declared_materials(self, task):
+        """Keep original project materials even when the final author omits a card output link."""
+        allowed, output = self.card_scope(task)
+        if allowed is not None and not allowed:
+            return
+        if task["status"] == "done":
+            for row in runs.artifacts(self.con, self.run["id"], task_id=task["id"], kind="task_output"):
+                if allowed is None or Path(row["path"]) == output:
+                    self.scan(row["path"], f'by [{task["id"]}] submitted material {row["id"]}',
+                              [self.index.workspace], allowed=allowed, originals_only=True)
+        for finding in ledger.findings(self.con, self.run["id"], task_id=task["id"]):
+            for claim in ledger.claims(self.con, finding["id"]):
+                locator = claim["source_file"]
+                if locator.replace("\\", "/").startswith(SOURCES_DIR + "/") or locator.startswith("doc:"):
+                    self.cite(locator, f'by [{task["id"]}] finding {finding["id"]}', [self.index.workspace],
+                              allowed=allowed, expected=claim["evidence_sha"])
 
     def consulted_by(self, task, *, allowed=None):
         """Files a card looked at, whether or not it cited them: what its sessions fetched,
@@ -397,7 +451,8 @@ def consulted_in_session(session_file, index):
             out.add(real)
 
     try:
-        lines = Path(session_file).read_text(encoding="utf-8").split("\n")
+        from misaka.core.session_history import read_bytes
+        lines = read_bytes(session_file).decode("utf-8").split("\n")
     except (OSError, TypeError, ValueError):
         return out
     for line in lines:
@@ -530,7 +585,8 @@ def _build(collector, *, folder, manifest, sources_dir, title, products, cards=(
         return " — ".join(part for part in (f'"{_clip(title_, 120)}"' if title_ else "", url) if part)
 
     lines = [f"# Sources — {title}", "", _NOTE, "", "## Products", ""]
-    lines += [f"- `{posix_relpath(row['path'], folder)}` — {row['title']} ({row['kind']})" for row in products] \
+    lines += [f"- `{posix_relpath(row['path'], folder)}` — {row['title']} ({row['kind']}) SHA-256 {row['sha256']}"
+              for row in products] \
         or ["- (none registered)"]
     if cards:
         lines += ["", "## Cards", ""]
@@ -554,12 +610,18 @@ def _build(collector, *, folder, manifest, sources_dir, title, products, cards=(
             lines.append(f"- `{posix_relpath(source.real, folder)}`")
             lines += [f"  - cited {how}" for how in source.cited]
     consulted = sorted((r, real) for real in collector.consulted - set(collector.sources)
-                       if (r := rel(real)).split("/")[0] == DOWNLOAD_DIR_NAME)
+                       if (r := rel(real)).split("/")[0] in {DOWNLOAD_DIR_NAME, SOURCES_DIR})
     lines += ["", "## Consulted but not cited (left where they are)", ""]
     lines += [f"- `{r}`" + (f" — {detail}" if (detail := provenance(real)) else "")
               for r, real in consulted] or ["- (none)"]
     lines += ["", "## Quotations not where they are cited", ""]
     lines += [f"- `{loc}` — {where} ({by})" for loc, where, by in collector.unlocated] or ["- (none)"]
+    folded = getattr(collector, "folded", [])
+    if folded:
+        lines += ["", "## Kana-folded matches (not verbatim quotations)", "",
+                  ("Matched only after folding katakana onto hiragana; the wording shown is the page's own, "
+                   "not the query's. Check the original page before quoting it verbatim.")]
+        lines += [f"- `{loc}` — {where} ({by})" for loc, where, by in folded]
     lines += ["", "## Unresolved locators", ""]
     lines += [f"- `{loc}` — {reason}" + (f" ({by})" if by else "") for loc, reason, by in collector.unresolved] or ["- (none)"]
     text = "\n".join(lines) + "\n"
@@ -632,10 +694,49 @@ def final_bundle(con, run):
     for kind in _RUN_SEEDS:
         seeds = [row for row in products if row["kind"] == kind]
         if seeds:
+            metadata = json.loads(seeds[-1]["metadata_json"] or "{}")
+            for path, expected in metadata.get("delivery_sources", {}).items():
+                real = index.file_inside(os.path.join(index.workspace, path))
+                if real and collector.digests.setdefault(real, expected) != expected:
+                    collector.conflicts.add(real)
             collector.scan(seeds[-1]["path"], f"in `{posix_relpath(seeds[-1]['path'], index.workspace)}`",
                            [index.workspace])
             break
     for task in runs.tasks(con, run["id"]):
+        collector.declared_materials(task)
         collector.consulted |= collector.consulted_by(task)
     return _build(collector, folder=folder, manifest=prefix + MANIFEST, sources_dir=prefix + SOURCES_DIR,
                   title=f"final/ — run {run['id']}", products=products)
+
+
+def matches_delivery(run, artifact, metadata):
+    """Check the report and each delivered original against the actual files in its own bundle."""
+    root = Path(run["workspace"]).resolve()
+    folder = root / "final"
+    prefix = run["id"] + "-"
+    if artifact["sha256"] != metadata["delivered_sha256"]:
+        return False
+    required = metadata.get("delivery_sources", {})
+    try:
+        manifest = folder / (prefix + MANIFEST)
+        if not manifest.resolve().is_relative_to(root):
+            return False
+        lines = manifest.read_text(encoding="utf8").splitlines()
+        product = f"- `{Path(artifact['path']).name}` — {artifact['title']} (final) SHA-256 {artifact['sha256']}"
+        if lines.count(product) != 1:
+            return False
+        seen = set()
+        for i, line in enumerate(lines):
+            entry = _PLACED.match(line)
+            if not entry or entry["source"] not in required:
+                continue
+            name = entry["source"]
+            path = (folder / entry["placed"]).resolve()
+            if (name in seen or not path.is_relative_to(folder / (prefix + SOURCES_DIR))
+                    or f"  - sha256 {required[name]}" not in lines[i + 1:i + 3]
+                    or corpus.sha256_file(path) != required[name]):
+                return False
+            seen.add(name)
+        return seen == required.keys()
+    except (OSError, UnicodeError, ValueError):
+        return False

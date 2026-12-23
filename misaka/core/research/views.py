@@ -99,9 +99,14 @@ def proposal_premise(issue):
     return text.splitlines()[0].strip() if text else ""
 
 
+def _is_option(element):
+    """True for decision options; false for issues (including member objections carrying decision_id)."""
+    return "decision_id" in element and "origin" not in element
+
+
 def _pointer(element):
     """Where one possibility points, or None: an issue's option or node, an option's node or cover."""
-    if "decision_id" in element:
+    if _is_option(element):
         return element["node_id"] or element["covered_by"]
     return element["option_id"] or element["covered_by"]
 
@@ -271,6 +276,14 @@ def resolve_reconcile(con, run, payload):
                         f"(a node, or not_pursued with its reason); missing: {', '.join(missing)}")
     resolved = {"nodes": [], "joins": [], "not_pursued": [], "relations": [], "coverage": []}
     total = len(runs.nodes(con, run["id"]))
+    # A deep run entered via an upgrade has a specific set of first-level paths.
+    # With manual approval, the user can review a broader plan before it takes effect.
+    selected = {key for key, option in pending.items() if option.get("decision_origin") == "upgrade"}
+    if selected and total == 1 and chosen.get("plan_approval") is False:
+        extra = sorted({oid for item in payload["nodes"] for oid in item["options"]} - selected)
+        if extra:
+            problems.append(f"the first automatic expansion may open only the upgrade paths "
+                            f"{sorted(selected)}. Put other options {extra} in not_pursued with a reason")
     for position, item in enumerate(payload["nodes"], 1):
         if not item["options"]:
             problems.append(f"nodes[{position}] pursues no option; a node opened without one is a join")
@@ -430,10 +443,17 @@ def _paths(con, run, data, issues, claims):
     option of every decision (with the proposals it takes up), and each divergence proposal or branch
     issue no option took up. Red-team corrections are not possibilities and stay out."""
     options = {option["id"] for decision in data["decisions"] for option in decision["options"]}
+    decision_options = {decision["id"]: [option["id"] for option in decision["options"]] for decision in data["decisions"]}
     taken = {}
+    resolved_member_branches = set()
     for issue in issues:
         if issue["option_id"] in options:
             taken.setdefault(issue["option_id"], []).append({"issue": issue["id"], "question": issue["question"]})
+        elif (issue.get("origin") == "member_objection" and issue.get("disposition") == "branch"
+              and issue.get("decision_id") in decision_options):
+            resolved_member_branches.add(issue["id"])
+            for oid in decision_options[issue["decision_id"]]:
+                taken.setdefault(oid, []).append({"issue": issue["id"], "question": issue["question"]})
     out = []
     for node in data["nodes"]:
         entries = [{"id": option["id"], "what": "option", "text": option["label"], "premise": option["premise"],
@@ -443,6 +463,7 @@ def _paths(con, run, data, issues, claims):
         entries += [{"id": issue["id"], "what": "proposal", "text": issue["question"], "premise": proposal_premise(issue),
                      "outcome": _proposal_outcome(con, run, issue, claims)}
                     for issue in issues if issue["branch_id"] == node["id"]
+                    and issue["id"] not in resolved_member_branches
                     and not (issue["disposition"] != "covered" and issue["option_id"] in options)]
         if entries:
             out.append({"node": node["id"], "kind": node["kind"], "depth": node["depth"], "question": node["question"],
@@ -465,7 +486,7 @@ def _destinations(con, run, data, issues, claims):
 
     def describe(element_id, chain):
         element = elements[element_id]
-        if "decision_id" in element:
+        if _is_option(element):
             entry = {"id": element_id, "what": "option", "text": element["label"], "premise": element["premise"],
                      "at": decided_at.get(element["decision_id"]), "reason": element["reason"]}
         else:
@@ -483,7 +504,12 @@ def _destinations(con, run, data, issues, claims):
         return entry
 
     groups = {}
-    for element_id in [*options, *(row["id"] for row in issues)]:
+    visible_issues = [
+        row for row in issues
+        if not (row.get("origin") == "member_objection" and row.get("disposition") == "branch"
+                and row.get("decision_id") in decided_at)
+    ]
+    for element_id in [*options, *(row["id"] for row in visible_issues)]:
         chain = where(elements, element_id)
         end = chain[-1]
         groups.setdefault(end, []).append(describe(element_id, chain))
@@ -499,7 +525,7 @@ def _destinations(con, run, data, issues, claims):
         root = elements.get(end)
         if root is None:
             continue
-        if "decision_id" in root:
+        if _is_option(root):
             out["not_opened" if root["reason"] else "waiting"].append({"record": end, "members": members})
         else:
             out["undecided" if root["disposition"] is None else "not_opened"].append({"record": end, "members": members})

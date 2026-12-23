@@ -29,6 +29,14 @@ def node_identity():
     return tuple(parts) if len(parts) == 3 else None
 
 
+def _handoff_waiting_window(ctx, control):
+    """Release an idle clarification pane through its ordinary shutdown and writer drain."""
+    editor = getattr(getattr(ctx, "ui", None), "getEditorText", None)
+    if (callable(editor) and not editor() and ctx.isIdle() and not ctx.hasPendingMessages()
+            and not (control and (control.inputs or control.paused))):
+        ctx.shutdown()
+
+
 class NodePart:
     """Drives one node's routine on the window's own session, once, from session start."""
 
@@ -44,7 +52,7 @@ class NodePart:
 
     async def session_start(self, _event, _ctx):
         if self.routine is None:
-            self.routine = asyncio.create_task(self.run())
+            self.routine = asyncio.create_task(self.run(_ctx))
 
     async def session_shutdown(self, _event, _ctx):
         if self.routine is not None and not self.routine.done():
@@ -74,7 +82,7 @@ class NodePart:
              "details": {"run_id": self.run_id, **(details or {})}},
             {"deliverAs": "followUp", "triggerTurn": False})
 
-    async def run(self):
+    async def run(self, ctx=None):
         """The node's routine, then release: the window outlives it, the runner does not."""
         from misaka.core.platform import notifications
         from misaka.core.research import workflow
@@ -108,6 +116,7 @@ class NodePart:
 
         window = None
         control = None
+        waiting = False
         try:
             check_active()
             window = WindowLO(self.session, check_active, describe=lambda: node_description(con, self.node_id))
@@ -121,7 +130,9 @@ class NodePart:
                                                 progress=progress, session=self.session, owner=(run, branch))
             if isinstance(result, dict):
                 questions = "; ".join(result.get("questions") or [])
-                self.show(f"{label} needs input: {questions}. Answer with `/research resume` in the root window.")
+                waiting = result.get("reason") == "waiting_input"
+                self.show(f"{label} needs input: {questions}. If this child stays open, close it before "
+                          f"answering with `/research resume {self.run_id} YOUR_ANSWER` in the root window.")
             else:
                 self.show(f"{label}: {result}. This window stays open; ask its Last Order about what she found.")
         except asyncio.CancelledError:
@@ -143,6 +154,8 @@ class NodePart:
                     runs.release_runner(con, "research_execution", self.node_id, self.runner_key)
                 finally:
                     con.close()
+        if waiting and ctx is not None:
+            _handoff_waiting_window(ctx, control)
 
 
 def part(_spec):

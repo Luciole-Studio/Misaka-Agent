@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import ExitStack, asynccontextmanager
+from dataclasses import replace
 
 from misaka.ai.utils._output_limit import output_limit_error
 from misaka.config import home
@@ -12,7 +13,12 @@ from misaka.core.platform import budget
 from misaka.core.research.report import DRAFT_CONTRACT, FINAL_CONTRACT
 from misaka.core.session_control import for_session, wait_for_session
 from misaka.utils.async_lifecycle import settle
-from misaka.utils.values import read_field
+from misaka.utils.values import (
+    call_with_optional_second_arg,
+    maybe_await,
+    read_field,
+    signal_aborted,
+)
 
 LENGTH_CONTINUATION_OUTPUT_LIMIT = (
     "[System: Your previous response was truncated by the output length limit. Continue exactly "
@@ -32,6 +38,17 @@ def join_truncated_parts(parts):
             joined += "\n"
         joined += part
     return joined
+
+
+def truncated_text(message):
+    """Only a visible reply cut without a tool call can be continued as text."""
+    if read_field(message, "stopReason") != "length":
+        return ""
+    parts = read_field(message, "content", []) or []
+    if any(read_field(part, "type") == "toolCall" for part in parts):
+        return ""
+    text = "".join(read_field(part, "text", "") for part in parts if read_field(part, "type") == "text")
+    return text if text.strip() else ""
 
 
 def _prompt_filled_window(session, message):
@@ -94,6 +111,29 @@ async def tell(con, run, text, *, node_id=None):
         raise ValueError(f"Delivery to node {node['id']} is unconfirmed: {error or 'no answer'}. "
                          "Not sent again automatically.") from error
     return record.get("path")
+
+
+def _writing_request(context, messages, writer):
+    """Limit the last root request to prose. The normal stream and journal still own its text."""
+    from misaka.core.platform.prompt_guard import untrusted
+    from misaka.core.research.scope import managed_reopen_balance
+
+    draft = writer.draft
+    balance = managed_reopen_balance(draft.con, draft.run_id)
+    if not balance or balance[0] - balance[1] != 1:
+        return messages, None
+    entries = draft.entries()
+    base = len(entries)
+    instruction = ("Final writing request. Return the manuscript directly as plain Markdown. "
+                   "No tools, JSON or management notes. Use the available evidence and page citations. "
+                   "Preserve contrary evidence and uncertainty. Give a partial answer if necessary.")
+    if base:
+        instruction += (" Continue from the saved tail. Output only the missing text including any line breaks.\n"
+                        + untrusted("saved-tail", draft.text(entries)[-600:]))
+    context.tools = []
+    message = {"role": "custom", "customType": "research-closeout", "display": False,
+               "timestamp": 0, "content": instruction}
+    return [*messages, message], base
 
 
 class WindowLO:
@@ -182,10 +222,21 @@ class WindowLO:
         definitions = list(options.get("extra_tools", ()))
         scope = ExitStack()
         guard_hooks = None
+        draft_hooks = ExitStack()
+        stalled = False
         answer, error, final = None, None, None
+        closing_base = None
+
+        from misaka.core.research import drafts
+
+        writer = options.get("save_cut")
+        if isinstance(writer, drafts.StreamWriter):
+            draft_hooks.callback(writer.flush)
 
         def observe(event):
             nonlocal answer, error, final
+            if isinstance(writer, drafts.StreamWriter):
+                writer.observe(event)
             if read_field(event, "type") != "message_end":
                 return
             message = read_field(event, "message")
@@ -204,7 +255,8 @@ class WindowLO:
                         output_limit_error(message) if stop == "length" else f"request {stop}"
                     )
                 )
-            elif stop == "stop" and answer is None:
+            elif (stop == "stop" and answer is None
+                  and not any(read_field(part, "type") == "toolCall" for part in read_field(message, "content", []))):
                 answer = "".join(read_field(part, "text", "") for part in read_field(message, "content", [])
                                  if read_field(part, "type") == "text")
                 error = None
@@ -212,7 +264,12 @@ class WindowLO:
         unsubscribe = session.subscribe(observe)
         try:
             from misaka.core.research.planner import session_tools
-            names = [*session_tools(self), *(tool.name for tool in definitions)]
+            from misaka.core.research.tool_policy import review_readers
+
+            inherited = session_tools(self)
+            if options.get("review_only"):
+                inherited = review_readers(inherited)
+            names = [*inherited, *(tool.name for tool in definitions)]
             scope.enter_context(session.toolScope(names))
             scope.enter_context(self.publisher.snapshot(options.get("sister_catalog")))
             session.registerCustomTools(definitions)
@@ -227,6 +284,136 @@ class WindowLO:
 
                 guard_hooks = (session.agent.finishTurn, session.agent.prepareNextTurnWithContext)
                 install_guards(session, metering.allowance, no_progress_vocabulary=NO_PROGRESS_VOCABULARY)
+            from misaka.core.research.scope import SCOPE_ENV
+
+            if os.environ.get(SCOPE_ENV) and hasattr(session.agent, "finishTurn"):
+                from misaka.agent.agent_loop import truncated_tool_recovery
+                from misaka.agent.types import AgentTurnDecision
+
+                previous_cut = frozenset()
+                failed_dispatches = 0
+                previous_finish = session.agent.finishTurn
+
+                def recover(names):
+                    nonlocal previous_cut, error
+                    repeated = previous_cut & names
+                    previous_cut = names
+                    if repeated:
+                        tools = ", ".join(sorted(repeated))
+                        error = (f"{tools} 的参数连续两次被截断，两批工具均未执行。"
+                                 "请缩短说明，拆分为可独立提交的最小单元后再继续。")
+                        return "Repeated truncation. This phase has stopped. Split the submission before resuming.", True
+                    hint = ("Do not repeat the full payload. Keep reasoning brief. Send one small, "
+                            "complete, independently valid tool call. Split remaining work across later calls.")
+                    if "misaka_research_assign" in names:
+                        hint += " Submit a concise plan_markdown and one task with more=true, then add tasks with append=true."
+                    return hint, False
+
+                async def finish_managed_turn(turn, signal=None):
+                    nonlocal previous_cut, failed_dispatches, error
+                    decision = (await maybe_await(call_with_optional_second_arg(previous_finish, turn, signal))
+                                if previous_finish else None)
+                    if read_field(turn.message, "stopReason") != "length" or not turn.toolResults:
+                        previous_cut = frozenset()
+                        assignments = [r for r in turn.toolResults
+                                       if read_field(r, "toolName") == "misaka_research_assign"]
+                        if assignments:
+                            if any(not read_field(r, "isError") for r in assignments):
+                                failed_dispatches = 0
+                            else:
+                                failed_dispatches += 1
+                                if failed_dispatches >= 2:
+                                    error = "研究计划连续两次未通过提交检查，已停止重复生成。已有有效部分保留。"
+                                    return AgentTurnDecision(action="end")
+                        return decision
+                    if signal_aborted(signal):
+                        return decision
+                    if not turn.toolBatchTerminated and read_field(decision, "action") in {"end", "settle"}:
+                        error = "研究已请求停止。截断的工具调用未执行，请核对进度后再继续。"
+                        return AgentTurnDecision(action="settle")
+                    if turn.toolBatchTerminated:
+                        # Settle before AgentSession's compact-and-retry path. The caller
+                        # gets a terminal error, not a fresh planner command nudge.
+                        return AgentTurnDecision(action="settle")
+                    return decision
+
+                token = truncated_tool_recovery.set(recover)
+                draft_hooks.callback(truncated_tool_recovery.reset, token)
+                draft_hooks.callback(setattr, session.agent, "finishTurn", previous_finish)
+                session.agent.finishTurn = finish_managed_turn
+            if (os.environ.get(SCOPE_ENV) and isinstance(writer, drafts.StreamWriter)
+                    and writer.node is not None and writer.node["depth"] == 0):
+                from misaka.agent.types import AgentRequestUpdate
+
+                # Keep the execution loadout private to this request. Preflight can replace the
+                # transcript or spend a slot on compaction, so decide after its request projection.
+                previous_prepare = session.agent.prepareRequest
+                previous_transform = session.agent.transformContext
+                current = None
+
+                async def prepare_writer(request, signal=None):
+                    nonlocal current
+                    prepared = (await maybe_await(call_with_optional_second_arg(previous_prepare, request, signal))
+                                if previous_prepare else None) or AgentRequestUpdate()
+                    current = replace(prepared.context or request.context)
+                    return replace(prepared, context=current)
+
+                async def project_writer(messages, signal=None):
+                    nonlocal closing_base
+                    if previous_transform:
+                        messages = await maybe_await(call_with_optional_second_arg(previous_transform, messages, signal))
+                    if current is not None:
+                        messages, closing_base = _writing_request(current, messages, writer)
+                    return messages
+
+                draft_hooks.callback(setattr, session.agent, "prepareRequest", previous_prepare)
+                draft_hooks.callback(setattr, session.agent, "transformContext", previous_transform)
+                session.agent.prepareRequest = prepare_writer
+                session.agent.transformContext = project_writer
+
+            if options.get("drafting") and hasattr(session.agent, "finishTurn"):
+                from misaka.agent.types import AgentTurnDecision
+                from misaka.core.research.progress import DraftReads
+
+                reads = DraftReads(session.sessionManager)
+                prior = session.agent.finishTurn
+
+                async def finish_draft_turn(turn, signal=None):
+                    nonlocal stalled, error
+                    decision = await maybe_await(call_with_optional_second_arg(prior, turn, signal)) if prior else None
+                    if (signal_aborted(signal) or read_field(decision, "action") in {"end", "settle"}
+                            or read_field(turn.message, "stopReason") in {"error", "aborted", "length"}):
+                        return decision
+                    if closing_base is not None and turn.toolResults:
+                        error = "收尾请求只允许提交正文。未执行工具操作，已保留先前稿件。"
+                        return AgentTurnDecision(action="end")
+                    if getattr(session.agent, "hasQueuedMessages", lambda: False)():
+                        reads.reset()
+                        return decision
+                    action = reads.observe(turn)
+                    if action == "pause":
+                        stalled = True
+                        return AgentTurnDecision(action="end")
+                    if action:
+                        instruction = ("Change method. Check only the missing claim or table cell. "
+                                       if action == "change" else "")
+                        next_step = (
+                            "Use read_base_line to inspect the disputed passage only. Submit your exact edits "
+                            "and resolutions against the saved base_sha256. "
+                            if options.get("review_only") else
+                            "Inspect misaka_research_report({}) for the saved version. "
+                            "Save the next supported section with base_version and final=false now. "
+                        )
+                        await session.sendCustomMessage(
+                            {"customType": "research-draft-reminder", "display": True,
+                             "details": {"run_id": options.get("usage_task_id")},
+                             "content": ("These reads repeat material already returned while drafting. "
+                                         + instruction + next_step + "Recheck a specific passage if its meaning is uncertain.")},
+                            {"deliverAs": "steer"})
+                    return decision
+
+                draft_hooks.callback(setattr, session.agent, "finishTurn", prior)
+                session.agent.finishTurn = finish_draft_turn
             with budget.usage_context(options.get("usage_db"), options.get("usage_task_id"),
                                       options.get("usage_generation"), options.get("usage_token_cap")):
                 from misaka.core.moments import TURN
@@ -235,7 +422,8 @@ class WindowLO:
                     await session.sendCustomMessage(
                         {"customType": "research-phase", "display": True, "content": text,
                          "details": {"run_id": options.get("usage_task_id"), TURN: True,
-                                     "stage": "adjudication_draft" if text.startswith((DRAFT_CONTRACT, FINAL_CONTRACT)) else None}},
+                                     "stage": "adjudication_draft" if options.get("review_only")
+                                     or text.startswith((DRAFT_CONTRACT, FINAL_CONTRACT)) else None}},
                         {"triggerTurn": True})
 
                 if preflight is not None:
@@ -243,12 +431,10 @@ class WindowLO:
                 else:
                     await send(prompt)
                 fragments = []
-                while (options.get("continue_truncated") and answer is None and final is not None
-                       and read_field(final, "stopReason") == "length"
-                       and not any(read_field(part, "type") == "toolCall" for part in read_field(final, "content", []))):
-                    text = "".join(read_field(part, "text", "") for part in read_field(final, "content", [])
-                                   if read_field(part, "type") == "text")
-                    if not text:
+                while answer is None and final is not None and (text := truncated_text(final)):
+                    if options.get("save_cut") and not options["save_cut"](text):
+                        break
+                    if closing_base is not None or not options.get("continue_truncated"):
                         break
                     fragments.append(text)
                     if len(fragments) >= LENGTH_CONTINUATION_LIMIT:
@@ -262,12 +448,31 @@ class WindowLO:
                     self.check_active()
                     error, final = None, None
                     await send(LENGTH_CONTINUATION_OUTPUT_LIMIT)
+                if closing_base is not None and answer and answer.strip() and not error:
+                    self.check_active()
+                    # Commit through the existing version/ownership checks, without another model turn.
+                    report = next(t for t in definitions if t.name == drafts.TOOL)
+                    tail = writer.closeout_tail(answer, closing_base)
+                    await report.execute(None, {"markdown": tail, "base_version": closing_base, "final": True},
+                                         None, None, session)
                 if answer is not None and fragments:
-                    answer = join_truncated_parts([*fragments, answer])
+                    if answer.strip():
+                        answer = (drafts.continue_text("".join(fragments), answer) if options.get("drafting")
+                                  else join_truncated_parts([*fragments, answer]))
+                    else:
+                        answer, error = None, "The continuation ended without any final text."
             self.check_active()
+            if stalled and answer is None and not error:
+                from misaka.core.research.progress import DraftStalled
+
+                reason = (f"连续 {reads.replayed} 次重读并触发 {reads.recoveries} 次容量恢复"
+                          if reads.recoveries else f"连续 {reads.progress.stalled} 轮无新增证据")
+                raise DraftStalled(f"{reason}，已暂停起草并保留进度。请检查已保存的章节，"
+                                   "续写时只补查有争议的原句、数字或缺失的段落。")
             return None, answer or "", error or (None if answer is not None else "no completed research response")
         finally:
             unsubscribe()
+            draft_hooks.close()
             if guard_hooks is not None:
                 session.agent.finishTurn, session.agent.prepareNextTurnWithContext = guard_hooks
                 del session.agent._misaka_guards
@@ -332,6 +537,21 @@ async def reserve_saved_root(con, run, path, session, *, resume, adopt_here):
         yield writer if session is not None or written else None
 
 
+async def persist_window(session):
+    """Persist the address before publishing it to other workers on the Board."""
+    from misaka.core.session_manager import SessionManager
+    from misaka.utils.async_lifecycle import run_in_thread
+
+    manager = getattr(session, "sessionManager", None)
+    if isinstance(manager, SessionManager):
+        if not manager.flushed:
+            # Serialize the first atomic write with deliveries on the same session.
+            # The file lock only excludes other managers.
+            manager.persistBinding()
+        else:
+            await run_in_thread(manager.persistBinding)
+
+
 @asynccontextmanager
 async def node_session(con, cfg, run, node, *, writer_lock=None):
     """One headless runtime per node; the root also owns the run-level report and review."""
@@ -346,6 +566,8 @@ async def node_session(con, cfg, run, node, *, writer_lock=None):
         os.path.join(cfg["roles_root"], "last_order"), run["workspace"],
         workflow_context=True, receive_messages=True, receive_notifications=False,
         overrides=runs.session_overrides(run), node=node["id"])
+    from misaka.core.research.scope import SCOPE_ENV, restrict_session
+    restrict_session(flags, assembly)
     flags += ["--session-dir", directory]
     if session_file and (writer_lock is not None or os.path.exists(session_file)):
         flags += ["--session", session_file]
@@ -369,6 +591,7 @@ async def node_session(con, cfg, run, node, *, writer_lock=None):
             runtime, session, error = await open_session(flags, run["workspace"], assembly, **writer_options)
             if error:
                 raise RuntimeError(error)
+            await persist_window(session)
             bridge = WindowLO(session, check_active, describe=lambda: node_description(con, node["id"]), headless=True)
             with runs.owned_txn(con, run, node):
                 runs.set_node(con, node["id"], session_file=bridge.session_file)
@@ -391,6 +614,9 @@ async def node_session(con, cfg, run, node, *, writer_lock=None):
                         raise RuntimeError(error)
 
             control.on_input = human_input
+            if os.environ.get(SCOPE_ENV):
+                from misaka.core.research import review
+                review.bind(control, bridge, con, run, node, cfg)
             yield bridge
             control.accepting = False
             control.paused = False

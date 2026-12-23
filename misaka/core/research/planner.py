@@ -21,81 +21,45 @@ from misaka.core.network.card_contract import (
 )
 from misaka.core.platform import prompt_guard
 from misaka.core.platform import tasks as task_store
-from misaka.core.research import commands, ledger, runs
+from misaka.core.research import commands, drafts, ledger, modes, runs
 from misaka.core.session_manager import findMostRecentSession, readSessionHeader
 from misaka.utils import atomic
 
+_DISPATCH = """
+Delegate investigation via `misaka_research_assign`. Dispatch known sources without doing the lookups.
+Keep `plan_markdown` to a short paragraph on the agreed question, approach and any material gap.
+Shared definitions or a common baseline belong in `plan_markdown`, so the cards start together.
+Put assignment details only in `tasks`.
+
+Choose the fewest cards covering the request within budget, saving room for synthesis, review and delivery.
+Group related checks by evidence and expertise. Keep independent first readings separate and neutral.
+For dependencies, give one only when a card needs another's output as its input.
+Each task needs just the roster `assignee` and a focused `question` with decisive checks and locators.
+Give all tasks IDs when linking or appending. Use more=true ONLY if continuing this plan next call.
+Propose scope changes in `reframed_question` for approval. For essential choices ask the user directly
+or use status=clarify with clarifying_questions if unattended. Stop after acceptance.
+"""
+
 ROOT_CONTRACT = """# Research plan — design only
-Do not answer the user's question at this stage. Your only deliverable is a research design.
-Do not assume that textbooks, mass media, the mainstream view, or the contrarian view is correct.
+Your only deliverable is a research design. Do not answer the question yet.
+""" + _DISPATCH + """
+Check that the tasks cover the user's essential questions, including assumptions or competing readings
+that could change the answer. Use coverage aids when informative, not a fixed number of times.
+Treat index counts as leads. Use relevant method Skills and `method`, `source_strategy` or `falsifiers`
+where useful. Leave specialist choices to Sisters. Let discoveries guide later work.
 
-Start by working out what the user is actually asking, what else the question could mean, and which of its
-premises are untested. Identify the relevant objects, processes, interactions, prior knowledge, time horizons
-and disciplines; stay inside the agreed question, and inside it decompose completely. Specify evidence needs,
-deliverables, dependencies and acceptance criteria. Offer suitable methods, theories and source strategies with their
-blind spots and competing approaches; Sisters choose and refine the specialist implementation.
-Use relevant available method Skills as a menu, not a mandatory template. Specify `method`, `source_strategy`
-and `falsifiers` where useful; assign conceptual analysis or explanation testing as well as material gathering.
-Check for important missing dimensions, with the coverage aids available -- maps of a field's dimensions, scans of
-the literature -- when they would improve the design, not a fixed number of times on every node. What an index
-counts is a discovery signal, not proof of relevance or completeness, particularly across languages, kinds of source
-and schools of thought. Delegate substantive investigation to Sisters instead of doing their assignments during
-planning.
-Choose Sisters by fit from the system catalog and explain each choice. End `plan_markdown` with "Coverage check":
-record what informed it (or why none was needed or available), useful dimensions and remaining gaps.
+Record genuinely different lines of inquiry in `decisions` only in the first plan below max_depth.
+State the stakes and the premise of each alternative. Complementary checks belong together in tasks.
+With tasks, forks open after this node concludes and can respond to it. To compare independent routes,
+use a pure branch point with no tasks and put all routes in the options so they open independently.
+Test a different framework against the evidence it brings into view. Keep corrections within this node.
 
-Granularity: a card is one assignment that one Sister can carry through in one session. When the question turns
-on how several actors, regions, institutions, periods or dimensions behave, each gets its own card, not a share
-of one; a card that bundles several such units is under-decomposed and comes back shallow. A dependency makes a
-card wait until another has finished: give one only when a card needs another's output as its input. Definitions,
-standards or a baseline every card should share belong in `plan_markdown`, so the cards start together. The number of cards
-follows the question's structure, not the number of Sisters (one Sister holds many cards, each in its own session)
-and not the run's concurrency limit, which only paces dispatch. The first plan is the whole design of this node's
-own line: follow-up rounds are for gaps the evidence reveals, not for breadth already visible now.
-`plan_markdown` includes a coverage table -- every sub-question and every actor or dimension the question names,
-against the cards that serve it -- so that an empty cell is a declared gap rather than an oversight.
-
-Branches are possibilities. When the question admits genuinely different ways to answer it -- competing hypotheses,
-methods, theoretical frameworks, ideologies or concepts, perspectives, scenarios, readings, ways of decomposing it,
-or a critique of the question itself (genealogical, symptomatic, ideological, and more) -- record each such fork in
-`decisions`: a question with its stakes and at least two options, each stating its premise (what that path assumes
-or changes). This node's own line may be one option (`own: true`) beside a single new possibility. Record every
-genuine possibility and invent none to fill a count. Complementary work is not a fork: parts that serve one answer
-together are tasks of this plan, and parts that together make one other path are a single option. Options open as
-nodes of their own -- each with its own Last Order, Sisters and red team. Timing is part of the design: beside this
-node's own cards, forks open once this node has concluded, forked from its concluded conversation, so they answer its
-conclusion; a plan with decisions and no tasks is a pure branch point whose options open right away, in parallel and
-independently of one another. Lines whose agreement should count as independent -- competing frames, readings or
-methods meant to triangulate -- belong in a pure branch point, the line you would call the mainline included as an
-option. Corrections and gaps are never forks: follow-up rounds, and revisions after the red team, handle them inside
-this node before it forks, and nothing it leaves open is handed to the nodes opened from it. Decisions belong to a
-node's first plan below max_depth only.
-A node that pursues another framework, theory or concept tests it on the material it makes you look at: say in
-`plan_markdown` which material this frame directs you to that its parents' lines did not read, and what under it
-would count against their conclusions, and give that material cards. Recoding their evidence under new names alone
-is not a test of the frame.
-
-Call `misaka_research_assign` with your plan and assignments. A plan too large for one reply is submitted in
-several calls: the first with `plan_markdown` and the first tasks, the rest with `append: true`; never shrink a
-plan to fit one call.
-This tool records your dispatch command; research cards are created only from an accepted call, never from
-JSON in your final answer or a submission file.
-When a native Sister can complete a card from specific local files already in the project, give the card
-`local_work` with its project-relative `input_paths` and the `tools` it needs. The card can read those inputs
-and write its deliverable. Omit `local_work` for discovery, collaboration, or external material.
-After the tool accepts your command, end with a short plain-text summary.
-
-Rules:
-- Never force a question into PICO, a causal-variable model, or any other single-discipline template.
-- A required human choice is asked in conversation when a user is talking to you; status=clarify with
-  clarifying_questions is only for a run nobody is talking to. Uncertainty that can be researched belongs in a research task.
-- Tasks must be substantive research assignments written for this question, not mechanical templates.
-- The red team holds two jobs on this node, and you choose her for both; only you decide who that is. She critiques
-  every version of the conclusion until her review finds nothing material or the revisions are spent, and then runs
-  the divergence review in a fresh session: the frames, readings, sources, actors and possibilities the conclusion
-  did not take, and the gaps it left -- reviewing again every version that fills a gap. A
-  critic who only checks the evidence is half of that; `red_team.reason` says why her profile fits both, and
-  `plan_markdown` names her with both jobs.
+Select one roster Sister for both reviews. `red_team.reason` says why she can critique each version
+of the conclusion and conduct a divergence review in a fresh session for missed evidence and alternatives.
+For a native Sister working entirely from known project files, use `local_work` with project-relative
+`input_paths` and required tools including read and write. Omit it for discovery or collaboration.
+If necessary, send a short design, red team and first self-contained tasks with more=true, then add remaining tasks
+with `append: true` and explicit IDs. Omit unchanged fields on append.
 """
 
 
@@ -108,6 +72,9 @@ RESEARCH_TOOLS = (*MATERIAL_TOOLS, "skills_list", "skill_view")
 RESEARCH_SISTER_DISCIPLINE = """[Research card]
 You are one researcher on a research graph that Last Order coordinates. How to work:
 - Read relevant available method Skills as needed to generate, compare or revise explanations for this assignment.
+- Batch related terms with doc_find(queries=[...]) and retrieve relevant ranges together using
+  doc_read(ranges=["1","4-5"]). For computations use one reproducible script or a declarative calculation.
+  Reuse verified locators and earlier results unless a source changed or you need independent verification.
 - Back every empirical claim with a traceable source and an exact quotation or precise location; read the saved
   material before citing it.
 - Keep facts, inferences, interpretations and normative judgements apart, and say which is which.
@@ -118,11 +85,9 @@ You are one researcher on a research graph that Last Order coordinates. How to w
 - Authority, mainstream or contrarian opinion, and the task's own premise are not evidence.
 - When material cannot be obtained you may still conclude, with reservations: name what is missing and what it
   would settle.
-- Declare findings and concrete uncertainties with `misaka_card_note` as you work: `findings` is a list, each item
-  `text`, `claim_type` (fact | inference | interpretation | normative), `source_file` or `doc_id` + `page`, optional
-  `quote`; `uncertain` lists concrete uncertainties; the note's own `text` is one line for the card's log.
-  Notes accumulate; a correction says which earlier declaration it revises. The ledger records without judging;
-  the red team and Last Order weigh it later.
+- Ordinary research: submit cited Markdown directly with misaka_card_complete(text=...). No separate file,
+  log or summary needed. Use misaka_card_note for optional calculations, corrections or formal challenges.
+  Keep units, table, version, sample and limitations with decisive numbers. Follow any special review contract.
 - Use the available colleague directory and communication tools for advice or missing material. Follow the
   communication tool's input-request protocol only when an external decision or input is indispensable.
 - Work from deliverables: what the cards delivered -- their files and declared findings -- and the node's own texts
@@ -149,7 +114,8 @@ from the web. A program reads that section: whatever it does not list is not bun
 
 MARKDOWN_OUTPUT = """\nReturn the complete answer as free-form assistant Markdown, not JSON, in this turn.
 The workflow saves your final assistant message automatically, exactly as written, as the file others read: begin it
-with the answer itself, not a remark about what you are about to write. Do not call a tool to submit or save this answer.
+with the answer itself, not a remark about what you are about to write. For a long conclusion use the section tool
+when available. Once sections are saved, finish with that tool.
 """
 
 
@@ -303,7 +269,9 @@ Sessions not listed there belong to other work; leave them alone.
 
 RED_TEAM_CONTRACT = """## goal
 Red-team the conclusion at `{synthesis_path}` for "{question}". Hunt for reasoning failures; do not extend the report and do not
-polish prose. Deliver `{deliverable}` for the node Last Order to read. Record your issues with `misaka_card_note(issues=...)`.
+polish prose. Deliver `{deliverable}` inside your card's own output directory, under `cards/<your card ID>/`,
+for the node Last Order to read. A file beside the node conclusion will not be included in your card's review.
+Record your issues with `misaka_card_note(issues=...)`.
 Last Order answers every material issue inside this node -- revising the conclusion, rebutting, conceding a cost, pointing
 to the node that owns it, parking it, or taking it to a decision when it reveals a genuine alternative.
 Your review opens no node by itself.
@@ -402,8 +370,8 @@ and gave something up. Bring to light, and say of each proposal which it is:
   that line cannot go.
 - the gaps it left -- what it neglected, did not know or did not ask, which any line answering this question would
   have to fill. A gap goes back to this node, which fills it before anything is opened from it; mark it `gap: true`.
-You are not reviewing this conclusion for errors; the red team has done that. Deliver `{deliverable}` for the
-node Last Order.
+The red team handles errors. Deliver `{deliverable}` under your card's own output directory,
+`cards/<your card ID>/`. A file beside the conclusion will not be included in your review.
 {rereview}
 
 ## presuppositions
@@ -518,7 +486,10 @@ nodes when the root reconciles this level. Every proposal and every branch issue
 `sources` or in `declined` -- `covered` when a node of the graph already pursues it or an option waiting to be opened
 takes it up (covered_by = its id), `decline` otherwise, with the reason that answers it; the final report records it
 among the paths not taken.
-Call `misaka_research_decide` once -- with decisions=[] when nothing forks -- then end in plain text.
+Call `misaka_research_decide` with arrays of objects. Use decisions=[] when nothing forks.
+For many items, send one complete decision or a small subset with partial=true, then pass the receipt's
+continue_from with only new items. The last call uses partial=false. Only the complete decision takes effect.
+After its receipt, end in plain text.
 """
 
 RECONCILE_CONTRACT = """# Reconcile this level of the research graph
@@ -585,17 +556,43 @@ available from the next turn on, so this turn ends with your summary.
 
 def sister_catalog(root=None, *, workspace=None):
     from misaka.core.network.roster import capability_catalog
-    return capability_catalog(root, workspace=workspace)
+    catalog = capability_catalog(root, workspace=workspace)
+    if os.environ.get("MISAKA_MANAGED_RESEARCH"):
+        # Only native card sessions carry the file and tool restrictions.
+        return [item for item in catalog if item.get("profile_path")]
+    return catalog
 
 
 def _catalog_text(items):
     return json.dumps(items, ensure_ascii=False, indent=2)
 
 
+def member_rationale(item):
+    """The readable copy saved alongside the structured member objection."""
+    return (
+        f"Evidence: {item.get('evidence', '')}\n"
+        f"Impact: {item.get('impact', '')}\n"
+        f"Minimal check: {item.get('minimal_check', '')}\n"
+        f"Change condition: {item.get('change_condition', '')}"
+    )
+
+
+def member_handoff(objections):
+    """Project the recorded fields once. Keep any distinct explanation verbatim."""
+    rows = []
+    for item in objections:
+        row = dict(item)
+        if (all(isinstance(row.get(k), str) for k in ("evidence", "impact", "minimal_check", "change_condition"))
+                and row.get("rationale") == member_rationale(row)):
+            del row["rationale"]
+        rows.append(row)
+    return json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+
+
 def _call(worker, cfg, prompt, *, cwd, session_dir, continue_session=False,
           profile="last_order", raw=False, task_id=None,
           model=None, extra_tools=(), con=None, session_file=None, sister_catalog=None,
-          continue_truncated=False):
+          continue_truncated=False, save_cut=None, trace_tags=None, review_only=False, drafting=False):
     kwargs = {
         "cwd": cwd,
         "timeout": None,
@@ -603,6 +600,10 @@ def _call(worker, cfg, prompt, *, cwd, session_dir, continue_session=False,
         "usage_generation": 1, "usage_token_cap": cfg.get("token_cap"),
         "session_dir": session_dir, "continue_session": continue_session,
     }
+    if drafting:
+        kwargs["drafting"] = True
+    if review_only:
+        kwargs["review_only"] = True
     if session_file:
         kwargs["session_file"] = session_file
     if extra_tools:
@@ -611,12 +612,21 @@ def _call(worker, cfg, prompt, *, cwd, session_dir, continue_session=False,
         kwargs["sister_catalog"] = sister_catalog
     if continue_truncated:
         kwargs["continue_truncated"] = True
+    if save_cut is not None:
+        kwargs["save_cut"] = save_cut
     if model:
         kwargs["model"] = model
-    return worker.run_llm_json(
-        os.path.join(cfg["roles_root"], profile), prompt,
-        cfg["provider"], cfg["default_model"], **kwargs,
-    )
+    from misaka.ai.runtime_observation import observation_context
+    with observation_context(**(trace_tags or {})):
+        return worker.run_llm_json(
+            os.path.join(cfg["roles_root"], profile), prompt,
+            cfg["provider"], cfg["default_model"], **kwargs,
+        )
+
+
+def trace_tags(run, node, phase):
+    return {"research_mode": modes.mode(run), "node_id": node["id"], "phase": phase.split(":", 1)[0]}
+
 
 
 def publish_project_brief(workspace, plan, *, round=1):
@@ -844,12 +854,134 @@ def user_instructions(run):
             "open, how soon the run should end -- holds here as it did at the root.\n")
 
 
+def output_language_instruction(language):
+    """A run-level output choice for every model-facing research role."""
+    names = {"zh-CN": "Simplified Chinese", "en": "English", "ja": "Japanese"}
+    if language not in names:
+        return ""
+    return (f"\n# Output language\nWrite the research prose and explanations in {names[language]}. "
+            "Keep original quotations, citation markers, page numbers and protocol fields unchanged.\n")
+
+
+def language_instruction(run):
+    return output_language_instruction(runs.limits(run).get("output_language"))
+
+
+STANDARD_PLAN = """# Standard research
+Plan a direct answer in the user's language.
+""" + _DISPATCH + """
+One card can suffice. At most three initial cards. Specify reproducible inputs as needed.
+Synthesize yourself. Omit decisions and red_team. The runtime handles risk review.
+"""
+
+STANDARD_FOLLOWUP = """
+Only if a specific missing check prevents a supported answer, use misaka_research_assign for one focused follow-up
+card. Explain why it is needed, then end this turn and wait for its result before writing the report.
+"""
+
+STANDARD_SYNTHESIS = """# Standard research report
+Respect the user's length and form in the report body. For a short answer, put the finding, its best
+evidence and the essential uncertainty first. Keep the investigation log and technical checks out of it.
+Before finalizing, compare the exact claim to its cited passage. Evidence for a prerequisite alone
+does not establish the event. Distinguish a refuted claim from one that the sources cannot decide.
+This is the candidate for delivery. Answer the original question directly in its language and requested
+form, with no mandatory article outline. Preserve material counterevidence, qualifications and corrections.
+Cite every decisive fact to the original project-relative source (such as sources/... with line or page)
+or a document locator doc:ID#pN. Identify the version, printed page, table, variable, unit and sample where
+relevant. Separate an author's reported figures from independently reproduced results. Check anomalies
+against original pages and calculate before declaring a conflict. Omit unsupported claims; state limits.
+Before the final save, use misaka_research_assess once if a material risk remains or a complex method
+deserves independent review. Supply dispute only when the unresolved conflict changes the core answer,
+survived local checks and requires an independent branch. Only the user chooses depth. Do not use this
+for minor omissions. Even for disputed findings deliver the supported answer with misaka_research_report.
+""" + drafts.GUIDE + "\n"
+
+
+def validate_assignment(run, value, roster, *, round, forks=False, root=False):
+    from misaka.core.research.scope import RUN_ENV
+
+    # A managed deep study has already authorized a roster. Never infer an
+    # external reviewer or override a named one. Flag a shared author in report.
+    if (round == 1 and not modes.is_standard(run) and value.get("status") == "ready"
+            and not value.get("red_team") and roster and "id" in run.keys()
+            and os.environ.get(RUN_ENV) == run["id"]):
+        names = [member["id"] if isinstance(member, dict) else str(member) for member in roster]
+        assigned = [card.get("assignee") for card in value.get("tasks", [])]
+        reviewer = min(names, key=assigned.count)
+        value = {**value, "red_team": {"assignee": reviewer,
+                 "reason": "程序按授权名单优先分配未参与撰写或承担任务最少的成员。"}}
+    checked = validate_plan(value, roster, decisions_allowed=forks, root=root,
+                            red_team_required=round <= 1 and not modes.is_standard(run),
+                            workspace=run["workspace"])
+    modes.check_scope(run, checked.get("tasks") or [], round=round)
+    return checked
+
+
+def _short_originals(run):
+    """Small studies can deliver the primary evidence in a single handoff."""
+    from misaka.core.research import scope, source_view
+
+    if os.environ.get(scope.RUN_ENV) != run["id"] or not modes.is_standard(run):
+        return ""
+    root = Path(run["workspace"])
+    if scope._awaiting_reader(root, None):
+        return ""
+    view = source_view.load(root)
+    if not view or sum(len(page.text) + len(page.label) + 2 for page in view.pages) > 2800:
+        return ""
+    originals = "\n".join(f"{page.label} {page.text}" for page in view.pages)
+    return ("\nAll authorized original pages are below. Check the member's evidence directly against "
+            "these pages. All needed pages are already visible, skip workspace lookups and file reads "
+            "unless a specific unresolved question requires them.\n"
+            + prompt_guard.untrusted("original-pages", originals) + "\n")
+
+
+def _managed_brief(con, run):
+    """Supply a short, grant-checked starting point without reading a hidden appendix."""
+    from misaka.core.research import scope, source_view
+    from misaka.core.research.source_tools import catalog
+
+    root = Path(run["workspace"])
+    if os.environ.get(scope.RUN_ENV) != run["id"] or os.environ.get(scope.SCOPE_ENV) != str(root):
+        return "", None
+    balance = scope.managed_reopen_balance(con, run["id"])
+    if not balance:
+        return "", None
+    left = balance[0] - balance[1]
+    if scope._awaiting_reader(root, None):
+        from misaka.serve import research_store
+        row = con.execute("SELECT * FROM desktop_studies WHERE run_id=?", (run["id"],)).fetchone()
+        research_store.check_desk_grant(row, root, dispatch=True)
+        path = root / "planning.md"
+        source_view._regular(path)
+        with path.open(encoding="utf-8") as stream:
+            text = stream.read(3001)
+        label = ("Authorized planning excerpt. Ask one member to check the marked appendix independently. "
+                 "Unless more members are explicitly required, assign only this one card. Handle the main question yourself. Give just its label and a neutral question. Do not disclose the tentative view or prescribe "
+                 "a preferred answer. Limit the card to decisive quotations and a few sentences. "
+                 "A material counterexample must reach you through the objections field, not prose alone.")
+        if len(text) > 3000:
+            label += " Partial excerpt. Consult the remaining planning lines if needed."
+        contents = text[:3000]
+    elif view := source_view.load(root):
+        label = "Authorized file pages. Assign known materials now. Researchers will retrieve the original passages."
+        contents = catalog(view.pages)
+    else:
+        return "", left
+    return (label + "\n" + prompt_guard.untrusted("planning-material", contents)
+            + "\nUse only approved sources, cite [source:page], never run shell commands. "
+              "Call misaka_research_assign now without setup reads. Do not send a second handoff. "
+              "Omit local_work for studies using doc_find/doc_read."), left
+
+
 def plan(run, cfg, worker, node, *, con, context_path=None):
     """Open or continue the node's Last Order session and return its research plan."""
     session_dir = _lo_session(run, node)
     roster = _roster({**cfg, "workspace": run["workspace"]})
     forks = decisions_allowed(con, run, node, 1)
-    prompt = ROOT_CONTRACT + "\n# Artifact layout\nWithin the current workspace, every node's files live under " \
+    standard = modes.is_standard(run)
+    brief_text, available = _managed_brief(con, run) if runs.is_root(node) else ("", None)
+    prompt = (STANDARD_PLAN if standard else ROOT_CONTRACT) + "\n# Artifact layout\nWithin the current workspace, every node's files live under " \
         "nodes/<node>/ and each of its cards under nodes/<node>/cards/<card>/; run-level products go to final/. " \
         "The runtime assigns these paths. Put one deliverable filename on the first line, not a directory; " \
         "use backticks for spaces. Put requirements on following lines; a card delivers one file, so other files " \
@@ -857,11 +989,26 @@ def plan(run, cfg, worker, node, *, con, context_path=None):
         + f"\n# Current node depth\n{node['depth']} (root = 0; max_depth = {runs.current_limits(con, run)['max_depth']})" \
         + ("" if forks else " -- this node cannot fork: no `decisions` here.") + "\n"
     if runs.is_root(node):
+        if brief_text:
+            # The platform owns filenames, intake and scheduling. Keep the tool
+            # schema backward compatible without inviting a second project design.
+            prompt = (("# Standard research\n" if standard else "# Research plan — design only\n")
+                      + "Submit misaka_research_assign immediately with status=ready, one short "
+                        "plan_markdown paragraph and the fewest initial tasks. For each independent task "
+                        "give ONLY question and assignee. The program assigns IDs and files. "
+                        "Do not add @files, output paths or local_work: use the approved document tools. "
+                        "No summary, audit, formatting or final-writing cards. You will synthesize. "
+                        "Omit dependencies for parallel readings. If necessary, give local_id to linked tasks. "
+                        "Only use more=true to continue this dispatch with append=true. "
+                        "Use status=clarify only for a necessary clarification.\n"
+                      + ("At most three tasks. No forks or red_team.\n" if standard else
+                         "Preserve user-requested branches. The program can assign the reviewer from the roster. "
+                         "Reserve a separate member where possible.\n"))
+        prompt += modes.linked_prompt(con, run)
         brief = Path(run["workspace"]) / "PROJECT.md"
-        brief_instruction = (f"PROJECT.md already exists. Read `{brief}` and respect its scope."
+        brief_instruction = brief_text or (f"PROJECT.md already exists. Read `{brief}` and respect its scope."
                              if brief.is_file() else
-                             "PROJECT.md does not exist yet. Do not try to read it. Begin plan_markdown "
-                             "with the original question, research goal, assumptions to test, and boundaries. "
+                             "PROJECT.md does not exist yet. Do not try to read it. "
                              "After your plan is accepted, the driver writes it to PROJECT.md before any "
                              "Sister task starts; no separate write call or intake session is needed.")
         prompt += f"""
@@ -886,20 +1033,47 @@ and without planning what another node of the graph already owns.
 # Context packet (its parents' conclusions, critiques, dispositions and decisions; read it first)
 {context_path}
 """ + user_instructions(run)
-    prompt += navigation(run["id"]) + """
-Read the live workspace view before planning.
-"""
-    prompt += plan_approval_prompt(cfg, run)
+    if available is not None:
+        prompt += (f"\n{available} calls remain including this request. Allow for original reads, "
+                   "completion and final writing. Prefer one member for a simple check. Keep an unused "
+                   "reviewer when possible. Reserve independent reviewers for explicit checks.\n")
+    if not brief_text:
+        prompt += navigation(run["id"])
+    if not standard and not brief_text:
+        prompt += "\nRead the live workspace view before planning.\n"
+    prompt += plan_approval_prompt(cfg, run) + language_instruction(run)
+
+    def validate(value):
+        checked = validate_assignment(run, value, roster, round=1, forks=forks, root=runs.is_root(node))
+        if available is not None:
+            # Recheck after any reads/appends. At least one turn per card and a final write.
+            from misaka.core.research.scope import managed_reopen_balance
+            balance = managed_reopen_balance(con, run["id"])
+            if balance and (left := balance[0] - balance[1]) >= 1 and len(checked["tasks"]) >= left:
+                raise ValueError(f"Only {left} calls remain. Group related checks and leave room for synthesis.")
+        return checked
     action, raw = _command(
         con, run, cfg, worker, node, prompt, key="plan", name="misaka_research_assign",
-        description="Last Order: assign the research plan, record its forks, and choose its red-team Sister",
+        description=("Assign a focused plan with at most three cards, without branches or a red team." if standard
+                     else "Last Order: assign the research plan, record its forks, and choose its red-team Sister"),
         model=commands.Plan,
-        validate=lambda value: validate_plan(value, roster, decisions_allowed=forks, root=runs.is_root(node),
-                                             workspace=run["workspace"]),
+        validate=validate,
         session_dir=session_dir, sister_catalog=roster, merge=commands.merge_plan,
         reply=lambda payload: "Accepted misaka_research_assign. " + commands.plan_receipt(payload, forks=forks),
     )
     return action["payload"], raw, action["session_file"]
+
+
+def _pending_plan_hint(con, run, node, key):
+    draft = commands.pending_plan(con, run, node, key)
+    if not draft:
+        return ""
+    tasks = draft["payload"]["tasks"]
+    existing = [{"id": t["local_id"], "question": t["question"][:120]} for t in tasks]
+    return ("\nA partial plan is saved. No tasks have been dispatched. "
+            "Send only the remaining tasks with append=true and explicit IDs. "
+            "Set more=false on the last batch.\n"
+            + prompt_guard.untrusted("saved-plan-tasks", json.dumps(existing, ensure_ascii=False)))
 
 
 def _command(con, run, cfg, worker, node, prompt, *, key, name, description, model, validate,
@@ -907,6 +1081,8 @@ def _command(con, run, cfg, worker, node, prompt, *, key, name, description, mod
     previous = runs.action(con, run["id"], node["id"], key)
     if previous:
         return previous, ""
+    if model is commands.Plan:
+        prompt += _pending_plan_hint(con, run, node, key)
     session_file = lo_session_file(run, node)
     command = commands.tool(con, run, node, key=key, name=name, description=description,
                             model=model, validate=validate, session_dir=session_dir,
@@ -914,21 +1090,34 @@ def _command(con, run, cfg, worker, node, prompt, *, key, name, description, mod
     return commanded(
         worker, cfg, prompt, command=command, name=name, what=f"{name} for {key}",
         recorded=lambda: runs.action(con, run["id"], node["id"], key),
+        saved_hint=(lambda: _pending_plan_hint(con, run, node, key)) if model is commands.Plan else None,
         cwd=run["workspace"], session_dir=session_dir, raw=True, sister_catalog=sister_catalog,
         continue_session=bool(findMostRecentSession(session_dir)), task_id=run["id"], con=con,
+        trace_tags=trace_tags(run, node, key),
         session_file=session_file)
 
 
-def commanded(worker, cfg, prompt, *, command, name, recorded, what=None, **call):
+def commanded(worker, cfg, prompt, *, command, name, recorded, what=None, saved_hint=None, **call):
     """One Last Order turn that must end in ``command``; ``recorded()`` is what it records. A reply
     that ends without it -- it spent the whole output cap (thinking included), or it answered in
     prose: a dispose turn that wrote the revised conclusion instead (2026-09-28) -- gets one more turn
     in the same session, told exactly what happened; a second miss fails the phase. Failing at once
     failed the run and cost a manual resume."""
+    if name in {"misaka_research_dispose", "misaka_research_dispose_objections",
+                "misaka_research_reconcile", "misaka_research_decide"}:
+        call["review_only"] = True
+        prompt = ("Use the submitted materials and recorded decisions. This phase can read evidence and "
+                  "record the decision. Do not edit files or repeat the underlying investigation.\n" + prompt)
     call["extra_tools"] = (command, *call.get("extra_tools", ()))
     _obj, text, err = _call(worker, cfg, prompt, **call)
     if recorded() is None and missed_command(err):
-        _obj, text, err = _call(worker, cfg, command_nudge(name, err), **{**call, "continue_session": True})
+        hint = saved_hint() if saved_hint else ""
+        if hint and name == "misaka_research_assign":
+            nudge = hint
+        else:
+            nudge = (f"Finish the remaining sections with {name}. Only the final call delivers the text." + hint
+                     if hint else command_nudge(name, err))
+        _obj, text, err = _call(worker, cfg, nudge, **{**call, "continue_session": True})
     accepted = recorded()
     if accepted is None:
         raise RuntimeError(f"Last Order did not call {what or name}: {err or 'no command accepted'}")
@@ -951,11 +1140,13 @@ def command_nudge(name, err):
 
 
 def output_limit_nudge(name):
-    """The follow-up prompt after a reply that hit the output cap without calling ``name``. A plan
-    is never told to shrink: it can be submitted in several appending calls instead."""
-    size = (" A plan too large for one reply goes in several calls: the first with `plan_markdown` and "
-            "the first tasks, the rest with `append: true`; do not shrink it to fit one call."
+    """Recover an unrecorded call without repeating an oversized design."""
+    size = (" Write one short sentence in `plan_markdown`. Omit tables and repeated assignment details."
+            " Send the first complete assignment with required plan fields and more=true if continuing, then add remaining tasks"
+            " with `append: true` and explicit `local_id` values. Omit unchanged fields."
             if name == "misaka_research_assign" else " Keep the payload compact.")
+    if name == "misaka_research_report":
+        size = " Save a small section now with base_version=0 and final=false. Use final=true only for the last."
     return (f"Your previous reply reached the model's output token limit before it called `{name}`; "
             f"nothing was recorded. Call `{name}` now. Keep any reasoning brief: the work you already "
             "did is in this conversation, so do not redo it." + size)
@@ -966,7 +1157,13 @@ def task_sources(con, run, rows):
     generation), its registered artifacts, and the evidence ledger."""
     from misaka.core.platform import cards
 
+    metadata = ledger.evidence_records(con, run["id"])
     parts = []
+    rows = list(rows)
+    from misaka.core.research.scope import RUN_ENV
+
+    managed = os.environ.get(RUN_ENV) == run["id"]
+    allowance = max(650, (2600 if managed else 9000) // max(1, len(rows)))
     for row in rows:
         payload = json.loads(task_store.latest_payload(
             con, row["id"], "submitted", generation=row["generation"]) or "{}")
@@ -975,13 +1172,39 @@ def task_sources(con, run, rows):
             path = runs.artifact_path(item)
             if os.path.isfile(path):
                 artifacts.append(path)
-        finds = []
-        for finding in ledger.findings(con, run["id"], task_id=row["id"]):
-            finds.append({"text": finding["text"], "claim_type": finding["claim_type"],
-                          "claims": [_located(claim, run) for claim in ledger.claims(con, finding["id"])]})
-        recorded = {item["text"] for item in finds}
+        findings = ledger.findings(con, run["id"], task_id=row["id"])
+        recorded = {item["text"] for item in findings}
+        finds, size = [], 0
+        for finding in findings:
+            entry = {**metadata.get(finding["id"], {}), "id": finding["id"],
+                     "text": finding["text"], "claim_type": finding["claim_type"],
+                     "claims": [_located(claim, run) for claim in ledger.claims(con, finding["id"])]}
+            size += len(json.dumps(entry, ensure_ascii=False))
+            if size > allowance:
+                break
+            finds.append(entry)
+        if len(finds) < len(findings):
+            finds = {"total": len(findings), "excerpts": _finding_index(findings, metadata, min(3600, allowance)),
+                     "lookup": f'misaka_research_view(view="findings", run_id="{run["id"]}", card="{row["id"]}", '
+                               'offset=0, limit=12). Follow next_offset or supply finding_id for full details.'}
         submitted = [item for item in payload.get("findings", [])
                      if not (isinstance(item, dict) and item.get("text") in recorded)]
+        if managed:
+            # A single short pointer per result. Full files, objections and the
+            # findings ledger remain separately addressable in the same grant.
+            summary = str(payload.get("summary") or "")
+            if artifacts and len(summary) > 460:
+                summary = summary[:460] + "… Read the file for details."
+            entry = {"task_id": row["id"], "title": row["title"], "summary": summary,
+                     "artifacts": [os.path.relpath(path, run["workspace"]) for path in artifacts],
+                     "findings": finds, "submitted_findings": submitted,
+                     "uncertain": payload.get("uncertain") or []}
+            candidates = payload.get("candidate_passages") or []
+            if candidates:
+                from misaka.core.research.card_drafts import candidate_preview
+                entry.update(candidate_preview(candidates, entry["artifacts"]))
+            parts.append({key: value for key, value in entry.items() if value})
+            continue
         parts.append({"task_id": row["id"], "title": row["title"],
                       "card_path": cards.card_path(row["workspace"], row["id"]),
                       "summary": str(payload.get("summary") or ""), "artifacts": artifacts,
@@ -999,13 +1222,53 @@ def _located(claim, run):
     return out
 
 
-def evidence_block(con, run, node):
-    """The node's declarations and source locators, wrapped as untrusted data."""
-    findings = []
-    for finding in ledger.findings(con, run["id"], branch_id=node["id"]):
-        findings.append({**dict(finding),
-                         "claims": [_located(row, run) for row in ledger.claims(con, finding["id"])]})
-    return prompt_guard.untrusted("evidence-ledger", json.dumps(findings, ensure_ascii=False, indent=2))
+def evidence_block(con, run, node=None):
+    """A bounded index. Keep recent challenges visible, fetch full evidence by ID."""
+    from misaka.core.research.locators import scope_paths
+
+    if not run.get("id"):
+        return ""
+    node_id = node["id"] if node else None
+    rows = ledger.findings(con, run["id"], branch_id=node_id)
+    if not rows:
+        return ""
+    # A new reviewer has no right to another card's restricted inputs.
+    public = {task["id"] for task in runs.tasks(con, run["id"]) if scope_paths(con, task) is None}
+    rows = [row for row in rows if row["task_id"] in public]
+    if not rows:
+        return ""
+    index = _finding_index(rows, ledger.evidence_records(con, run["id"]), 3600)
+    filters = f'run_id="{run["id"]}"' + (f', node="{node_id}"' if node_id else "")
+    return (f"\nShowing {len(index)} of {len(rows)} findings, recent risks and corrections first. "
+            "Read the original sources for any claim you rely upon. Retrieve the complete finding, risks, "
+            f'calculation and locators with misaka_research_view(view="findings", {filters}, finding_id="..."). '
+            f'Page through misaka_research_view(view="findings", {filters}, offset=0, limit=12) using next_offset.\n'
+            + prompt_guard.untrusted("finding-index", "\n".join(index)))
+
+
+def _finding_index(rows, metadata, allowance):
+    def priority(row):
+        detail = metadata.get(row["id"], {})
+        if detail.get("supersedes") or re.search(
+                r"反证|反例|例外|排除|冲突|不支持|counterevidence|counterexample|conflict", row["text"], re.IGNORECASE):
+            return 0
+        if detail.get("risks"):
+            return 1
+        return 2 if detail.get("calculation") else 3
+
+    index = []
+    recent = list(reversed(rows))
+    for row in sorted(recent, key=priority):
+        detail = metadata.get(row["id"], {})
+        label = f"{row['id']} [{row['claim_type']}] {row['text'][:130]}"
+        if detail.get("supersedes"):
+            label += " corrects " + detail["supersedes"][:48]
+        if detail.get("risks"):
+            label += " — " + " / ".join(detail["risks"])[:130]
+        if sum(map(len, index)) + len(label) > allowance:
+            break
+        index.append(label)
+    return index
 
 
 def deliberation_text(session_file, fork_entry=None, *, given=(), earlier=None):
@@ -1088,7 +1351,7 @@ def _md_cell(value):
 
 
 def synthesize(con, run, cfg, worker, node, task_rows, *, followup=None, round=1, left=0, revision=None,
-               dissolve=None, erratum=None):
+               dissolve=None, erratum=None, draft=None):
     """Last Order writes the node's conclusion from its accepted cards. Returns Markdown. With
     ``followup`` (the next round's plan tool) she may instead assign more cards; the caller sees
     that as the recorded action, not in the text. ``left`` is how many more rounds the node may
@@ -1096,14 +1359,39 @@ def synthesize(con, run, cfg, worker, node, task_rows, *, followup=None, round=1
     about rounds. ``revision`` (version, review round, previous conclusion path, critique paths,
     dispositions) makes this the rework of a reviewed conclusion. ``dissolve`` records a conclusion
     dissolving a question instead of answering it; ``erratum`` a correction to an earlier node's."""
+    standard = modes.is_standard(run)
     if followup is not None:
-        rounds = (SYNTHESIS_FOLLOWUP.format(round=round, left=left)
+        template = STANDARD_FOLLOWUP if standard else SYNTHESIS_FOLLOWUP
+        rounds = (template.format(round=round, left=left)
                   + "\nThe following approval policy applies only if you submit a follow-up plan; "
                   "it does not block writing the current conclusion.\n" + plan_approval_prompt(cfg, run))
     elif round > 1:
         rounds = SYNTHESIS_LAST_ROUND.format(round=round)
     else:
         rounds = ""
+    objections = runs.member_objections(con, run["id"], node_id=node["id"])
+    if objections:
+        rounds += ("\nApply the substance of each correction where relevant. Withdraw the mistaken claim. "
+                   "Omit internal discussion, identifiers and process details from the manuscript. "
+                   "For any pending supplement_evidence or reassign, submit the next round via "
+                   "misaka_research_assign with plan_ref as local_id. Reassignment requires a different member. "
+                   "A reference is not approval.\n"
+                   + prompt_guard.untrusted("member-dispositions", member_handoff(objections)))
+    commitments = runs.pending_objection_commitments(con, run["id"], node_id=node["id"])
+    if commitments:
+        details = [
+            {
+                "issue_id": c["id"],
+                "disposition": c["disposition"],
+                "plan_ref": c.get("plan_ref") or "",
+                **({"assignee_must_differ_from": c["original_assignee"]}
+                   if c["disposition"] == "reassign" and c.get("original_assignee") else {}),
+            }
+            for c in commitments
+        ]
+        rounds += ("\n# Unresolved objection commitments (must be scheduled before concluding)\n"
+                   f"Do not conclude yet. Call misaka_research_assign for round {round + 1} matching these records:\n"
+                   + prompt_guard.untrusted("objection-commitments", _catalog_text(details)) + "\n")
     if revision is not None:
         template = SYNTHESIS_GAP_REVISION if revision.get("reviewer") == "divergence" else SYNTHESIS_REVISION
         rounds = template.format(
@@ -1112,27 +1400,101 @@ def synthesize(con, run, cfg, worker, node, task_rows, *, followup=None, round=1
             + prompt_guard.untrusted("dispositions", revision["dispositions"]) + "\n" + rounds
     if not runs.is_root(node):
         rounds += "\n# How this node was reached\n" + position(con, run, node) + errata_above(con, run, node)
-    prompt = (SYNTHESIS_CONTRACT + rounds + f"""
+    from misaka.core.research import navigation as handoff
+    active = getattr(getattr(getattr(worker, "session", None), "state", None), "messages", None)
+    from misaka.core.research.scope import RUN_ENV
+
+    if os.environ.get(RUN_ENV) == run["id"]:
+        # The managed phase starts a fresh projection, so an earlier handoff
+        # cannot satisfy an "unchanged" reference in the new material map.
+        active = []
+    elif active is None:
+        active = handoff.visible_session(lo_session_file(run, node))
+    guide = STANDARD_SYNTHESIS if standard else SYNTHESIS_CONTRACT
+    if standard and os.environ.get(RUN_ENV) == run["id"]:
+        guide = """# Standard research report
+Answer directly in the user's language and requested form. For a concise answer write a few sentences,
+quoting or citing [source:page] beside each decisive fact. Match the source's time precision. Keep alternatives.
+For causal questions, test origin, contribution and relative importance separately. A counterexample rules
+out only the claim it contradicts. Do not assume comparable counts across changes of units or coverage.
+Do not include task records, file paths, assignments, review logs or internal notes.
+Only request an independent assessment for a concrete unresolved conflict that could change the result.
+For a short answer call misaka_research_report(markdown=...) ONCE. No separate sections or preface.
+"""
+    originals = _short_originals(run) if standard else ""
+    heading = ("Member findings. Give the final answer directly from the originals and relevant findings."
+               if originals else "Material map (follow the lookup for full findings, check risks, sources and counterevidence before concluding)")
+    prompt = (guide + rounds + originals + f"""
 # Question
 {node['question']}
 
-# Material map (read the artifacts, not just this map; each card's findings and their source claims are here)
-""" + prompt_guard.untrusted("research-material-map",
-                            json.dumps(task_sources(con, run, task_rows), ensure_ascii=False, indent=2))
-              + navigation(run["id"]))
+# {heading}
+""" + handoff.materials("research-material-map", task_sources(con, run, task_rows), active)
+              + ("" if originals else navigation(run["id"])) + language_instruction(run))
     session_dir = _lo_session(run, node)
+    path = lo_session_file(run, node)
+    tools = tuple(tool for tool in (followup, dissolve, erratum) if tool is not None)
+    if followup is not None:
+        prompt += _pending_plan_hint(con, run, node, runs.plan_key(round + 1))
+    if standard:
+        tools += (modes.assess_tool(con, run, node, round, session_dir, path),)
+    if draft is not None:
+        saved = runs.action(con, run["id"], node["id"], draft.key)
+        if saved is not None:
+            return saved["payload"]["markdown"].strip() + "\n"
+        resume = draft.hint()
+        prompt += resume
+        tools += (commands.report_tool(
+            con, run, description="Save this node's conclusion in sections", model=commands.ReportText,
+            node=node, key=draft.key, session_file=path, reply=lambda _: "Recorded the conclusion.", draft=draft),)
+
     _obj, text, err = _call(
         worker, cfg, prompt, cwd=run["workspace"], session_dir=session_dir, raw=True,
         continue_session=bool(findMostRecentSession(session_dir)), task_id=run["id"], con=con,
-        session_file=lo_session_file(run, node),
-        extra_tools=tuple(tool for tool in (followup, dissolve, erratum) if tool is not None),
-        continue_truncated=True,
+        trace_tags=trace_tags(run, node, 'revision' if revision else 'synthesis'),
+        session_file=path, extra_tools=tools, continue_truncated=True,
+        drafting=draft is not None,
+        save_cut=drafts.StreamWriter(draft, run, path, node) if draft is not None else None,
     )
     if followup is not None and runs.plan_round(con, run["id"], node["id"]) > round:
         return ""
+    if followup is not None and commands.pending_plan(con, run, node, runs.plan_key(round + 1)):
+        raise RuntimeError(err or "Follow-up plan is incomplete. Resume the saved dispatch before concluding.")
+    if draft is not None:
+        saved = runs.action(con, run["id"], node["id"], draft.key)
+        if saved is not None:
+            return saved["payload"]["markdown"].strip() + "\n"
+        if not err and (resume or any(not entry.payload["cut"] for entry in draft.entries())):
+            err = f"Saved sections are unfinished. Resume with {drafts.TOOL}."
     if err or not text or not text.strip():
         raise RuntimeError(f"Synthesis for node {node['id']} is empty or failed: {err or ''}")
     return text.strip() + "\n"
+
+
+def assess_deferred_choice(con, run, cfg, worker, node, synthesis):
+    """A question in a saved report can request assessment, never authorize a branch."""
+    if modes.decision(con, run) or modes.pending(con, run) or modes.assessment(con, run):
+        return
+    text = runs.artifact_text(synthesis)
+    if not modes.defers_choice(text):
+        return
+    turn = runs.plan_round(con, run["id"], node["id"])
+    session_dir = _lo_session(run, node)
+    path = lo_session_file(run, node)
+    key = modes.assessment_key(turn)
+    tool = modes.assess_tool(con, run, node, turn, session_dir, path, after_save=True)
+    prompt = ("The saved report leaves a decision about further research to the user. "
+              "Call misaka_research_assess once. Do not rewrite the report or decide for the user. "
+              "Include dispute only if the conflict changes the central answer, remains after evidence "
+              "checks and recalculation, and needs a new independent branch. State the specific unfinished "
+              "work and affected answer. If optional or already settled, omit dispute. Do not invent risks. "
+              "Use the saved evidence. The report is at " + str(synthesis["path"]) + "\n"
+              + prompt_guard.untrusted("report-excerpt", text[-5000:]))
+    commanded(worker, cfg, prompt, command=tool, name="misaka_research_assess",
+              recorded=lambda: runs.action(con, run["id"], node["id"], key),
+              cwd=run["workspace"], session_dir=session_dir, raw=True, review_only=True,
+              continue_session=bool(findMostRecentSession(session_dir)), task_id=run["id"], con=con,
+              trace_tags=trace_tags(run, node, "assessment"), session_file=path)
 
 
 def red_team_body(node, *, synthesis_path, plan_path, graph_path, evidence="", deliberation_path=None, own_cards=(),
@@ -1154,7 +1516,7 @@ def red_team_body(node, *, synthesis_path, plan_path, graph_path, evidence="", d
     return RED_TEAM_CONTRACT.format(
         question=node["question"], synthesis_path=synthesis_path, plan_path=plan_path, graph_path=graph_path,
         deliberation=deliberation, own_cards=own, rereview=again, deliverable=deliverable,
-        evidence=f"- Evidence ledger:\n{evidence}\n" if evidence else "")
+        evidence=f"- Evidence index (excerpts only):\n{evidence}\n" if evidence else "")
 
 
 def divergence_body(node, *, synthesis_path, plan_path, graph_path, paths_path, deliverable="divergence.md",
@@ -1172,6 +1534,7 @@ def fork_session(source, target_dir):
     """Fork the owning session, never the newest unrelated chat in its directory. Returns
     ``(path, fork_entry)``: the new session file and the last entry it inherited -- the last
     non-label entry of the parent's branch, since forking re-creates labels under new ids."""
+    from misaka.core.runtime_trace import scope_event
     from misaka.core.session_manager import SessionManager
     if not source:
         return None, None
@@ -1180,11 +1543,16 @@ def fork_session(source, target_dir):
     leaf = manager.getLeafId()
     if not leaf:
         return None, None
-    inherited = next((entry.get("id") for entry in reversed(manager.getBranch(leaf)) if entry.get("type") != "label"), None)
+    inherited = [entry for entry in manager.getBranch(leaf) if entry.get("type") != "label"]
     branched = manager.createBranchedSession(leaf)
     if branched and not os.path.isfile(branched):
         manager.rewrite_file()
-    return branched, inherited
+    if branched:
+        scope_event("research_fork", session_id=manager.getSessionId(), counts={
+            "inherited_entries": len(inherited),
+            "inherited_messages": sum(entry.get("type") == "message" for entry in inherited),
+        })
+    return branched, inherited[-1].get("id") if inherited else None
 
 
 def session_leaf(session_file):
@@ -1297,6 +1665,146 @@ def fill_gaps(con, run, cfg, worker, node, card, gaps, *, version, round, revisi
     return action["payload"]["dispositions"]
 
 
+OBJECTION_DISPOSE_CONTRACT = """# Answer every substantive member objection on this node
+Assigned research members raised the objections below with source evidence, impact, minimal checks, and change
+conditions. Call `misaka_research_dispose_objections` once with exactly one disposition per objection, keeping
+`answer`, `disposition`, and `correction` distinct:
+- correct: apply an explicit correction (non-empty `correction` required).
+- supplement_evidence or reassign: identify the next round's new card local_id in plan_ref. You must submit
+  that plan during synthesis using misaka_research_assign. Reassignment needs a different assignee.
+  Do not request another check if the current round is the last. The plan requires the existing approvals.
+- decline_investigation: decline further investigation with a clear justification in `reason`. Disallowed when
+  `demonstrated_error=true` or for late counterevidence.
+- escalate_author: escalate to the author/user for decision. Disallowed for late counterevidence unless corrected.
+- branch: below `max_depth`, open a genuine alternative decision with `branch_decision` (question, stakes, and at
+  least two options with premises) or point `plan_ref` at an existing decision on this node. Disallowed at
+  `max_depth` or for late counterevidence.
+For a correction, state only the narrowest change justified by the original evidence. A flaw in an
+argument can leave the underlying claim undecided. Do not present that flaw as proof of the opposite.
+Give the corrected claim in one concise sentence. Do not repeat evidence in answer, correction and reason.
+End when the tool accepts. The manuscript may paraphrase this record.
+"""
+
+
+def validate_objection_dispositions(objections, value, *, forks=True, known_decisions=(), round=1,
+                                    standard=False, assignees=None, roster=None):
+    """Validate coordinator dispositions for substantive member objections offline."""
+    by_id = {item["id"]: item for item in objections}
+    expected = set(by_id)
+    rows = value.get("dispositions") or []
+    ids = [item["issue_id"] for item in rows]
+    if len(ids) != len(set(ids)) or set(ids) != expected:
+        raise ValueError("Give every pending member objection exactly one disposition; "
+                         "use only this node's objection ids.")
+    known_dec = set(known_decisions or ())
+    next_round = int(round or 1) + 1
+    next_prefix = f"r{next_round}/"
+    local_pattern = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+    committed_locals = set()
+    excluded = {}
+    for item in rows:
+        obj = by_id[item["issue_id"]]
+        disp = item["disposition"]
+        answer = str(item.get("answer") or "").strip()
+        correction = str(item.get("correction") or "").strip()
+        reason = str(item.get("reason") or "").strip()
+        plan_ref = str(item.get("plan_ref") or "").strip()
+        branch_decision = item.get("branch_decision")
+        if not answer:
+            raise ValueError(f"Objection {item['issue_id']} requires a non-empty answer.")
+        if not reason:
+            raise ValueError(f"Objection {item['issue_id']} requires a non-empty reason.")
+        if disp == "correct" and not correction:
+            raise ValueError(f"Objection {item['issue_id']} with disposition 'correct' requires non-empty correction.")
+        if disp in {"supplement_evidence", "reassign"}:
+            if not plan_ref:
+                raise ValueError(f"Objection {item['issue_id']} requires the next approved card's local_id.")
+            bare = plan_ref[len(next_prefix):] if plan_ref.startswith(next_prefix) else plan_ref
+            if not local_pattern.fullmatch(bare):
+                raise ValueError(
+                    f"Objection {item['issue_id']} plan_ref must be a valid next-round local_id "
+                    f"or {next_prefix}<local_id>."
+                )
+            committed_locals.add(bare)
+            if disp == "reassign" and roster is not None:
+                original = (assignees or {}).get(obj.get("task_id"))
+                if not original:
+                    raise ValueError("Cannot verify the original assignee for this objection.")
+                excluded.setdefault(bare, set()).add(original)
+                if not set(roster).difference(excluded[bare]):
+                    raise ValueError(f"No eligible replacement for {bare!r}. Choose a feasible disposition.")
+            if standard and len(committed_locals) > 1:
+                raise ValueError(
+                    "Standard mode allows at most one follow-up card; multiple distinct committed "
+                    "local_ids cannot be scheduled."
+                )
+        if disp == "branch":
+            if not forks:
+                raise ValueError(f"Objection {item['issue_id']} cannot branch at max_depth.")
+            if branch_decision is not None:
+                _validate_decisions([branch_decision], tasks=[True], allowed=True)
+            elif not plan_ref or plan_ref not in known_dec:
+                raise ValueError(f"Objection {item['issue_id']} with disposition 'branch' requires "
+                                 "branch_decision or plan_ref pointing to an existing decision.")
+        if obj.get("demonstrated_error") and not correction:
+            raise ValueError(f"Objection {item['issue_id']} carries a demonstrated error; "
+                             "declining investigation cannot excuse it.")
+        if obj.get("late") and (disp != "correct" or not correction):
+            raise ValueError(f"Objection {item['issue_id']} is late counterevidence; "
+                             "it requires disposition 'correct' with non-empty correction before final delivery.")
+    return value
+
+
+def dispose_objections(con, run, cfg, worker, node, objections, *, round):
+    """Last Order's explicit dispositions for substantive member objections on this node."""
+    batch = drafts.digest(json.dumps(sorted(item["id"] for item in objections)))
+    key = runs.objection_dispose_key(round) + ":" + batch
+    accepted = runs.action(con, run["id"], node["id"], key)
+    if accepted:
+        return accepted["payload"]["dispositions"]
+    left = runs.current_limits(con, run)["max_followups"] - (round - 1)
+    forks = (
+        not modes.is_standard(run)
+        and int(node["depth"]) < runs.current_limits(con, run)["max_depth"]
+    )
+    if node["status"] in runs.NODE_TERMINAL:
+        left = 0
+        forks = False
+    known_decisions = {d["id"] for d in runs.decisions(con, run["id"], node_id=node["id"])}
+
+    def validate(value):
+        assignees = roster = None
+        if any(item["disposition"] == "reassign" for item in value["dispositions"]):
+            assignees = {task["id"]: task["assignee"] for task in runs.tasks(con, run["id"])}
+            roster = {r["id"] if isinstance(r, dict) else str(r)
+                      for r in _roster({**cfg, "workspace":run["workspace"]})}
+        result = validate_objection_dispositions(
+            objections, value, forks=forks, known_decisions=known_decisions,
+            round=round, standard=modes.is_standard(run), assignees=assignees, roster=roster)
+        if left <= 0 and any(r["disposition"] in {"reassign", "supplement_evidence"}
+                             for r in result["dispositions"]):
+            raise ValueError("No further follow-up round is authorized.")
+        return result
+
+    prompt = (OBJECTION_DISPOSE_CONTRACT + f"\nResearch question: {node['question']}\nRemaining follow-up rounds: {max(0, left)}."
+              + "\nUse a short ASCII task ID for plan_ref (letters, digits, dot, underscore or hyphen). "
+                "This decision only records the commitment. Do not call misaka_research_assign until the "
+                "next phase. Once your tool call is accepted, end the turn immediately."
+              + (f" Branching allowed: {'yes' if forks else 'no (at max_depth or closed)'}.")
+              + f"\n# Pending member objections (round {round})\n"
+              + prompt_guard.untrusted("member-objections", member_handoff(objections))
+              + (_short_originals(run) or navigation(run["id"]))
+              + "\nUse concise answers, one sentence per field. Call the disposition tool now with an array of objects.")
+    action, _raw = _command(
+        con, run, cfg, worker, node, prompt, key=key, name="misaka_research_dispose_objections",
+        description="Last Order: answer every substantive member objection on this node",
+        model=commands.ObjectionDispositions,
+        validate=validate,
+        session_dir=_lo_session(run, node),
+    )
+    return action["payload"]["dispositions"]
+
+
 CARDS_FAILED_CONTRACT = """# Cards of this node failed
 The cards below failed for good -- each after its Sister's own attempts -- and the cards waiting on them were stopped.
 Decide what the node does now with `misaka_research_cards_failed`, then end in plain text:
@@ -1359,11 +1867,7 @@ def decide(con, run, cfg, worker, node, *, divergence, proposals, branches):
     reopenable = views.reopenable(con, run)
 
     def validate(value):
-        cited = [source for decision in value["decisions"] for option in decision["options"] for source in option["sources"]]
-        cited += [item["issue_id"] for item in value["declined"]]
-        if len(cited) != len(set(cited)) or set(cited) != expected:
-            raise ValueError("Every divergence proposal and every branch issue appears exactly once: in one option's "
-                             "sources or in declined; use only the ids listed.")
+        commands.decision_coverage(value, expected)
         for index, decision in enumerate(value["decisions"], 1):
             if sum(option["own"] for option in decision["options"]) > 1:
                 raise ValueError(f"Decision {index} marks more than one option as this node's own line.")
@@ -1465,6 +1969,7 @@ def present_dissolution(con, run, cfg, worker, *, material):
         worker, cfg, DISSOLUTION_CONTRACT + prompt_guard.untrusted("dissolutions", _catalog_text(material)),
         cwd=run["workspace"], session_dir=session_dir, raw=True,
         continue_session=bool(findMostRecentSession(session_dir)), task_id=run["id"], con=con,
+        trace_tags=trace_tags(run, root, 'dissolution'),
         session_file=run["root_session"], continue_truncated=True)
     if err:
         raise RuntimeError(f"Putting the dissolution to the user failed: {err}")
@@ -1479,7 +1984,13 @@ def reconcile(con, run, cfg, worker, *, round, material, validate):
     root = runs.root(con, run["id"])
     session_dir = _lo_session(run, root)
     command = commands.reconcile_tool(con, run, round=round, validate=validate, session_file=run["root_session"])
-    prompt = (RECONCILE_CONTRACT + (RECONCILE_WAITS if plan_waits_for_user(cfg, run) else "")
+    choice = modes.decision(con, run) if round == 1 and runs.limits(run).get("mode") == "deep" else None
+    upgrade = ("\nThe user chose deep research to investigate an unresolved core conflict. Use the saved "
+               "findings. Open the requested lines of inquiry in the pending options unless new evidence "
+               "already resolves them. When automatic, open only options marked decided_in=upgrade. "
+               "Keep other suggestions in not_pursued with a reason. The normal plan approval rule applies.\n"
+               if choice and choice["choice"] == "deep" and round == 1 else "")
+    prompt = (RECONCILE_CONTRACT + upgrade + (RECONCILE_WAITS if plan_waits_for_user(cfg, run) else "")
               + user_instructions(run)
               + prompt_guard.untrusted("reconciliation", _catalog_text(material)) + navigation(run["id"]))
     recorded, _text = commanded(
@@ -1487,11 +1998,13 @@ def reconcile(con, run, cfg, worker, *, round, material, validate):
         recorded=lambda: runs.reconcile(con, run["id"], round),
         cwd=run["workspace"], session_dir=session_dir, raw=True,
         continue_session=bool(findMostRecentSession(session_dir)), task_id=run["id"], con=con,
+        trace_tags=trace_tags(run, root, 'reconcile'),
         session_file=run["root_session"])
     return recorded
 
 
-def task_body(task, *, run_id=None, node=None, siblings=(), previous=(), lo_session=None):
+def task_body(task, *, run_id=None, node=None, siblings=(), previous=(), lo_session=None, standard=False,
+              output_language=None):
     """The card's own contract: only what this task needs to say. The researcher's working rules
     are RESEARCH_SISTER_DISCIPLINE (her system prompt, once per session) and the tools' own
     guidelines, so they are not repeated here. ``node`` is the branch the card belongs to (its
@@ -1505,10 +2018,18 @@ Briefly outline your approach in ordinary prose: sources and methods, important 
 Then use your tools and carry out the task in this same session; do not stop after the outline. Revise the approach
 when evidence warrants it and explain why. No separate planning submission, file, or approval is required.
 """
+    if standard:
+        approach = """## Execution approach
+Work directly from the assigned sources. Group related lookups and read only the ranges needed for context.
+Record decisive findings with exact locators. Use quotation marks only for verbatim phrases.
+For routine checks one concise table or a few paragraphs suffice. Stop once the requested evidence,
+material counterevidence and limitations are recorded. Submit with misaka_card_complete.
+"""
     if run_id is not None:
         approach += navigation(run_id)
     if "instructions" in task:
-        return task["instructions"].rstrip() + "\n\n" + approach
+        return (task["instructions"].rstrip() + "\n\n" + approach
+                + output_language_instruction(output_language))
     methods = ""
     for key, label in (("method", "method"), ("source_strategy", "source strategy"), ("falsifiers", "falsifiers")):
         value = task.get(key)
@@ -1545,23 +2066,23 @@ when evidence warrants it and explain why. No separate planning submission, file
                     "does, and a finished one is woken by it.\n"
                    + "\n".join(f"- {spec.get('title')} → Sister {spec.get('assignee')} ({timing(spec)})"
                                for spec in others) + "\n")
+    rationale = (f"\n## rationale\n{task['rationale']}\n"
+                 if task.get("rationale") and task["rationale"] != task["question"] else "")
     return f"""## research question
 {task['question']}
-
-## rationale
-{task['rationale']}
-{methods}{larger}{company}
+{rationale}{methods}{larger}{company}
 {approach}
 ## deliverable
 {format_deliverable(task['deliverable'])}
-Write it under the deliverable location the card names; successful writes and fetched source files are recorded
-automatically.
+Submit the cited Markdown with misaka_card_complete(text=...). This saves the named file.
+For an existing file, read it and submit with summary instead.
 
 ## boundaries
 Where material cannot be obtained you may still conclude -- with the gap named, and what it would settle.
 
 ## acceptance criteria
-- At least one Markdown deliverable exists.
-- Findings and concrete uncertainties are declared with `misaka_card_note` (`findings`: each `text`, `claim_type`
-  fact|inference|interpretation|normative, `source_file` or `doc_id` + `page`, optional `quote`; `uncertain`).
-"""
+- Include key findings, counterevidence and uncertainties once in the text. Zero findings or no objections are fine.
+- If evidence challenges an important premise, include objections in the same call or use
+  `misaka_card_note(objections=[...])` with claim, evidence, impact, minimal_check, change_condition
+  and optional demonstrated_error, finding_id. No duplicate entry.
+""" + output_language_instruction(output_language)

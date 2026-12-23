@@ -33,33 +33,16 @@ ROLES = {"last_order"}
 SESSION_KINDS = {"foreground", "dm"}
 _LOG = logging.getLogger("misaka.extensions.research_recovery")
 
-# The model explains the failure from the attribution; the identifiers and the user's own paths are
-# not needed for that and would otherwise leave the machine in the transcript.
-_MODEL_HIDDEN_RECEIPT_KEYS = frozenset({"session_id", "request_id", "logical_request_id", "response_id"})
+# Error prose, identifiers and role details stay in the local diagnostic ledger.
+_MODEL_RECEIPT_FIELDS = (
+    "category", "origin", "stage", "status_code", "callback", "attempts", "retry_delays_ms",
+    "provider_attempts", "provider_retry_delays_ms", "session_attempts", "session_retry_delays_ms",
+    "active_concurrency", "stop_reason", "timestamp",
+)
 
 
 def model_facing_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
-    visible = {key: value for key, value in receipt.items() if key not in _MODEL_HIDDEN_RECEIPT_KEYS}
-    message = visible.get("error_message")
-    if isinstance(message, str):
-        visible["error_message"] = _scrub_local_paths(message)
-    return visible
-
-
-def _scrub_local_paths(text: str) -> str:
-    roots = []
-    try:
-        roots.append((str(Path.home()), "~"))
-    except (OSError, RuntimeError):
-        pass
-    try:
-        roots.append((str(home.home()), "<misaka-home>"))
-    except (OSError, ValueError):
-        pass
-    for needle, replacement in sorted(roots, key=lambda item: -len(item[0])):
-        if needle:
-            text = text.replace(needle, replacement)
-    return text
+    return {key: receipt[key] for key in _MODEL_RECEIPT_FIELDS if key in receipt}
 
 
 class ResumeAssistantParams(BaseModel):
@@ -182,6 +165,7 @@ class _ResumeRequest:
     origin: tuple
     adopt_here: bool
     clarification: str
+    selection: recovery.ResumeSelection
 
     def in_origin(self, ctx):
         try:
@@ -196,6 +180,7 @@ class _ResumeRequest:
         result = submit("research", {
             "run_id": self.run_id, "user_confirmed": True,
             "adopt_here": self.adopt_here, "clarification": self.clarification,
+            "selection": self.selection,
         })
         if not inspect.isawaitable(result):
             raise RuntimeError("The Research driver did not return a resume receipt.")
@@ -211,7 +196,9 @@ async def _refresh_state(state: dict[str, Any], ctx: Any) -> list[dict[str, Any]
         )
     visible = [item for item in found if item["run_id"] not in state["dismissed"]]
     state["runs"] = visible
-    state["indexed_ids"] = [item["run_id"] for item in _recoverable_prompt_candidates(visible)]
+    # A choice refers to what was displayed, even when another run moves ahead of it.
+    if not state.get("presented"):
+        state["indexed_ids"] = [item["run_id"] for item in _recoverable_prompt_candidates(visible)]
     return visible
 
 
@@ -219,10 +206,21 @@ def _resolve_target(state: dict[str, Any], params: ResumeAssistantParams) -> dic
     by_id = {item["run_id"]: item for item in state["runs"]}
     if params.run_id:
         return by_id.get(params.run_id.strip())
-    indexed = state.get("indexed_ids") or [item["run_id"] for item in _recoverable_prompt_candidates(state["runs"])]
+    indexed = state["indexed_ids"]
     if 1 <= params.choice <= len(indexed):
         return by_id.get(indexed[params.choice - 1])
     return None
+
+
+def _prompt_current(items):
+    # A slash command may have closed a run before this conversation's first model turn.
+    # Recheck just the displayed choices once. A changed list requires a new decision.
+    try:
+        with closing(recovery._open_ro(Path(CFG["db"]).expanduser().resolve())) as con:
+            return all(recovery.ResumeSelection.from_item(item).matches(con)
+                       for item in items if item.get("awaiting_approval_nodes") and "waiting_plans" in item)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
+        return False
 
 
 async def _handoff_blocker(request: _ResumeRequest, ctx):
@@ -235,6 +233,8 @@ async def _handoff_blocker(request: _ResumeRequest, ctx):
         if not os.path.isdir(run["workspace"]):
             return f"The project folder for research run {request.run_id} is unavailable.", {}
         saved = run["root_session"]
+        if saved != request.selection.saved_root:
+            return "The saved window changed. Select the intended study again.", {}
         if saved and not request.adopt_here and home.folded(saved) != request.origin[1]:
             return (
                 (f"Research run {request.run_id} belongs to another Last Order conversation. "
@@ -247,6 +247,8 @@ async def _handoff_blocker(request: _ResumeRequest, ctx):
                 check.message or f"Refused: research run {request.run_id} is still live or unverified.",
                 {"state": check.state},
             )
+        if not request.in_origin(ctx) or not request.selection.matches(con):
+            return "The study or plan changed. Check /research status and select the intended study again.", {}
     return None
 
 
@@ -289,12 +291,20 @@ def register(harn: Any) -> None:
 
     def dismiss(rid):
         state["dismissed"].add(rid)
-        state["indexed_ids"] = [item for item in state["indexed_ids"] if item != rid]
+        # Keep a gap instead of transferring the displayed choice to another study.
         # An explicit run_id resolves straight from `runs`, so a dismissed run must leave it too.
         state["runs"] = [item for item in state["runs"] if item["run_id"] != rid]
         pending.pop(rid, None)
+        state.pop("prompt", None)
 
     async def session_start(event, ctx):
+        origin = _session_location(ctx)
+        if state.get("origin") != origin:
+            state.update(origin=origin, runs=[], indexed_ids=[], dismissed=set(), presented=False, prompt="",
+                         needs_new_turn=False)
+            pending.clear()
+        if state.get("presented"):
+            return
         # Research hands over the runs it would have hinted about itself, so a failed refresh
         # here cannot leave the user without any prompt.
         handed_over = list(getattr(getattr(ctx, "sessionManager", None), "researchRecoveryPending", ()) or ())
@@ -302,13 +312,21 @@ def register(harn: Any) -> None:
             visible = await _refresh_state(state, ctx)
         except Exception as error:  # noqa: BLE001 - startup check must never block opening Last Order
             _LOG.warning("Research recovery check failed at session start: %s", error)
-            await _notify_plain_hints(ctx, handed_over)
+            try:
+                await _notify_plain_hints(ctx, handed_over)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                _notify(ctx, "暂时无法检查研究状态，稍后可用 /research status 检查。", "warning")
             return
+        state["presented"] = True
+        state["prompt"] = _format_recovery_section(visible)
         banner = _format_startup_banner(_recoverable_prompt_candidates(visible))
         uncertain = [item for item in visible if item["state"] == "unverified" and item["awaiting_approval_nodes"]]
         if uncertain:
             text = "有待批准的研究方案仍在保存记录中，暂时无法确认原窗口是否还在运行。可以先查看原窗口状态。"
             banner = f"{banner}\n{text}" if banner else text
+        actions = [recovery.manual_action(item["run_id"], item.get("status")) for item in visible
+                   if item["run_id"] in handed_over and not item["awaiting_approval_nodes"]]
+        banner = "\n".join(filter(None, [banner, *actions]))
         if banner:
             _notify(ctx, banner)
         covered = {item["run_id"] for item in visible}
@@ -316,21 +334,29 @@ def register(harn: Any) -> None:
 
     async def before_agent_start(event, ctx):
         sections = event["systemPromptOptions"]["sections"]
-        try:
-            visible = await _refresh_state(state, ctx)
-        except Exception:  # noqa: BLE001 - read-only check must never block ordinary chat
-            sections.pop("research_recovery", None)
-            return
-        prompt_text = _format_recovery_section(visible)
-        if prompt_text:
+        # One introduction per opening. Ownership and the exact plan are checked on action.
+        prompt_text = state.pop("prompt", "")
+        if prompt_text and await asyncio.to_thread(_prompt_current, state["runs"]):
             sections["research_recovery"] = prompt_text
         else:
             sections.pop("research_recovery", None)
 
     async def resume_execute(tool_call_id, raw, signal, on_update, ctx):
         params = raw if isinstance(raw, ResumeAssistantParams) else ResumeAssistantParams(**(raw or {}))
-        if not state["runs"]:
-            await _refresh_state(state, ctx)
+        # If startup failed, a later query can display a menu, never confirm a number
+        # the user has not seen. Repeated model calls during that turn cannot stand in
+        # for a new decision.
+        unseen = state.get("origin") != _session_location(ctx) or not state.get("presented")
+        if unseen:
+            await session_start({}, ctx)
+        if (unseen and not params.run_id) or state.get("needs_new_turn"):
+            is_idle = getattr(ctx, "isIdle", None)
+            state["needs_new_turn"] = callable(is_idle) and not is_idle()
+            menu = _format_startup_banner(_recoverable_prompt_candidates(state["runs"]))
+            return _resume_response(
+                (menu or "尚未获得可恢复的研究列表，可用 /research status 查看。")
+                + "\n请用户核对后重新确认，本轮不执行恢复。", params.run_id, needs_confirmation=True,
+            )
         target = _resolve_target(state, params)
         if target is None:
             return _resume_response("No matching interrupted research run was found to resume.", params.run_id)
@@ -346,7 +372,8 @@ def register(harn: Any) -> None:
                 rid,
             )
 
-        request = _ResumeRequest(rid, _session_location(ctx), params.adopt_here, params.clarification.strip())
+        request = _ResumeRequest(rid, _session_location(ctx), params.adopt_here, params.clarification.strip(),
+                                 recovery.ResumeSelection.from_item(target, _session_file_of(ctx)))
         try:
             blocker = await _handoff_blocker(request, ctx)
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
@@ -397,6 +424,7 @@ def register(harn: Any) -> None:
             _notify(ctx, text, "warning")
 
     async def agent_settled(event, ctx):
+        state["needs_new_turn"] = False
         requests = list(pending.values())
         pending.clear()
         for request in requests:
@@ -422,7 +450,14 @@ def register(harn: Any) -> None:
 
     async def explain_failure_execute(tool_call_id, raw, signal, on_update, ctx):
         params = raw if isinstance(raw, ExplainFailureParams) else ExplainFailureParams(**(raw or {}))
-        receipts = recentFailureReceipts(limit=params.limit, provider=params.provider)
+        from misaka.core.runtime_trace import current_scope
+
+        session_id = _session_id_of(ctx)
+        scope = current_scope(session_id)
+        receipts = await asyncio.to_thread(
+            recentFailureReceipts, limit=params.limit, provider=params.provider, session_id=session_id,
+            run_id=scope.run_id if scope else session_id, main_only=True,
+        ) if session_id else []
         if not receipts:
             return {"content": [{"type": "text", "text": "No recent model request failures have been recorded."}], "details": {}}
         return {"content": [{"type": "text", "text": json.dumps([model_facing_receipt(receipt) for receipt in receipts], ensure_ascii=False, indent=2)}], "details": {"count": len(receipts)}}
@@ -448,8 +483,8 @@ def register(harn: Any) -> None:
         name="misaka_explain_last_failure",
         label="Inspect recent provider failure receipts",
         description=(
-            "Inspect sanitized diagnostic receipts for recent model/provider failures (attribution, stage, "
-            "status code, request/response IDs, retry counts, concurrency) so Last Order can explain errors in plain language."
+            "Inspect failure receipts for recent main requests in this conversation only "
+            "(attribution, stage, status code, retry counts and concurrency)."
         ),
         parameters=typeboxSchema(ExplainFailureParams),
         execute=explain_failure_execute,

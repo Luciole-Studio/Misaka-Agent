@@ -22,7 +22,10 @@ SELECT n.id AS node_id, n.run_id, n.status AS node_status, n.session_file, n.run
 FROM research_execution AS n
 JOIN research_runs AS r ON r.id=n.run_id
 WHERE n.status IN ('awaiting_approval','planning') AND (({_ACTIVE_RUN}) OR r.status='stopped')
+  AND (r.origin_session IS NOT NULL OR NOT EXISTS (
+       SELECT 1 FROM events e WHERE e.task_id=r.id AND e.kind='research_conversation_closed'))
   AND (COALESCE(n.last_error,'')=''
+       OR n.last_error='the node''s window was closed before its routine finished'
        OR n.last_error GLOB 'claim refused: runner key mismatch:*'
        OR n.last_error='claim refused: this process was started without a runner key') AND """
 _NODE_DIR = re.compile(r"(r_[0-9a-f]+)--node-(b_[0-9a-f]+)")
@@ -43,9 +46,9 @@ def _pending(con, condition, parameters):
             continue
         row["driver_lock"], row["driver_expires"] = held.lease_token, held.lease_expires
         planning = row["node_status"] == "planning"
-        if planning and not runs.keeps_manual_approval(row):
-            continue
         current = runs.current_plan(con, rid, nid)
+        if planning and not runs.plan_requires_approval(row, current):
+            continue
         if runs.plan_pending_approval(con, rid, nid, current=current, planning=planning):
             _, plan = current
             row["plan_call"] = plan["tool_call_id"]
@@ -57,6 +60,51 @@ def _pending(con, condition, parameters):
 async def _owner_record(path):
     """The catalog owner record for a transcript, read off the event loop."""
     return await asyncio.to_thread(session_catalog.owner_record, path, strict=True)
+
+
+def waiting_plans(con, run_id):
+    return tuple(sorted((row["node_id"], row["plan_call"])
+                        for row in _pending(con, "n.run_id=?", (run_id,))))
+
+
+class ChangedSelection(RuntimeError):
+    """The run changed after the user saw a numbered recovery offer."""
+
+
+@dataclass(frozen=True)
+class ResumeSelection:
+    """The exact saved conversation and pending decisions the user selected."""
+    run_id: str
+    saved_root: str | None
+    status: str | None
+    waiting_plans: tuple
+    origin_session: str | None = None
+
+    @classmethod
+    def from_item(cls, item, default_root=None):
+        return cls(item["run_id"], item.get("root_session", default_root) or None, item.get("status"),
+                   item.get("waiting_plans", ()), item.get("origin_session"))
+
+    def matches(self, con):
+        run = runs.get(con, self.run_id)
+        return bool(run and run["status"] != "done" and (not self.status or self.status == run["status"])
+                    and self.origin_session == run["origin_session"] and self.saved_root == run["root_session"]
+                    and not runs.explicitly_closed(con, self.run_id)
+                    and self.waiting_plans == waiting_plans(con, self.run_id))
+
+    def check(self, con, run_id):
+        if run_id != self.run_id or not self.status or not self.matches(con):
+            raise ChangedSelection(f"Research run {run_id} changed. Check /research status and select it again.")
+
+
+def manual_action(run_id, status):
+    if status == "waiting_input":
+        return (f"研究 {run_id} 仍待澄清。若子窗口仍可写，先关闭该窗口，"
+                f"再在原窗口输入 /research resume {run_id} YOUR_ANSWER。")
+    if status == "active":
+        return (f"研究 {run_id} 尚未接续。请用 /research status {run_id} 核对当前计划、任务卡和执行窗口，"
+                f"确认后用 /research resume {run_id} 继续。")
+    return None
 
 
 def _same_path(first, second):
@@ -137,7 +185,11 @@ async def _probe_control(row, path, session_id, record, liveness):
 async def _endpoint(row, record, driverless, liveness):
     path = row["session_file"]
     session_id = await _session_identity(path, record)
-    if not session_id or not _same_path(path, row["plan_session"]):
+    if not session_id:
+        return "unverified"
+    # --here rebinds the root, preserving the old plan's evidence file.
+    if not _same_path(path, row["plan_session"]) and not (
+            _same_path(path, row["root_session"]) and row["origin_session"] == session_id):
         return "unverified"
     state, reply = await _probe_control(row, path, session_id, record, liveness)
     is_root = _same_path(path, row["root_session"])
@@ -448,11 +500,13 @@ async def _notices(read, rows):
 async def for_run(con, run_id):
     """Inspect only this run's pending approvals; UI inspection never acquires a driver lease."""
     async def read(query, *args):
-        # This caller owns its SQLite connection on the event loop thread.
+        if isinstance(con, tasks.SerializedConnection):
+            return await asyncio.to_thread(query, con, *args)
         return query(con, *args)
 
     try:
-        return await _notices(read, _pending(con, "n.run_id=?", (run_id,)))
+        rows = await read(_pending, "n.run_id=?", (run_id,))
+        return await _notices(read, rows)
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
         return _UNVERIFIED
 
@@ -492,10 +546,8 @@ def _session_rows(con, path, locator, root_dir):
         unbound_managed = (locator and not candidate["session_file"]) or (root_dir and not candidate["root_session"])
         if node_matches or matches(candidate["root_session"]) or unbound_managed:
             watch = True
-        if node_matches and candidate["run_status"] != "stopping" and (
-            candidate["status"] == "awaiting_approval"
-            or (candidate["status"] == "planning" and runs.keeps_manual_approval(candidate))
-        ):
+        if (node_matches and candidate["run_status"] != "stopping"
+                and candidate["status"] in {"awaiting_approval", "planning"}):
             waiting.extend(_pending(con, "n.run_id=? AND n.id=?", (candidate["run_id"], candidate["id"])))
     return waiting, watch
 
@@ -551,8 +603,12 @@ async def _child_endpoint_state(run_id, node, root_session, liveness, checked_re
         return "absent"
     try:
         record = await _owner_record(path)
-        session_id = (await asyncio.to_thread(readSessionHeader, path)).get("id") if record else None
+        session_id = await _session_identity(path, record) if record else None
         state, reply = await _probe_control(node, path, session_id, record, liveness)
+        if record and await _session_identity(path, record) != session_id:
+            return "unverified"
+        if state == "missing" and checked_records.setdefault(path, record) != record:
+            return "unverified"
     except (OSError, ValueError, TypeError):
         return "unverified"
     if state == "missing":
@@ -583,21 +639,34 @@ async def verify_takeover(con, run_id):
     def refuse(state, message):
         return TakeoverCheck(False, state, message, expected_lock, expected_root, expected_claims)
 
+    if run["status"] == "revoked" or run.get("phase") == "withdrawn":
+        return refuse("revoked", f"Research run {run_id} has been revoked; its authorization was withdrawn.")
+
     original = (await asyncio.to_thread(readSessionHeader, expected_root)).get("id") if expected_root else None
+    if original and run["origin_session"] and original != run["origin_session"]:
+        return refuse("unverified", f"Research run {run_id} root session identity changed. Check the saved window.")
     ok_driver, drv_state, drv_msg, verified_stale_lock = await _check_driver_lease(
         run_id, expected_lock, run["driver_expires"], expected_root, original, liveness, reused,
     )
     if not ok_driver:
         return refuse(drv_state, drv_msg)
 
+    claims = expected_claims
+    if (verified_stale_lock and root_id and not expected_root
+            and runs.first_root_reservation(con, run, root_id)):
+        # Retain the original claim in the CAS even though no endpoint could have been published.
+        claims = tuple(c for c in expected_claims if c[0] != root_id)
     ok_workers, wrk_state, wrk_msg = await _check_worker_claims(
-        run_id, expected_claims, root_id, expected_root, liveness, reused,
+        run_id, claims, root_id, expected_root, liveness, reused,
     )
     if not ok_workers:
         return refuse(wrk_state, wrk_msg)
 
     for node in runs.nodes(con, run_id):
         ep_state = await _child_endpoint_state(run_id, node, expected_root, liveness, reused)
+        if ep_state == "live" and node["status"] == "waiting_input":
+            return refuse("live", f"Research node {node['id']} still has a writable child window. "
+                          f"Close that window first, then answer in the root with /research resume {run_id} YOUR_ANSWER.")
         if ep_state == "live":
             return refuse("live", f"Research run {run_id} node {node['id']} still has an active window endpoint; refusing takeover.")
         if ep_state == "unverified":
@@ -610,11 +679,14 @@ async def verify_takeover(con, run_id):
         except (OSError, ValueError, TypeError):
             return refuse("unverified", f"Research run {run_id} session ownership could not be re-verified; refusing takeover.")
 
+    if original and (await asyncio.to_thread(readSessionHeader, expected_root)).get("id") != original:
+        return refuse("unverified", f"Research run {run_id} root session changed during verification.")
     latest = runs.get(con, run_id)
     if (
         latest is None
         or latest["driver_lock"] != expected_lock
         or latest["root_session"] != expected_root
+        or latest["origin_session"] != run["origin_session"]
         or runs.worker_claim_rows(con, run_id) != expected_claims
     ):
         return refuse("unverified", f"Research run {run_id} changed state during ownership verification; retry once stable.")
@@ -624,16 +696,20 @@ async def verify_takeover(con, run_id):
 
 async def inspect_recoverable_runs(con, workspace=None, *, session_id=None):
     """Read-only inspection of non-finished research runs for conversational recovery and resume pickers."""
+    from misaka.core.research import modes
+
     if not con.execute("SELECT 1 FROM sqlite_master WHERE name='research_runs'").fetchone():
         return []
     rows = con.execute(
         "SELECT id, question, status, workspace, root_session, origin_session, updated_at "
-        "FROM research_runs WHERE status != 'done' ORDER BY updated_at DESC",
+        "FROM research_runs WHERE status NOT IN ('done', 'revoked') ORDER BY updated_at DESC",
     ).fetchall()
     folded_ws = home.folded(workspace) if workspace else None
     results = []
     for raw in rows:
         row = dict(raw)
+        if row["origin_session"] is None and runs.explicitly_closed(con, row["id"]):
+            continue
         matches_ws = bool(folded_ws and row.get("workspace") and home.folded(row["workspace"]) == folded_ws)
         matches_session = bool(session_id and row.get("origin_session") == session_id)
         if not matches_session and session_id and row.get("root_session"):
@@ -643,15 +719,24 @@ async def inspect_recoverable_runs(con, workspace=None, *, session_id=None):
             continue
         check = await verify_takeover(con, row["id"])
         waiting = _pending(con, "n.run_id=?", (row["id"],))
+        current = runs.get(con, row["id"])
+        if not current or current["status"] != row["status"]:
+            continue
+        # A mode decision is private to the human. Keep the request ID out of recovery tools.
+        needs_choice = bool(check.ok and modes.pending(con, current))
         results.append({
+            "mode": modes.mode(current), "quality": modes.quality(con, current),
             "run_id": row["id"],
             "question": (row.get("question") or "").strip(),
             "status": row["status"],
+            "origin_session": row.get("origin_session"),
             "workspace": row.get("workspace") or "",
             "root_session": row.get("root_session") or "",
             "awaiting_approval_nodes": [w["node_id"] for w in waiting],
-            "state": check.state,
-            "ok": check.ok,
-            "message": check.message,
+            "waiting_plans": tuple(sorted((w["node_id"], w["plan_call"]) for w in waiting)),
+            "state": "upgrade" if needs_choice else check.state,
+            "ok": check.ok and not needs_choice,
+            "message": (f"研究 {row['id']} 等待选择深入或收尾，请在原窗口查看 /research status {row['id']}。"
+                        if needs_choice else check.message),
         })
     return results

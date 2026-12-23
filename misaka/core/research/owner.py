@@ -12,6 +12,7 @@ import json
 import sqlite3
 from asyncio import CancelledError
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 
 from pydantic import Field
 
@@ -24,11 +25,38 @@ def _has_runs(con):
     return bool(con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_runs'").fetchone())
 
 
+class CardCutRecovery:
+    """A truncated argument never changes a draft. Ask for a smaller unit once."""
+
+    def __init__(self):
+        self.previous = frozenset()
+
+    def __call__(self, names):
+        repeated = bool(self.previous & names)
+        self.previous = names
+        if repeated:
+            return "Repeated truncation without progress. No part of either operation was executed.", True
+        hint = "Send a much smaller complete call. Do not repeat the full payload."
+        if "misaka_card_complete" in names:
+            hint += (" Save just the next short section (about 500 words) with more=true. "
+                     "Use its returned base_version for the next piece. Omit more on the last piece.")
+        return hint, False
+
+
 @contextmanager
-def _trace_card(run_id, diagnostics, card_id, generation, attempt):
+def _trace_card(run_id, diagnostics, card_id, generation, attempt, **stage):
+    from misaka.ai.runtime_observation import observation_context
     from misaka.core.runtime_trace import scope_event, trace_scope
 
-    with trace_scope(run_id, diagnostics, card_id=card_id, generation=generation, attempt=attempt):
+    with (trace_scope(run_id, diagnostics, card_id=card_id, generation=generation, attempt=attempt),
+          observation_context(**stage)):
+        import os
+
+        from misaka.agent.agent_loop import truncated_tool_recovery
+        from misaka.core.research.scope import RUN_ENV
+
+        token = (truncated_tool_recovery.set(CardCutRecovery())
+                 if os.environ.get(RUN_ENV) == run_id else None)
         scope_event("card_started", status="started")
         state = "failed"
         try:
@@ -38,6 +66,8 @@ def _trace_card(run_id, diagnostics, card_id, generation, attempt):
             state = "cancelled"
             raise
         finally:
+            if token is not None:
+                truncated_tool_recovery.reset(token)
             scope_event("card_finished", status=state)
 
 
@@ -48,6 +78,8 @@ TOOL_DESCRIPTIONS = {
                               "through its owning session."),
     "misaka_research_dispose": ("Answer every material red-team issue of this node: revise, rebut, concede, covered, "
                                 "park or branch; corrections stay in the node."),
+    "misaka_research_dispose_objections": ("Answer every substantive member objection on this node, distinguishing "
+                                           "answer, disposition, and correction."),
     "misaka_research_decide": "Record the forks this node opens and why the alternatives not taken are not opened.",
     "misaka_research_reconcile": ("Reconcile the research graph at a level: open options as nodes, join finished "
                                   "nodes, review coverage claims across lines, record options not pursued and "
@@ -82,10 +114,92 @@ class ResearchOwner(owners.CardOwner):
 
     def card(self, con, task_id):
         context = runs.task_context(con, task_id)
-        return {**context, "scope": context["run_id"]} if context else None
+        if not context:
+            return None
+        run = runs.get(con, context["run_id"])
+        return {**context, "scope": context["run_id"], "mode": runs.limits(run).get("mode", "deep")}
 
     def session_overrides(self, con, context):
         return runs.session_overrides(runs.get(con, context["run_id"]))
+
+    @staticmethod
+    def _review_request(con, task, context):
+        red = context["kind"] == "red_team"
+        event = "research_review" if red else "divergence_review"
+        version = int(context.get("round") or 1) if red else 1
+        for row in con.execute("SELECT payload FROM events WHERE task_id=? AND kind=? ORDER BY id DESC",
+                               (task["id"], event)):
+            request = json.loads(row[0] or "{}")
+            if int(task["generation"]) > int(request.get("from_generation", 0)):
+                return int(request.get("round") or version), request
+        return version, {}
+
+    def resumed_contract(self, con, task, context):
+        """A fresh process has no continuation message. Derive the same review from the Board."""
+        if context["kind"] not in {"red_team", "divergence"} or not task.get("output_dir"):
+            return None
+        number, request = self._review_request(con, task, context)
+        if number <= 1 or not request.get("from_generation"):
+            return None
+        from misaka.core.platform import prompt_guard
+        from misaka.core.research import views, workflow
+
+        red = context["kind"] == "red_team"
+        version = number if red else int(request["version"])
+        run = runs.get(con, context["run_id"])
+        node = runs.node(con, context["node_id"])
+        name = runs.versioned("critique.md" if red else "divergence.md", number)
+        target = Path(task["output_dir"]) / name
+        reviews = views.syntheses(con, run, node)
+        if not 1 <= version <= len(reviews):
+            return (f"## deliverable\n{name}\nThe requested synthesis version {version} is unavailable. "
+                    "Ask the coordinator for the exact version before proceeding. Preserve earlier reviews.")
+        heading = (f"## deliverable\n{name}\n\n## Current assignment\n"
+                   f"Review round {number} concerns synthesis version {version} at "
+                   f"`{runs.artifact_path(reviews[version-1])}`. Leave all previously submitted files unchanged. "
+                   f"Save this review only at `{target}`. ")
+        if not target.is_file():
+            if red:
+                brief = workflow._red_team_brief(con, run, node, version, task["assignee"], save_deliberation=False)
+            else:
+                brief = workflow._divergence_brief(con, run, node, version, round=number)
+            return heading + "\n" + brief
+        event, field = ("research_critique", "issues") if red else ("research_divergence", "alternatives")
+        raw = task_store.latest_payload(con, task["id"], event, generation=task["generation"])
+        note = json.loads(raw or "{}").get(field)
+        summary = (heading + "The current file already exists. Read it first, compare it with this exact "
+                   "synthesis and finish only the missing checks. Reuse the saved work. Check the complete "
+                   f"list of {field} and explicitly record it under {field} with misaka_card_note in this "
+                   "attempt. Then submit with misaka_card_complete. Prior notes have no submission authority.")
+        if int(task["generation"]) > int(request["from_generation"]) + 1:
+            summary += (" This file may predate your current generation. Explicitly save the checked "
+                        "review with write or edit before submitting, even if the conclusions still hold. "
+                        "Do not edit earlier versions.")
+        if isinstance(note, list):
+            summary += "\n" + prompt_guard.untrusted("prior-review-notes", json.dumps(note, ensure_ascii=False))
+        return summary
+
+    def card_tracker(self):
+        from misaka.core.research.progress import Progress
+
+        return Progress()
+
+    async def check_findings(self, con, row, findings):
+        import asyncio
+
+        import os
+
+        from misaka.core.research import locators, scope, verification
+
+        pending = [] if os.environ.get(scope.SCOPE_ENV) == str(row["workspace"]) else None
+        await asyncio.to_thread(verification.check_note, row["workspace"], findings, locators.scope_paths(con, row),
+                                unresolved=pending)
+        return pending
+
+    def configure_card_session(self, flags, assembly, task):
+        from misaka.core.research.scope import restrict_session
+
+        restrict_session(flags, assembly, output=task.get("output_dir"))
 
     def card_trace(self, con, context, *, card_id, generation, attempt_id):
         run = runs.get(con, context["run_id"])
@@ -93,20 +207,35 @@ class ResearchOwner(owners.CardOwner):
             return nullcontext()
         attempt = task_store.get_run(con, attempt_id) if attempt_id else None
         return _trace_card(run["id"], runs.diagnostics_enabled(run), card_id, generation,
-                           attempt["attempt"] if attempt is not None else None)
+                           attempt["attempt"] if attempt is not None else None,
+                           node_id=context.get("node_id"), phase=context.get("kind"),
+                           research_mode=runs.limits(run).get("mode", "deep"))
+
+    def card_output_limit(self, con, row, context, session, message):
+        from misaka.core.research import card_drafts
+
+        return card_drafts.checkpoint_cut(con, row, context, session, message)
+
+    def submit_text(self, con, row, call_id, text, *, base=0, more=False):
+        from misaka.core.research import card_drafts
+
+        return card_drafts.submit_text(con, row, call_id, text, base=base, more=more)
 
     def card_deleted(self, con, task_id):
         if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_cards'").fetchone():
             con.execute("DELETE FROM research_cards WHERE task_id=?", (task_id,))
 
     def note_fields(self):
-        from misaka.core.research.commands import Alternative, Issue
+        from misaka.core.research.commands import Alternative, Issue, MemberObjection
 
         return {
             "issues": (list[Issue] | None, Field(
                 None, description="Red-team cards: complete issue list for your node Last Order; [] means no issues.")),
             "alternatives": (list[Alternative] | None, Field(
                 None, description="Divergence-review cards: the complete list of alternatives; [] means none.")),
+            "objections": (list[MemberObjection] | None, Field(
+                None, description=("Assigned research cards (opt-in): substantive objections tied to this card, "
+                                   "with evidence, impact, minimal_check, change_condition, and optional finding_id."))),
         }
 
     def note(self, con, task_id, context, values, record):
@@ -123,17 +252,56 @@ class ResearchOwner(owners.CardOwner):
             if not record("research_divergence", {"alternatives": [item.model_dump() for item in values["alternatives"]]}):
                 raise ValueError("Card ownership changed before its alternatives were recorded.")
             recorded.append(f"{len(values['alternatives'])} alternative(s)")
+        if values.get("objections") is not None:
+            if not context or context["kind"] != "research":
+                raise ValueError("Only an ordinary assigned research card may file member objections.")
+            incoming = [item.model_dump() for item in values["objections"]]
+            if incoming:
+                row = task_store.get(con, task_id)
+                generation = int(row["generation"]) if row is not None else None
+                raw_prev = (task_store.latest_payload(con, task_id, "research_objection", generation=generation)
+                            if generation is not None else None)
+                previous = (json.loads(raw_prev or "{}").get("objections") or []) if raw_prev else []
+                merged = [*previous, *(item for item in incoming if item not in previous)]
+                if not record("research_objection", {"objections": merged, "card_id": task_id,
+                                                     "round": int(context.get("round") or 1)}):
+                    raise ValueError("Card ownership changed before its objections were recorded.")
+                recorded.append(f"{len(incoming)} objection(s)")
         return recorded
 
     def submission(self, con, task, context, submission, attempt_payload):
         from misaka.core.network.worker import IncompleteSubmission
+        from misaka.core.research import card_drafts
 
+        if submission.get("findings"):
+            from misaka.core.research.locators import captured_digest, scope_paths
+            allowed = scope_paths(con, task)
+            pinned = {}
+            for item in submission["findings"]:
+                sources = [item.get("source_file")]
+                if doc := item.get("doc_id"):
+                    sources.append(f"doc:{doc}" + (f"#p{item['page']}" if item.get("page") else ""))
+                for source in sources:
+                    if source and source not in pinned:
+                        pinned[source] = captured_digest(source, task["workspace"], allowed=allowed)
+            submission["evidence_digests"] = pinned
+        if expected := card_drafts.check_submission(con, task, context):
+            submission["expected_artifact_digests"] = expected
+            # Index the sealed text only. A label is a candidate for inspection,
+            # never proof that the member read it or verified the interpretation.
+            for path in expected:
+                text = Path(task["workspace"], path).read_text(encoding="utf-8")
+                if candidates := card_drafts.candidate_index(text):
+                    submission["candidate_passages"] = candidates
         critique = attempt_payload("research_critique")
         if critique is not None:
             submission["issues"] = critique["issues"]
         divergence = attempt_payload("research_divergence")
         if divergence is not None:
             submission["alternatives"] = divergence["alternatives"]
+        objections = attempt_payload("research_objection")
+        if objections is not None and objections.get("objections"):
+            submission["objections"] = objections["objections"]
         if context["kind"] in runs.CRITIQUE_KINDS and "issues" not in submission:
             raise IncompleteSubmission(
                 "Record the red-team issues with misaka_card_note before completing the card "
@@ -144,6 +312,39 @@ class ResearchOwner(owners.CardOwner):
                 "Record the alternatives with misaka_card_note before completing the card "
                 "(alternatives=[] if none)."
             )
+        if context["kind"] in {"red_team", "divergence"}:
+            # Re-reviews reuse the card. The generation can also change on a retry,
+            # so only the recorded review request identifies the conclusion version.
+            red = context["kind"] == "red_team"
+            version, _request = self._review_request(con, task, context)
+            if version > 1:
+                primary = "critique.md" if red else "divergence.md"
+                kind = "critique" if red else "divergence"
+                for item in runs.artifacts(con, context["run_id"], task_id=task["id"], kind=kind):
+                    prior = runs.version_of(item["path"], primary)
+                    if prior is not None and prior < version:
+                        try:
+                            runs.artifact_text(item)
+                            rel = Path(item["path"]).relative_to(Path(task["workspace"]).resolve()).as_posix()
+                            if rel in submission.get("artifacts", ()):
+                                submission.setdefault("expected_artifact_digests", {})[rel] = item["sha256"]
+                        except (ValueError, OSError) as exc:
+                            raise IncompleteSubmission(
+                                f"The prior review {Path(item['path']).name} changed. "
+                                "Restore the accepted version before submitting this round."
+                            ) from exc
+            from misaka.core.network.worker import contract_deliverable
+
+            declared = contract_deliverable(task) if version == 1 else None
+            name = declared or runs.versioned("critique.md" if red else "divergence.md", version)
+            workspace = Path(task["workspace"]).resolve()
+            target = Path(task["output_dir"]) / name
+            relative = target.relative_to(workspace).as_posix()
+            if (target.resolve() != target or not target.is_file() or not target.stat().st_size
+                    or relative not in submission.get("artifacts", ())):
+                raise IncompleteSubmission(
+                    f"Save or copy your review to the card's own file {relative} in this attempt, "
+                    "then complete this card again.")
 
     def guard(self, con, task_id, context):
         raise ValueError(
@@ -242,6 +443,11 @@ class ResearchOwner(owners.CardOwner):
     def card_discipline(self, context):
         from misaka.core.research.planner import RESEARCH_SISTER_DISCIPLINE
 
+        if context and context.get("mode") == "standard":
+            return RESEARCH_SISTER_DISCIPLINE + (
+                "\nThis is a focused study. Use the smallest deliverable that answers the assigned question, "
+                "typically one table or a few sentences for routine facts. Include exact locators and limitations. "
+                "Submit once with misaka_card_complete. Do not reprint the material or write a second report.\n")
         return RESEARCH_SISTER_DISCIPLINE
 
     def borrowed_tools(self, collector):

@@ -104,7 +104,8 @@ def _read_usage_file(path):
     source = _UsageFile()
     complete, saw_entry = True, False
     try:
-        with open(path, "rb") as file:
+        from misaka.core.session_history import open_log
+        with open_log(path, reader=open) as file:
             for position, line in enumerate(file):
                 try:
                     entry = json.loads(line.decode("utf-8"))
@@ -144,12 +145,12 @@ def _read_usage_file(path):
                 except (ValueError, TypeError, OverflowError):
                     complete = False
                     continue
-                request_id = message.get("requestId") if isinstance(message, dict) else None
+                request_id = message.get("requestId") if isinstance(message, dict) else entry.get("requestId")
                 entry_id = entry.get("id")
                 if isinstance(entry_id, str):
                     source.entry_ids.add(entry_id)
                 source.entries.append((position, entry_id, request_id, _entry_ms(entry, message), usage, label,
-                                       entry.get("usageRunId", _UNTAGGED)))
+                                       entry.get("usageRunId", _UNTAGGED), entry["type"]))
     except OSError:
         complete = False
     source.complete = complete and saw_entry
@@ -223,7 +224,7 @@ def _outside_usage_window(stamp, since_ms, until_ms, before_ms):
 
 
 def _summarize_sessions(sources, groups, by_model, *, run_id=None, panel_paths=(), panel_owners=None,
-                        ambiguous_panel=False, uncertain_periods=()):
+                        ambiguous_panel=False, uncertain_periods=(), session_counts=None):
     from misaka.config import sessions
 
     parents = {}
@@ -241,6 +242,7 @@ def _summarize_sessions(sources, groups, by_model, *, run_id=None, panel_paths=(
     seen_requests = set()
     pending_usage = []
     unverified_fork_usage, estimated_panel_usage, unassigned_panel_usage = _blank(), _blank(), _blank()
+    anonymous = {"records": 0, "tokens": 0, "summary_records": 0, "summary_tokens": 0}
     parts = []
     seen_paths = set()
     # Groups and sources share the same normalized path keys.
@@ -257,7 +259,7 @@ def _summarize_sessions(sources, groups, by_model, *, run_id=None, panel_paths=(
             # name an arbitrary path, and an uncollected parent proves no duplicate.
             parent = sources.get(source.parent) if source.parent != path else None
             seed_end, confirmed = boundaries[path]
-            for position, entry_id, request_id, stamp, usage, model_label, owner in source.entries:
+            for position, entry_id, request_id, stamp, usage, model_label, owner, kind in source.entries:
                 in_seed = seed_end is None or position < seed_end
                 if in_seed and confirmed:
                     continue
@@ -283,9 +285,19 @@ def _summarize_sessions(sources, groups, by_model, *, run_id=None, panel_paths=(
                     pending_usage.append((request_id, usage, subtotal))
                     continue
                 if isinstance(request_id, str) and request_id:
+                    if session_counts is not None:
+                        counts = usage[1:6]
+                        if session_counts.setdefault(request_id, counts) != counts:
+                            session_counts[request_id] = None
                     if request_id in seen_requests:
                         continue
                     seen_requests.add(request_id)
+                elif session_counts is not None:
+                    anonymous["records"] += 1
+                    anonymous["tokens"] += usage[5]
+                    if kind in ("compaction", "branch_summary"):
+                        anonymous["summary_records"] += 1
+                        anonymous["summary_tokens"] += usage[5]
                 _add(total, usage)
                 if attribution == "estimated":
                     _add(estimated_panel_usage, usage)
@@ -299,7 +311,7 @@ def _summarize_sessions(sources, groups, by_model, *, run_id=None, panel_paths=(
             seen_requests.add(request_id)
         _add(subtotal, usage)
     return parts, {"unverified_fork_usage": unverified_fork_usage, "estimated_panel_usage": estimated_panel_usage,
-                   "unassigned_panel_usage": unassigned_panel_usage}
+                   "unassigned_panel_usage": unassigned_panel_usage, "session_without_request_id": anonymous}
 
 
 def session_usage(paths, *, since_ms=None, until_ms=None, by_model=None):
@@ -418,7 +430,7 @@ def _panel_neighbors(con, run, roots, complete):
     return trace_ids, competing, min(legacy_cutoffs) * 1000 if legacy_cutoffs else None
 
 
-def run_usage(con, run):
+def run_usage(con, run, *, include_provider=False):
     """Return one run's session usage with ambiguous fork history kept out of its totals."""
     from misaka.config import sessions
     from misaka.core.research import runs
@@ -438,10 +450,14 @@ def run_usage(con, run):
         trace_rows[run_id], _incomplete = read_trace(run_id, kinds=_REQUEST_EVENTS)
 
     groups = []
+    group_roles = {"root Last Order": "coordinator"}
+    card_roles = {}
     panel_roots = set(roots)
     for folder in folders:
         scope = folder.name.split("--", 1)[1]
         label = "root Last Order" if scope == "root-lo" else scope.replace("-", " ", 1)
+        if scope.startswith("node-"):
+            group_roles[label] = "coordinator"
         folder_key = Path(_path_key(folder))
         bound = {path for path in panel_roots if Path(path).is_relative_to(folder_key)}
         panel_roots.difference_update(bound)
@@ -449,7 +465,10 @@ def run_usage(con, run):
         groups.append((label, files, None, None, None))
     for task in runs.tasks(con, run_id):
         files = _sessions(sessions.card_session_dir(task)) or [path for path in [task["session_file"]] if path]
-        groups.append((f"card {task['id']} (Sister {task['assignee']})", list(map(_path_key, files)), None, None, None))
+        label = f"card {task['id']} (Sister {task['assignee']})"
+        role = "reviewer" if task["research_kind"] in runs.REVIEW_KINDS else "researcher"
+        group_roles[label] = card_roles[task["id"]] = role
+        groups.append((label, list(map(_path_key, files)), None, None, None))
     group_paths = [path for _, paths, *_ in groups for path in paths]
 
     panel_paths, panel_trace_ids = set(), {run_id}
@@ -482,7 +501,7 @@ def run_usage(con, run):
     legacy_requests = {
         request_id if isinstance(request_id, str) and request_id else None
         for path in panel_paths
-        for _, _, request_id, _, _, _, owner in sources[path].entries
+        for _, _, request_id, _, _, _, owner, _kind in sources[path].entries
         if owner is _UNTAGGED
     }
     if legacy_requests:
@@ -502,10 +521,27 @@ def run_usage(con, run):
         groups.insert(0, ("root Last Order", panel_files, since, until, before))
 
     models = {}
+    session_counts = {} if include_provider else None
     parts, provenance = _summarize_sessions(
         sources, groups, models, run_id=run_id, panel_paths=panel_paths, panel_owners=panel_owners,
-        ambiguous_panel=ambiguous_panel, uncertain_periods=uncertain_periods,
+        ambiguous_panel=ambiguous_panel, uncertain_periods=uncertain_periods, session_counts=session_counts,
     )
+    if include_provider:
+        from misaka.core.request_usage import REQUEST_EVENTS, summarize_requests
+        from misaka.core.runtime_trace import read_trace
+
+        receipt_rows, incomplete = read_trace(run_id, kinds=REQUEST_EVENTS)
+        session_roles = {}
+        for label, files, *_ in groups:
+            role = group_roles.get(label, "unknown")
+            for path in files:
+                if ((source := sources.get(path)) and source.session_id
+                        and session_roles.setdefault(source.session_id, role) != role):
+                    session_roles[source.session_id] = "unknown"
+        confirmed = summarize_requests(receipt_rows, session_counts=session_counts, roles=(card_roles, session_roles),
+                                       include_details=True)["provider_confirmed"]
+        confirmed["recording"] = "incomplete" if incomplete else "present" if receipt_rows else "unavailable"
+        provenance["provider_confirmed"] = confirmed
     provenance["window_history_incomplete"] = not complete or any(not source.complete for source in sources.values())
     merged_parts, total = {}, _blank()
     for label, usage in parts:
@@ -585,7 +621,7 @@ def panel_usage_note(spent):
 
 def report(con, run, *, ledger_tokens=None, board_budget=None):
     """``misaka usage --run``: a run's spending, by conversation and by model."""
-    spent = run_usage(con, run)
+    spent = run_usage(con, run, include_provider=True)
     width = max([len(label) for label, _usage in spent["parts"]] + [len("total"), 20])
     row = lambda label, usage: (f"  {label:<{width}}  {usage['calls']:>5} calls  {usage['tokens']:>12,} tokens  "
                                 f"{money(usage)}")
@@ -605,6 +641,30 @@ def report(con, run, *, ledger_tokens=None, board_budget=None):
         lines.append("By model:")
         lines += [row(model, usage) for model, usage in sorted(spent["models"].items(),
                                                                 key=lambda item: -item[1]["cost"])]
+    confirmed = spent["provider_confirmed"]
+    lines.append(f"Provider-confirmed subtotal: {confirmed['requests']} requests, {confirmed['tokens']:,} tokens "
+                 f"(trace {confirmed['recording']})." if confirmed["requests"] else
+                 f"No provider-confirmed usage available (trace {confirmed['recording']}).")
+    for purpose, tally in sorted(confirmed["by_purpose"].items()):
+        lines.append(f"  {purpose}: {tally['requests']} requests, {tally['tokens']:,} tokens.")
+    for role, tally in sorted(confirmed["by_role"].items()):
+        lines.append(f"  Role {role}: {tally['requests']} requests, {tally['tokens']:,} tokens.")
+    if confirmed["requests"]:
+        if confirmed["priced_requests"]:
+            lines.append(f"Model-rate estimate: ${confirmed['estimated_cost_usd']:.8g} for {confirmed['priced_requests']} "
+                         f"priced requests, {confirmed['unpriced_requests']} unpriced.")
+        else:
+            lines.append(f"Model-rate estimate unavailable for {confirmed['unpriced_requests']} unpriced requests.")
+    lines.append(f"Provider receipts: {confirmed['partial']} partial, {confirmed['missing']} missing, "
+                 f"{confirmed['conflicting']} conflicting.")
+    match = confirmed["session_match"]
+    lines.append(f"By request ID: {match['matched']} matching, {match['different']} differing, "
+                 f"{match['confirmed_only']} provider-only, {match['session_only']} session-only.")
+    anonymous = spent["session_without_request_id"]
+    if anonymous["records"]:
+        lines.append(f"Session records without request IDs: {anonymous['records']} records, {anonymous['tokens']:,} tokens "
+                     f"(including {anonymous['summary_records']} summaries, {anonymous['summary_tokens']:,} tokens). "
+                     "Overlap with provider receipts is unknown.")
     if board_budget is not None:
         ledger_tokens = board_budget["recorded_tokens"]
     if ledger_tokens is not None:

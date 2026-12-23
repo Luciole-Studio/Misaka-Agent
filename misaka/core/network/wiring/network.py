@@ -1082,7 +1082,7 @@ def _install(harn, runtime):
         if sid not in roster:
             return _text(f"Sister {sid} is not in the roster ({', '.join(sorted(roster))}).")
 
-        entry, errors, encodings = roster_mod.read_catalog_profile(sid, root)
+        entry, errors, encodings = roster_mod.read_catalog_profile(sid, root, private_view=True)
         for filename in _PROFILE_FILES_BY_SELECTION[params.file]:
             error = errors.get(filename)
             if error and (error != "missing" or params.file != "both"):
@@ -1093,7 +1093,8 @@ def _install(harn, runtime):
         if params.file == "both" and desc_missing and soul is None:
             return _text(_profile_read_message("DESCRIBE.md", "missing"))
 
-        profile = roster_mod.coordinator_profile(entry, allow_background=True)
+        from misaka.core.network.profile_summary import owner_id
+        profile = roster_mod.coordinator_profile(entry, allow_background=True, owner=owner_id(ctx))
         chunk_size = 10000
         if params.file == "soul":
             soul_text = soul or ""
@@ -1165,6 +1166,8 @@ def _require_conversion_file(fpath: str) -> None:
         expected = "file" if path == target else "dir"
         state, info, error = probe_path_state(path)
         if state == expected:
+            if state == "file" and info is not None and info.st_nlink > 1:
+                raise ValueError("the profile has more than one link")
             continue
         if state == "link":
             raise ValueError("the profile path contains a symbolic link or junction")

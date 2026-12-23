@@ -23,6 +23,7 @@ from misaka.core.platform import processes
 from misaka.core.platform import tasks as task_store
 from misaka.core.research import runs
 from misaka.utils import loop_watchdog
+from misaka.utils.desktop_process import desktop_options
 from misaka.utils.prompt_file import removePromptFile, writePromptToTempFile
 
 
@@ -48,7 +49,7 @@ class ProcessSpawner:
             argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL if quiet else None,
             stderr=subprocess.DEVNULL if quiet else None,
-            start_new_session=new_session and os.name == "posix")
+            start_new_session=new_session and os.name == "posix", **desktop_options())
 
     def alive(self, proc):
         return proc.poll() is None
@@ -280,7 +281,8 @@ class HeadlessRunner:
             return
         written = writePromptToTempFile(task_id, say)
         try:
-            proc = self._processes.spawn([*CARD_ARGV, task_id, "--say-file", written[1]],
+            proc = self._processes.spawn([*CARD_ARGV, task_id, "--expected-generation", str(expected_generation),
+                                          "--say-file", written[1]],
                                          cwd=None, new_session=True)
         except OSError as error:
             removePromptFile(written)
@@ -416,7 +418,31 @@ def _run(label, routine, *, row_id, runner_key):
     return 3 if result in ("stopped", "budget") else 0
 
 
-def main_card(task_id, *, say=None):
+def _legacy_review_generation(con, row, say):
+    """An already running older driver lacks the generation flag. Verify its specific request."""
+    import json
+
+    from misaka.core.research import workflow
+
+    ctx = runs.task_context(con, row["id"])
+    if not ctx or ctx["kind"] not in {"red_team", "divergence"}:
+        return None
+    red = ctx["kind"] == "red_team"
+    kind = "research_review" if red else "divergence_review"
+    event = json.loads(task_store.latest_payload(con, row["id"], kind) or "{}")
+    if not event.get("from_generation") or event["from_generation"] != row["generation"]:
+        return None
+    run = runs.get(con, ctx["run_id"])
+    branch = runs.node(con, ctx["node_id"])
+    if red:
+        current = workflow._red_team_brief(con, run, branch, event["round"], row["assignee"],
+                                           save_deliberation=False)
+    else:
+        current = workflow._divergence_brief(con, run, branch, event["version"], round=event["round"])
+    return row["generation"] if current == say else None
+
+
+def main_card(task_id, *, say=None, expected_generation=None):
     """Run one ready card in this process, or with ``say`` continue a settled one: the entry point
     ``HeadlessRunner`` spawns. Claim, admission, budget and settle are ``dispatch.run_task``'s and
     are not repeated here, so a card started this way is the same card the daemon or a pane would
@@ -428,6 +454,11 @@ def main_card(task_id, *, say=None):
         row = task_store.get(con, task_id)
         if row is None:
             print(f"card {task_id}: not on the board", flush=True)
+            return 1
+        if say is not None and expected_generation is None:
+            expected_generation = _legacy_review_generation(con, row, say)
+        if say is not None and (expected_generation is None or row["generation"] != expected_generation):
+            print(f"card {task_id}: stale continuation", flush=True)
             return 1
         return 0 if dispatch.run_task(con, row, current_config(), say=say) else 1
     finally:

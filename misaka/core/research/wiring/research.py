@@ -5,6 +5,7 @@ import asyncio
 import os
 import re
 import shlex
+import sqlite3
 import time
 
 from misaka.config import CFG, current_config, home
@@ -12,14 +13,24 @@ from misaka.core import session_overrides
 from misaka.core.moments import CoreCommand
 from misaka.core.platform import budget
 from misaka.core.platform import tasks as task_store
+from misaka.core.research import (
+    modes,
+    planner,
+    recovery,
+    reopen,
+    runs,
+    usage,
+    window,
+    workflow,
+)
 from misaka.core.research import node as research_node
-from misaka.core.research import planner, recovery, runs, usage, window, workflow
 from misaka.modes.interactive.components.ask_user_question import (
     AskUserQuestionComponent,
 )
 from misaka.utils.values import read_field
 
 _CON = None
+_MODE_QUESTION = "Which research mode should this run use?"
 _DEPTH_QUESTION = "How deep should this research run go?"
 _PARALLEL_QUESTION = "How many Last Order nodes may run at once?"
 _SISTER_PARALLEL_QUESTION = "How many Sister cards may be active per Last Order node?"
@@ -73,8 +84,11 @@ def _session_limits_text(limits):
         parts.append(f"output limit {limits['max_output_tokens']:,} tokens")
     return "".join(f" | {part}" for part in parts)
 USAGE = (
-    "Usage: /research [--diagnostics] [--depth N] [--parallel N] [--sister-parallel N] [--followups N] [--revisions N] [--max-nodes N] [QUESTION]\n"
-    f"       Start research at once (depth defaults to {runs.DEFAULT_LIMITS['max_depth']}, LO parallelism to "
+    "Usage: /research [--mode standard|deep] [--diagnostics] [--depth N] [--parallel N] [--sister-parallel N] [--followups N] [--revisions N] [--max-nodes N] [QUESTION]\n"
+    "       Standard research uses one node, 1–3 cards and a risk-based final review.\n"
+    "       /research --from-run RUN_ID [QUESTION]   new deep research linked to a finished report\n"
+    "       /research choose RUN_ID REQUEST_ID deep|finish   answer a pending branch decision\n"
+    f"       Deep research and explicit graph options (depth defaults to {runs.DEFAULT_LIMITS['max_depth']}, LO parallelism to "
     f"{runs.DEFAULT_LIMITS['parallel']}, Sister cards per LO to {runs.DEFAULT_LIMITS['sister_parallel']}, follow-up rounds per node to "
     f"{runs.DEFAULT_LIMITS['max_followups']}, revisions per node to {runs.DEFAULT_LIMITS['max_revisions']}, nodes to "
     f"{runs.DEFAULT_LIMITS['max_nodes']}).\n"
@@ -128,7 +142,7 @@ _OPTIONS = {"--depth": "max_depth", "--parallel": "parallel", "--sister-parallel
 
 def _limits_text(limits):
     """The run's scheduling limits, for the status and start notices."""
-    return (f"maximum depth {limits['max_depth']} | LO parallelism {limits['parallel']} | "
+    return (f"mode {limits.get('mode', 'deep')} | maximum depth {limits['max_depth']} | LO parallelism {limits['parallel']} | "
             f"Sister cards per LO {limits['sister_parallel']} | follow-ups per node {limits['max_followups']} | "
             f"revisions per node {limits['max_revisions']} | at most {limits['max_nodes']} nodes")
 
@@ -147,6 +161,11 @@ def parse_command(raw):
     line = (raw or "").strip()
     head = line.split(None, 1)[0] if line else ""
     tokens: list[str] = []
+    if head == "choose" and (line == "choose" or line.split()[1].startswith("r_")):
+        parts = line.split()
+        if len(parts) != 4 or not parts[2].startswith("u_") or parts[3] not in ("deep", "finish"):
+            raise ValueError("Usage: /research choose RUN_ID REQUEST_ID deep|finish")
+        return {"action": "choose", "run_id": parts[1], "request_id": parts[2], "choice": parts[3]}
     if head == "resume":
         words = line.split(None, 2)
         run_id = words[1] if len(words) > 1 and words[1].startswith("r_") else None
@@ -193,6 +212,14 @@ def parse_command(raw):
             if separator or "diagnostics" in selected:
                 raise ValueError("--diagnostics is a flag and may be supplied once.")
             selected["diagnostics"] = True
+        elif option in ("--mode", "--from-run"):
+            key = "mode" if option == "--mode" else "from_run"
+            if key in selected:
+                raise ValueError(f"{option} was supplied more than once.")
+            if not separator:
+                words = words[1].split(None, 1) if len(words) > 1 else []
+                value = words[0] if words else ""
+            selected[key] = value
         elif option in _OPTIONS:
             key = _OPTIONS[option]
             if key in selected:
@@ -209,9 +236,10 @@ def parse_command(raw):
             break
         line = words[1].strip() if len(words) > 1 else ""
         words = line.split(None, 1)
-    limits = runs.normalize_limits(selected)
-    return {"action": "activate", "limits": {key: limits[key] for key in (*_OPTIONS.values(), "diagnostics") if key in limits},
-            "explicit": explicit, "question": line}
+    from_run = selected.pop("from_run", None)
+    limits = modes.for_start(selected, _cfg(), from_run=from_run)
+    return {"action": "activate", "limits": limits,
+            "explicit": explicit, "question": line, **({"from_run": from_run} if from_run else {})}
 
 
 def _parse_tell(rest):
@@ -264,6 +292,111 @@ def _parse_limits(tokens):
     return {"action": "limits", "run_id": run_id, "changes": changes}
 
 
+def mode_questions(mode, token_cap):
+    mode_options = [
+        {"label": "Standard", "description": "精简研究 · 1–3 cards and independent review on material risk."},
+        {"label": "Deep", "description": "深度研究 · multiple branches and full review, higher token use."},
+    ]
+    if mode == "deep":
+        mode_options.reverse()
+    cap = int(token_cap or 0)
+    cap_text = f"Token cap {cap:,}" if cap else "No token cap configured"
+    return [{"header": cap_text, "question": _MODE_QUESTION, "options": mode_options, "multiSelect": False}]
+
+
+def option_questions(chosen_mode, plan_approval):
+    approval_options = [
+        {"label": "Require approval", "description": "Each plan and each reconciliation of the graph waits for your go-ahead before execution."},
+        {"label": "Automatic", "description": "Accepted plans proceed without an extra approval wait; genuine clarification and a reframed question still need your input."},
+    ]
+    if not plan_approval:
+        approval_options.reverse()
+    questions = [{
+                "header": "Research depth",
+                "question": _DEPTH_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": "3", "description": "Default for deep research. Open up to 3 levels of branches."},
+                    {"label": "5", "description": "Explore up to 5 levels of branches."},
+                    {"label": "10", "description": "Exhaustive: branches go at most 10 levels deep. Slow and costly."},
+                ],
+            }, {
+                "header": "LO parallelism",
+                "question": _PARALLEL_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": "4", "description": "Default: up to 4 LO nodes at once; independent of Sister cards per LO."},
+                    {"label": "1", "description": "One LO node at a time; lowest concurrent resource use."},
+                    {"label": "8", "description": "Up to 8 LO nodes at once; more simultaneous sessions and requests."},
+                ],
+            }, {
+                "header": "Sister cards per LO",
+                "question": _SISTER_PARALLEL_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": "4", "description": "Default: up to 4 active Sister cards per LO; global admission limits still apply."},
+                    {"label": "1", "description": "One active Sister card per LO at a time."},
+                    {"label": "8", "description": "Up to 8 active Sister cards per LO, including multiple sessions of the same Sister."},
+                ],
+            }, {
+                "header": "Follow-ups",
+                "question": _ROUNDS_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": "2", "description": "Default: up to two more rounds of cards after the first, per node."},
+                    {"label": "0", "description": "None: every node concludes from its first cards."},
+                    {"label": "4", "description": "Up to four more rounds per node; thorough and slow, with more plans to review if approval is required."},
+                ],
+            }, {
+                "header": "Revisions",
+                "question": _REVISIONS_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": "2", "description": "Default: a node may rework its conclusion twice; each version is reviewed again."},
+                    {"label": "0", "description": "None: every issue is answered by rebuttal, concession, another node, or left open."},
+                    {"label": "4", "description": "Up to four reworks per node; thorough and slow."},
+                ],
+            }, {
+                "header": "Nodes",
+                "question": _NODES_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": "30", "description": "Default: up to 30 nodes in the research graph, the root included."},
+                    {"label": "12", "description": "A small graph: a few alternatives explored in depth."},
+                    {"label": "80", "description": "A large graph for questions with many genuine alternatives; slow and costly."},
+                ],
+            }, {
+                "header": "Plan approval",
+                "question": _APPROVAL_QUESTION,
+                "multiSelect": False,
+                "options": approval_options,
+            }, {
+                "header": "Compaction",
+                "question": _THRESHOLD_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": _GLOBAL_THRESHOLD,
+                     "description": "Default: the global setting every other session uses."},
+                    {"label": "0.5", "description": "Compact at half the window: smaller requests, earlier summaries."},
+                    {"label": "0.85", "description": "Compact late: more of the conversation stays verbatim; larger, costlier requests."},
+                ],
+            }, {
+                "header": "Output limit",
+                "question": _OUTPUT_QUESTION,
+                "multiSelect": False,
+                "options": [
+                    {"label": _MODEL_OUTPUT,
+                     "description": "Default: each model's own maximum (models.json or the built-in catalog)."},
+                    {"label": "64k", "description": "At most 64,000 tokens per reply, or the model's own maximum if lower."},
+                    {"label": "32k", "description": "At most 32,000 tokens per reply, or the model's own maximum if lower."},
+                ],
+            }]
+    if chosen_mode == "standard":
+        questions = [q for q in questions if q["question"] in (
+            _APPROVAL_QUESTION, _THRESHOLD_QUESTION, _OUTPUT_QUESTION)]
+    return questions
+
+
 def _workspace(ctx):
     return task_store.canonical_workspace(getattr(ctx, "cwd", None) or os.getcwd())
 
@@ -286,7 +419,7 @@ def _status(con, target, workspace, *, run=None):
                   + f" | spent {usage.money(spent['total'])}{usage.panel_usage_note(spent)} (misaka usage --run {run['id']})")
     return (
         f"{value['id']} | project {runs.project_name(run)!r} ({value['workspace']}) | "
-        f"{value['status']}/{value['phase']} | depth {value['wave']}/{value['limits']['max_depth']} | "
+        f"{value['status']}/{value['phase']} | mode {value['mode']} | quality {value['quality']} | depth {value['wave']}/{value['limits']['max_depth']} | "
         f"LO parallelism {value['limits']['parallel']} | Sister cards per LO {value['limits']['sister_parallel']} | "
         f"follow-ups per node {value['limits']['max_followups']} | revisions per node {value['limits']['max_revisions']} | "
         f"plan approval {'required' if planner.plan_waits_for_user(_cfg(), run) else 'automatic'}"
@@ -294,6 +427,8 @@ def _status(con, target, workspace, *, run=None):
         f"tasks {value['tasks']} | nodes {value['nodes']}/{value['limits']['max_nodes']} | "
         f"undisposed issues {value['undisposed_issues']} | pending options {value['pending_options']}"
         + token_text
+        + (f" | linked to {value['from_run']}" if value.get("from_run") else "")
+        + ("\n" + modes.describe(request) if (request := modes.pending(con, run)) else "")
         + (f" | error {value['last_error']}" if value["last_error"] else "")
     )
 
@@ -326,7 +461,7 @@ class ResearchPart:
                 {"deliverAs": "followUp", "triggerTurn": failed},
             )
 
-        async def drive(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None):
+        async def drive(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None, mode_choice=None):
             release = None
             try:
                 release = session_overrides.apply(self.session, runs.session_overrides(runs.get(con, run_id)))
@@ -341,13 +476,21 @@ class ResearchPart:
                 result = await workflow.run(
                     con, dict(_cfg()), spawner, run_id=run_id, progress=progress, resume=resume, clarification=clarification,
                     origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
-                    session=self.session, handoff=handoff)
-                if result["reason"] == "waiting_input":
+                    session=self.session, handoff=handoff, **({"mode_choice": mode_choice} if mode_choice else {}))
+                if result.get("upgrade"):
+                    from misaka.core.moments import MEMORY
+
+                    self.session.moments.send_message(
+                        {"customType": "research-mode-choice", "display": True,
+                         "content": modes.describe(result["upgrade"]),
+                         "details": {"run_id": run_id, MEMORY: False}},
+                        {"deliverAs": "followUp", "triggerTurn": False})
+                elif result["reason"] == "waiting_input":
                     questions = "\n".join(f"- {q}" for q in result.get("questions") or [])
                     content = (f"""Research run `{run_id}` needs clarification:
     {questions}
 
-    Continue with `/research resume {run_id} YOUR_ANSWER`.""")
+    If a child still has a writable window, close it first. Continue in the root with `/research resume {run_id} YOUR_ANSWER`.""")
                     kind = "research-clarification"
                     self.session.moments.send_message(
                         {"customType": kind, "display": True, "content": content,
@@ -369,7 +512,8 @@ class ResearchPart:
                                    f"undisposed issues {value.get('undisposed_issues')}")
                     if final_artifact:
                         content = (f"# Delivered final report — `{run_id}`\n\n"
-                                   "This is the authoritative version; it supersedes this run's working drafts.\n"
+                                   f"Research quality: {final.get('quality', 'unchecked')}. "
+                                   "This version supersedes the working drafts.\n"
                                    f"Report: `{final['path']}`\n\n---\n\n" + content)
                     if final.get("survey_path"):
                         content += f"\n\n---\nSurvey by node: `{final['survey_path']}`"
@@ -399,12 +543,12 @@ class ResearchPart:
                 finally:
                     drivers.pop(run_id, None)
 
-        def launch(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None):
+        def launch(run_id, ctx, *, resume=False, clarification="", settling=False, handoff=None, mode_choice=None):
             existing = drivers.get(run_id)
             if existing and not existing.done():
                 return None
             task = asyncio.create_task(drive(run_id, ctx, resume=resume, clarification=clarification,
-                                             settling=settling, handoff=handoff))
+                                             settling=settling, handoff=handoff, mode_choice=mode_choice))
             drivers[run_id] = task
             return task
 
@@ -416,7 +560,7 @@ class ResearchPart:
             if not run:
                 raise ValueError("No research run to resume.")
             if run["status"] == "done":
-                raise ValueError(f"Research run {run['id']} is done; start a new run.")
+                raise ValueError(f"Research run {run['id']} is done. For a linked study, use /research --from-run {run['id']}.")
             if not os.path.isdir(run["workspace"]):
                 raise ValueError(f"The project folder for research run {run['id']} is unavailable.")
             saved = run["root_session"]
@@ -427,14 +571,32 @@ class ResearchPart:
                     f"session and resume there. `/research resume {run['id']} --here` adopts this window "
                     "instead, and its Last Order will not remember the run's earlier turns.")
             rid = run["id"]
-            handoff = workflow.ResumeHandoff(saved, lambda: acknowledge(rid), adopt_here=spec.get("here") is True)
-            task = launch(rid, ctx, resume=True, clarification=spec["clarification"], handoff=handoff)
+            if starts or any(key != rid and not task.done() for key, task in drivers.items()):
+                raise ValueError("A different research run is already active in this window.")
+            handoff = workflow.ResumeHandoff(saved, lambda: acknowledge(rid), adopt_here=spec.get("here") is True,
+                                             selection=spec.get("selection"))
+            mode_choice = None
+            request = modes.pending(con, run)
+            if spec.get("action") == "choose":
+                if not request or request["request_id"] != spec["request_id"]:
+                    raise ValueError("The Research choice is stale. Check /research status in the original session.")
+                mode_choice = (spec["request_id"], spec["choice"])
+            elif request:
+                raise ValueError(modes.describe(request))
+            task = launch(rid, ctx, resume=True, clarification=spec.get("clarification", ""), handoff=handoff,
+                          mode_choice=mode_choice)
             return rid, task
 
         async def resume_request(spec, ctx):
             rid = spec.get("run_id")
             if not isinstance(rid, str) or not rid.startswith("r_") or spec.get("user_confirmed") is not True:
                 raise ValueError("A structured Research resume requires a run ID and explicit user confirmation.")
+            selection = spec.get("selection")
+            if not isinstance(selection, recovery.ResumeSelection):
+                raise TypeError("A structured Research resume needs the original selection.")
+            selection.check(con, rid)
+            if modes.pending(con, runs.get(con, rid)):
+                raise ValueError(f"Only the user can answer this decision. Open /research status {rid} in the original session.")
             receipt = asyncio.get_running_loop().create_future()
 
             def acknowledge(rid):
@@ -443,7 +605,7 @@ class ResearchPart:
                     receipt.set_result({"resumed": True, "run_id": rid, "awaiting_approval_count": waiting})
 
             _, task = resume_driver(
-                {"run_id": rid, "here": spec.get("adopt_here") is True,
+                {"run_id": rid, "here": spec.get("adopt_here") is True, "selection": selection,
                  "clarification": str(spec.get("clarification") or "")}, ctx, acknowledge=acknowledge,
             )
             if task is None:
@@ -476,7 +638,7 @@ class ResearchPart:
             for row in runs.for_session(con, session_id):
                 if row["status"] == "stopping" and runs.driverless(runs.get(con, row["id"])):
                     launch(row["id"], ctx, settling=True)
-                elif (row["status"] in {"active", "stopped"} and root_file and row.get("root_session")
+                elif (row["status"] in {"active", "stopped", "waiting_input"} and root_file and row.get("root_session")
                       and home.folded(row["root_session"]) == home.folded(root_file)
                       and runs.driverless(runs.get(con, row["id"]))):
                     pending.append(row["id"])
@@ -488,14 +650,14 @@ class ResearchPart:
         starts = set()
 
         async def begin(question, choice, ctx):
-            from misaka.core.platform import cards as card_files
-            await asyncio.to_thread(card_files.init_project, choice["workspace"], draft_brief=False, git=False)
-            run = runs.create(
-                con, workspace=choice["workspace"], question=question,
+            from misaka.core.research.actions import ResearchSpec, start_research
+
+            run = await start_research(ResearchSpec(
+                con=con, workspace=choice["workspace"], question=question,
                 limits={**choice["limits"], "plan_approval": choice["plan_approval"], **(choice["session"] or {})},
-                token_start=budget.spent(con),
                 origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
-            )
+                from_run=choice.get("from_run"),
+            ))
             self.session.moments.send_message(
                 {"customType": "research-discipline", "display": True,
                  "content": f"Research mode is on for run {run['id']}: the research workflow's "
@@ -562,8 +724,8 @@ class ResearchPart:
                                       f"plan approval {'required' if choice['plan_approval'] else 'automatic'}.", "info")
                     else:
                         workspace = _workspace(ctx)
-                        run = _find_run(con, spec["target"], workspace)
-                        status = _status(con, spec["target"], workspace, run=run)
+                        run = await asyncio.to_thread(_find_run, con, spec["target"], workspace)
+                        status = await asyncio.to_thread(_status, con, spec["target"], workspace, run=run)
                         hint = await recovery.for_run(con, run["id"]) if run else None
                         ctx.ui.notify(f"{status}\n{hint}" if hint else status, "info")
                     return
@@ -632,7 +794,7 @@ class ResearchPart:
                     before, after = runs.update_limits(con, run["id"], spec["changes"])
                     ctx.ui.notify(f"Research run {run['id']}: {runs.limits_changed(before, after)}", "info")
                     return
-                if spec["action"] == "resume":
+                if spec["action"] in ("resume", "choose"):
                     rid, task = resume_driver(spec, ctx, acknowledge=lambda rid: ctx.ui.notify(f"已接管研究 {rid}。", "info"))
                     if task is None:
                         ctx.ui.notify(f"Research run {rid} is already running in this session.", "info")
@@ -652,99 +814,35 @@ class ResearchPart:
                     return
                 choice = {"limits": spec["limits"], "plan_approval": planner.plan_waits_for_user(_cfg()),
                           "session": {}, "workspace": _workspace(ctx)}
+                if spec.get("from_run"):
+                    previous, _ = await asyncio.to_thread(
+                        modes.prior_report, con, spec["from_run"], choice["workspace"])
+                    choice["from_run"] = previous["id"]
+                    spec["question"] = spec["question"] or previous["question"]
                 if spec.get("question"):
                     pending["choice"] = None
                     start_question(spec["question"], choice, ctx)
                     return
                 if not spec["explicit"]:
-                    approval_options = [
-                        {"label": "Require approval", "description": "Each plan and each reconciliation of the graph waits for your go-ahead before execution."},
-                        {"label": "Automatic", "description": "Accepted plans proceed without an extra approval wait; genuine clarification and a reframed question still need your input."},
-                    ]
-                    if not choice["plan_approval"]:
-                        approval_options.reverse()
+                    selected = await ctx.ui.custom(
+                        lambda tui, _theme, keybindings, done: AskUserQuestionComponent(
+                            mode_questions(choice["limits"]["mode"], _cfg().get("token_cap")),
+                            done, tui=tui, keybindings=keybindings))
+                    if not isinstance(selected, dict) or selected.get("action") == "cancel":
+                        return
+                    if selected.get("action") == "clarify":
+                        self.session.moments.send_user_message(
+                            "Explain standard and deep research modes, their costs and review policy. Do not start research.",
+                            {"deliverAs": "followUp"})
+                        return
+                    chosen_mode = str((selected.get("answers") or {}).get(
+                        _MODE_QUESTION, choice["limits"]["mode"])).lower()
+                    if chosen_mode not in ("standard", "deep"):
+                        raise ValueError("Research mode must be Standard or Deep.")
+                    questions = option_questions(chosen_mode, choice["plan_approval"])
                     result = await ctx.ui.custom(
                         lambda tui, _theme, keybindings, done: AskUserQuestionComponent(
-                            [{
-                                "header": "Research depth",
-                                "question": _DEPTH_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": "2", "description": "Quick pass: branches go at most 2 levels deep."},
-                                    {"label": "5", "description": "Standard deep research: branches go at most 5 levels deep."},
-                                    {"label": "10", "description": "Exhaustive: branches go at most 10 levels deep. Slow and costly."},
-                                ],
-                            }, {
-                                "header": "LO parallelism",
-                                "question": _PARALLEL_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": "4", "description": "Default: up to 4 LO nodes at once; independent of Sister cards per LO."},
-                                    {"label": "1", "description": "One LO node at a time; lowest concurrent resource use."},
-                                    {"label": "8", "description": "Up to 8 LO nodes at once; more simultaneous sessions and requests."},
-                                ],
-                            }, {
-                                "header": "Sister cards per LO",
-                                "question": _SISTER_PARALLEL_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": "4", "description": "Default: up to 4 active Sister cards per LO; global admission limits still apply."},
-                                    {"label": "1", "description": "One active Sister card per LO at a time."},
-                                    {"label": "8", "description": "Up to 8 active Sister cards per LO, including multiple sessions of the same Sister."},
-                                ],
-                            }, {
-                                "header": "Follow-ups",
-                                "question": _ROUNDS_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": "2", "description": "Default: up to two more rounds of cards after the first, per node."},
-                                    {"label": "0", "description": "None: every node concludes from its first cards."},
-                                    {"label": "4", "description": "Up to four more rounds per node; thorough and slow, with more plans to review if approval is required."},
-                                ],
-                            }, {
-                                "header": "Revisions",
-                                "question": _REVISIONS_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": "2", "description": "Default: a node may rework its conclusion twice; each version is reviewed again."},
-                                    {"label": "0", "description": "None: every issue is answered by rebuttal, concession, another node, or left open."},
-                                    {"label": "4", "description": "Up to four reworks per node; thorough and slow."},
-                                ],
-                            }, {
-                                "header": "Nodes",
-                                "question": _NODES_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": "30", "description": "Default: up to 30 nodes in the research graph, the root included."},
-                                    {"label": "12", "description": "A small graph: a few alternatives explored in depth."},
-                                    {"label": "80", "description": "A large graph for questions with many genuine alternatives; slow and costly."},
-                                ],
-                            }, {
-                                "header": "Plan approval",
-                                "question": _APPROVAL_QUESTION,
-                                "multiSelect": False,
-                                "options": approval_options,
-                            }, {
-                                "header": "Compaction",
-                                "question": _THRESHOLD_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": _GLOBAL_THRESHOLD,
-                                     "description": "Default: the global setting every other session uses."},
-                                    {"label": "0.5", "description": "Compact at half the window: smaller requests, earlier summaries."},
-                                    {"label": "0.85", "description": "Compact late: more of the conversation stays verbatim; larger, costlier requests."},
-                                ],
-                            }, {
-                                "header": "Output limit",
-                                "question": _OUTPUT_QUESTION,
-                                "multiSelect": False,
-                                "options": [
-                                    {"label": _MODEL_OUTPUT,
-                                     "description": "Default: each model's own maximum (models.json or the built-in catalog)."},
-                                    {"label": "64k", "description": "At most 64,000 tokens per reply, or the model's own maximum if lower."},
-                                    {"label": "32k", "description": "At most 32,000 tokens per reply, or the model's own maximum if lower."},
-                                ],
-                            }],
+                            questions,
                             done,
                             tui=tui,
                             keybindings=keybindings,
@@ -776,8 +874,8 @@ class ResearchPart:
                               "max_nodes": answers.get(_NODES_QUESTION)}
                     picked.update(context_threshold=_parse_threshold(answers.get(_THRESHOLD_QUESTION)),
                                   max_output_tokens=_parse_output(answers.get(_OUTPUT_QUESTION)))
-                    limits = runs.normalize_limits({k: v for k, v in picked.items() if v is not None})
-                    choice.update(limits={key: limits[key] for key in _OPTIONS.values()},
+                    limits = modes.for_start({"mode": chosen_mode, **{k: v for k, v in picked.items() if v is not None}}, _cfg())
+                    choice.update(limits={key: limits[key] for key in (*_OPTIONS.values(), "mode")},
                                   session=session_overrides.clean(limits))
                 pending["choice"] = choice
                 ctx.ui.notify(
@@ -795,6 +893,8 @@ class ResearchPart:
             "research", "Start a persistent Research Workflow run, or check, stop, close, or resume one.", command,
             request_handler=resume_request,
         ))
+        from misaka.cli.goal import slash
+        self.commands.append(CoreCommand("goal", "Manage a continuing goal on the paired local workbench.", slash()))
 
         async def cleanup(_event, _ctx):
             startup_tasks = list(starts)
@@ -817,26 +917,52 @@ class ResearchPart:
                     await workflow.run(con, dict(_cfg()), spawner, run_id=run_id, session=owner)
 
         self._cleanup = cleanup
+        self.panel_reopen = None
+        self._launch = launch
 
     def attach(self, session):
         self.session = session
 
     async def session_start(self, event, ctx):
         pending = self._settle_orphans(ctx)
+        ticket, self.panel_reopen = self.panel_reopen, None
+        if ticket:
+            notify = getattr(getattr(ctx, "ui", None), "notify", None)
+            try:
+                grant, notice = await reopen.consume(_con(), ticket, self.session)
+            except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error):
+                grant, notice = None, "无法核实自动接续条件。请用 /research status 检查研究状态。"
+            if notice and callable(notify):
+                notify(notice, "info")
+            if grant:
+                rid = grant.run_id
+
+                def acknowledge():
+                    if callable(notify):
+                        notify(f"研究 {rid} 已从上次中断处接续。", "info")
+
+                manager = self.session.sessionManager
+                handoff = workflow.ResumeHandoff(manager.getSessionFile(), acknowledge, automatic=grant)
+                self._launch(rid, ctx, handoff=handoff)
+            # An uncapped run owns its once-per-interruption notice, even on a later click.
+            pending = [item for item in pending if item != ticket[0]]
+        manager = getattr(self.session, "sessionManager", None)
+        if manager is not None:
+            manager.researchRecoveryPending = list(pending)
         if not pending:
             return
         get_tool = getattr(getattr(self.session, "extensionRunner", None), "getToolDefinition", None)
         if callable(get_tool) and get_tool("misaka_research_resume_assistant") is not None:
             # The extension owns the prompt. Hand it the runs instead of assuming it prompted:
             # a refresh that fails there must not leave the user without any hint.
-            manager = getattr(self.session, "sessionManager", None)
-            if manager is not None:
-                manager.researchRecoveryPending = list(pending)
             return
         notify = getattr(getattr(ctx, "ui", None), "notify", None)
         if callable(notify):
             for run_id in pending:
                 hint = await recovery.for_run(_con(), run_id)
+                if not hint and (current := runs.get(_con(), run_id)):
+                    request = modes.pending(_con(), current)
+                    hint = modes.describe(request) if request else recovery.manual_action(run_id, current["status"])
                 if hint:
                     notify(hint, "info")
 
@@ -877,7 +1003,11 @@ class ResearchPart:
                                      or workflow.announces_phase_of(message, own_roots)):
                 changed = True
                 continue
-            if kind == "research-phase" and delivered:
+            if kind == "research-draft-reminder":
+                if (read_field(message, "details") or {}).get("run_id") in delivered:
+                    changed = True
+                    continue
+            elif kind == "research-phase" and delivered:
                 details = read_field(message, "details") or {}
                 drafting = details.get("stage") == "adjudication_draft" and details.get("run_id") in delivered
                 if drafting:
@@ -909,6 +1039,8 @@ def _feed_noise(kind, details, active_runs=frozenset()):
     completion notice of a research card whose result the phase turn already read -- which is
     only ever true while that run's driver is running; a card finishing under a paused run is
     news for Last Order (2026-09-18, B26)."""
+    if kind == "research-mode-choice":
+        return True
     if kind == "research-progress":
         return details.get("stage") in TICK_STAGES
     if kind == "sister-notification":
@@ -928,7 +1060,11 @@ def mode_notice(own_runs):
     active = [run for run in own_runs if run["status"] in runs.ACTIVE]
     if active:
         ids = ", ".join(run["id"] for run in active)
-        return f"{workflow.RESEARCH_DISCIPLINE.rstrip()}\nActive research run(s) of this conversation: {ids}."
+        standard = [r["id"] for r in active if "limits_json" in r and modes.is_standard(r)]
+        discipline = workflow.STANDARD_DISCIPLINE if len(standard) == len(active) else workflow.RESEARCH_DISCIPLINE
+        if standard and len(standard) != len(active):
+            discipline += f"\nFor {', '.join(standard)} use the standard workflow only.\n" + workflow.STANDARD_DISCIPLINE
+        return f"{discipline.rstrip()}\nActive research run(s) of this conversation: {ids}."
     paused = [run for run in own_runs if run["status"] in PAUSED_STATUSES]
     if paused:
         return workflow.RESEARCH_PAUSED.format(

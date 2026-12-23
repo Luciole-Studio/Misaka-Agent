@@ -333,14 +333,16 @@ def _run_ally(con, task, generation, lock, usage_db, say):
     return {"settled": True}
 
 
-REVIEW_FIELDS = ("issues", "alternatives")
+REVIEW_FIELDS = ("issues", "alternatives", "objections")
 
 
 def _submitted(submission, *, artifact_digests=None):
     return {"summary": submission["summary"], "artifacts": submission.get("artifacts", []),
             "notes": submission.get("notes", ""), "uncertain": submission.get("uncertain", []),
             "findings": submission.get("findings", []),
+            **({"candidate_passages": submission["candidate_passages"]} if submission.get("candidate_passages") else {}),
             "artifact_digests": artifact_digests or {},
+            **({"evidence_digests": submission["evidence_digests"]} if "evidence_digests" in submission else {}),
             **{field: submission[field] for field in REVIEW_FIELDS if field in submission}}
 
 
@@ -393,6 +395,10 @@ def prepare_submission(t, submission):
                 digests[str(name)] = hashlib.file_digest(source, "sha256").hexdigest()
         except (OSError, ValueError):
             digests[str(name)] = None
+    # An owner may have already confirmed specific bytes before this asynchronous read.
+    for name, expected in submission.get("expected_artifact_digests", {}).items():
+        if digests.get(name) != expected:
+            raise worker.IncompleteSubmission("A confirmed deliverable changed while preparing submission.")
     return _PreparedSubmission((t["id"], t["generation"], t["claim_lock"], t["workspace"]),
                                _submitted(submission, artifact_digests=digests))
 
