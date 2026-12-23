@@ -1,0 +1,163 @@
+name: Desktop three-platform candidates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: windows-x86_64, artifact: desktop-windows-x64-candidate }
+          - { runner: ubuntu-24.04, target: linux-x86_64, artifact: desktop-linux-x64-awaiting-signature }
+          - { runner: macos-15, target: darwin-arm64, artifact: desktop-macos-arm64-candidate }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: pwsh
+    timeout-minutes: 90
+    env:
+      DESKTOP_TARGET: ${{ matrix.target }}
+      PYTHONUTF8: "1"
+      MISAKA_TELEMETRY: "0"
+      POWERSHELL_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Read locked desktop toolchain versions
+        id: pin
+        run: |
+          python scripts/build_desktop.py --verify-only --target "$env:DESKTOP_TARGET" --gui-dir gui
+          if ($LASTEXITCODE) { throw "Version check failed" }
+          $pair = Get-Content release/desktop/versions.json -Raw | ConvertFrom-Json
+          "pnpm=$($pair.pnpm)" >> $env:GITHUB_OUTPUT
+          "node=$($pair.node)" >> $env:GITHUB_OUTPUT
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pin.outputs.node }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ steps.pin.outputs.pnpm }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Prepare NSIS on Windows
+        if: runner.os == 'Windows'
+        run: |
+          choco install nsis --version=3.11 --no-progress -y
+          if ($LASTEXITCODE) { throw "NSIS setup failed" }
+          "${env:ProgramFiles(x86)}\NSIS" >> $env:GITHUB_PATH
+      - name: Prepare Ubuntu desktop probes
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth weston libfuse2t64 libgtk-3-0t64 libnss3 libasound2t64 fonts-noto-cjk libsecret-tools gnome-keyring dbus-x11
+      - name: Install frozen web and desktop dependencies
+        run: |
+          pnpm --dir gui install --frozen-lockfile
+          if ($LASTEXITCODE) { throw "pnpm install failed" }
+          Push-Location gui/apps/desktop
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw "npm ci failed" }
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE) { throw "electron install failed" }
+          Pop-Location
+      - name: Build native desktop candidate (Linux distribution / Windows & macOS internal)
+        run: |
+          $commit = (git rev-parse HEAD).Trim()
+          $out = Join-Path $env:RUNNER_TEMP "candidate"
+          if ($env:DESKTOP_TARGET -eq "linux-x86_64") {
+            $env:MISAKA_UPDATE_PUBLIC_KEY = (Get-Content release/desktop/update-public-key.txt -Raw).Trim()
+            $env:MISAKA_RELEASE_AGENT_COMMIT = $commit
+            $env:MISAKA_RELEASE_GUI_COMMIT = $commit
+            python scripts/build_desktop.py --distribution --target linux-x86_64 --gui-dir gui --output-dir "$out"
+          } else {
+            python scripts/build_desktop.py --target "$env:DESKTOP_TARGET" --gui-dir gui --output-dir "$out"
+          }
+          if ($LASTEXITCODE) { throw "Desktop candidate build failed" }
+      - name: Verify Windows installer, upgrade guard, removal and bundled CLI
+        if: runner.os == 'Windows'
+        timeout-minutes: 30
+        run: ./release/desktop/windows-smoke.ps1 -Candidate "$env:RUNNER_TEMP/candidate" -Gui ./gui
+      - name: Verify Linux deb (X11 + Wayland), removal, AppImage and bundled CLI
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        shell: bash
+        working-directory: ${{ runner.temp }}/candidate
+        run: |
+          set -euo pipefail
+          sha256sum -c Desktop-SHA256SUMS-linux-x64
+          export HOME="$(mktemp -d "$RUNNER_TEMP/中文 用户.XXXXXXXX")"
+          export MISAKA_HOME="$HOME/cli"
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/wayland.XXXXXXXX")"
+          mkdir -p "$HOME/.config/Misaka/MisakaHome"
+          echo '{}' > "$HOME/.config/Misaka/MisakaHome/settings.json"
+          echo 'fixture' > "$HOME/原文.md"
+          test "$(linux-unpacked/resources/agent/bin/misaka --version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").agentVersion')"
+          linux-unpacked/resources/agent/bin/misaka goal --help
+          test "$(dpkg-deb --field ./Misaka-Desktop-*-linux-x64.deb Version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").appVersion')"
+          sudo apt-get install -y ./Misaka-Desktop-*-linux-x64.deb
+          binary="$(dpkg-query -L misaka-desktop | grep -E '^/opt/[^/]+/misaka-desktop$')"
+          xvfb-run -a "$binary" --ozone-platform=x11 --misaka-verify-install
+          weston --backend=headless-backend.so --socket=wayland-1 --idle-time=0 &
+          compositor=$!
+          trap 'kill "$compositor" || true' EXIT
+          for i in {1..30}; do test -S "$XDG_RUNTIME_DIR/wayland-1" && break; sleep 1; done
+          WAYLAND_DISPLAY=wayland-1 "$binary" --ozone-platform=wayland --misaka-verify-install
+          sudo apt-get remove -y misaka-desktop
+          test ! -e "$binary"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a ./Misaka-Desktop-*-linux-x64.AppImage --misaka-verify-install
+          grep -Fx '{}' "$HOME/.config/Misaka/MisakaHome/settings.json"
+          grep -Fx fixture "$HOME/原文.md"
+      - name: Verify macOS Apple Silicon DMG, ad-hoc signature, bundled CLI and launch
+        if: runner.os == 'macOS'
+        timeout-minutes: 30
+        shell: bash
+        working-directory: ${{ runner.temp }}/candidate
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          shasum -a 256 -c Desktop-SHA256SUMS-macos-arm64
+          mount="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXXXX")"
+          dest="$(mktemp -d "$RUNNER_TEMP/中文 用户.XXXXXXXX")"
+          export HOME="$(mktemp -d "$RUNNER_TEMP/mac-home.XXXXXXXX")"
+          export MISAKA_HOME="$HOME/cli"
+          echo 'fixture' > "$dest/原文.md"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" ./Misaka-Desktop-*-macos-arm64.dmg
+          ditto "$mount/Misaka.app" "$dest/Misaka.app"
+          hdiutil detach "$mount"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$dest/Misaka.app/Contents/Info.plist")" = "$(node -p 'require("./desktop-manifest-macos-arm64.json").appVersion')"
+          test "$("$dest/Misaka.app/Contents/Resources/agent/bin/misaka" --version)" = "$(node -p 'require("./desktop-manifest-macos-arm64.json").agentVersion')"
+          "$dest/Misaka.app/Contents/Resources/agent/bin/misaka" goal --help
+          codesign --verify --strict --deep "$dest/Misaka.app"
+          "$dest/Misaka.app/Contents/MacOS/Misaka" --misaka-verify-install
+          mv "$dest/Misaka.app" "$RUNNER_TEMP/removed-Misaka.app"
+          grep -Fx fixture "$dest/原文.md"
+      - name: Upload verified candidate artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/candidate/*-Setup.exe
+            ${{ runner.temp }}/candidate/*.deb
+            ${{ runner.temp }}/candidate/*.AppImage
+            ${{ runner.temp }}/candidate/*.dmg
+            ${{ runner.temp }}/candidate/desktop-manifest-*.json
+            ${{ runner.temp }}/candidate/Desktop-SHA256SUMS-*
