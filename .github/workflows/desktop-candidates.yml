@@ -17,15 +17,32 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        env:
+          TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          all_targets = [
+              {"runner": "windows-2025", "target": "windows-x86_64", "artifact": "desktop-windows-x64-candidate"},
+              {"runner": "ubuntu-24.04", "target": "linux-x86_64", "artifact": "desktop-linux-x64-awaiting-signature"},
+              {"runner": "macos-15", "target": "darwin-arm64", "artifact": "desktop-macos-arm64-candidate"},
+          ]
+          want = os.environ.get("TARGET", "all") or "all"
+          selected = all_targets if want == "all" else [t for t in all_targets if t["target"] == want]
+          print("matrix=" + json.dumps({"include": selected}))
+          PY
+
   candidate:
-    if: inputs.target == 'all' || inputs.target == '' || inputs.target == matrix.target
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-2025, target: windows-x86_64, artifact: desktop-windows-x64-candidate }
-          - { runner: ubuntu-24.04, target: linux-x86_64, artifact: desktop-linux-x64-awaiting-signature }
-          - { runner: macos-15, target: darwin-arm64, artifact: desktop-macos-arm64-candidate }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
