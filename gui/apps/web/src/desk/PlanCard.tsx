@@ -129,7 +129,7 @@ export function PlanCard({
       (defaults === 'deep' ? setup.sisters.slice(0, 2) : []),
     allowSupplement: editing?.allowSupplement ?? true,
     engine: (editing?.driver === 'native' || editing?.engine === 'native' ? 'native' : '') as '' | 'native',
-    planApproval: editing?.planApproval ?? true,
+    planApproval: editing?.planApproval ?? false,
     generationSettings: editing?.generationSettings ?? ({} as Generation),
     rolesGeneration: editing?.rolesGeneration ?? ({} as Record<string, Generation>),
     whole: practice,
@@ -148,7 +148,7 @@ export function PlanCard({
   })
   const { question, method, limit, mode, members, whole, preference, both, heterogeneous, topic, chosen } =
     fields
-  const { engine = '', planApproval = true, readingSelections = [], readingRequired = [] } = fields
+  const { engine = '', planApproval = false, readingSelections = [], readingRequired = [] } = fields
   const [downgradeError, setDowngradeError] = useState('')
   function update<K extends keyof typeof fields>(key: K) {
     type Value = (typeof fields)[K]
@@ -1170,7 +1170,7 @@ export function PlanCard({
               tr('调度引擎'),
             supportsNative &&
               engine === 'native' &&
-              (editing.planApproval ?? true) !== planApproval &&
+              (editing.planApproval ?? false) !== planApproval &&
               tr('审批策略'),
           ]
             .filter(Boolean)

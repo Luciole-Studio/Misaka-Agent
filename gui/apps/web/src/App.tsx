@@ -1945,24 +1945,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               <FolderOpen />
               {tr('切换项目')}
             </button>
-            <button onClick={() => show('library')}>
-              <LibraryBig />
-              {tr('材料库')}
-            </button>
-            <button onClick={() => show('inbox')}>
-              <Inbox />
-              {tr('待处理')} {pending || ''}
-            </button>
-            {!demo && (
-              <button onClick={browser}>
-                <Globe />
-                {tr('在浏览器中打开')}
-              </button>
-            )}
-            <button onClick={() => show('tips')}>
-              <HelpCircle />
-              {tr('使用指南')}
-            </button>
             <small>{tr(demo ? '离线预览' : live ? '本机服务已连接' : '正在重连')}</small>
           </Menu>
         </header>

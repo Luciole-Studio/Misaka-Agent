@@ -7,6 +7,7 @@ import base64
 import getpass
 import http.client
 import json
+import os
 import secrets
 import shlex
 import sys
@@ -263,9 +264,20 @@ def _describe(value):
             f'研究 {", ".join(value["runIds"]) or "尚未启动"}')
 
 
+def _default_port() -> int | None:
+    raw = os.environ.get("MISAKA_DESK_PORT", "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        return None
+    return port if 0 < port <= 65535 else None
+
+
 def run(argv):
     p = argparse.ArgumentParser(prog="misaka goal",description="连接已运行的本机工作台。配对码只从标准输入读取。")
-    p.add_argument("--port",type=int,required=True)
+    p.add_argument("--port",type=int,default=_default_port(),help="本机工作台端口（也可通过环境变量 MISAKA_DESK_PORT 指定）。")
     p.add_argument("--workspace", help="项目编号。交互模式中可从列表选择或新建。")
     p.add_argument("--interactive", action="store_true", help="一次配对，连续管理项目、材料、目标及稿件。")
     p.add_argument("--id")
@@ -274,6 +286,8 @@ def run(argv):
     p.add_argument("--json",action="store_true")
     p.add_argument("words",nargs="*",help="目标文本，或 list/show/graph [研究编号]、research/pending [研究编号] [版次]、adopt [研究编号] 版次、export [word|sources] [研究编号] [版次]、edit/confirm [native|basic|closeout]/pause/resume/stop/clear/revoke/verify")
     args = p.parse_args(argv)
+    if args.port is None:
+        p.error("请指定 --port（或设置环境变量 MISAKA_DESK_PORT）以连接已运行的本机工作台。")
     if args.words and args.words[0] in INTERACTIVE_COMMANDS:
         p.error("项目和材料命令请使用 --interactive，文件路径请在提示时输入。")
     if not args.interactive and not args.workspace:

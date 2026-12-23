@@ -23,6 +23,33 @@ class ReviewDecision:
     revision_failed: bool
 
 
+def _format_proposal_summary(kind: str, payload: dict) -> str:
+    direct = payload.get("plan_markdown") or payload.get("summary")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    parts: list[str] = []
+    if kind == "consent":
+        parts.append("部分结论认为原问题的前提不成立，需要确认是否允许最终报告据此作答。")
+    else:
+        parts.append("请核对本轮研究方案后决定是否继续。")
+    for key, label in (
+        ("question", "研究问题"),
+        ("reason", "原因说明"),
+        ("proposed_action", "拟执行动作"),
+        ("action", "拟执行动作"),
+    ):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(f"- {label}：{val.strip()}")
+    cards = payload.get("cards")
+    if isinstance(cards, list) and cards:
+        parts.append(f"- 任务卡数量：{len(cards)} 项")
+    budget = payload.get("max_calls") or payload.get("budget")
+    if isinstance(budget, (int, float)) and not isinstance(budget, bool):
+        parts.append(f"- 预算上限：{budget}")
+    return "\n".join(parts)
+
+
 async def _inspect(con, run, node):
     path = planner.lo_session_file(run, node)
     if not path:
@@ -51,9 +78,7 @@ async def _inspect(con, run, node):
         if (row["tool_call_id"] != identity["toolCallId"] or number != identity["round"]
                 or review.digest(payload) != identity["version"] or row["session_file"] != path):
             return None
-        summary = payload.get("plan_markdown") or payload.get("summary") or (
-            "部分结论认为原问题的前提不成立。是否允许最终报告据此作答？"
-            if identity["kind"] == "consent" else "请核对以下汇总方案。")
+        summary = _format_proposal_summary(identity["kind"], payload)
         details = json.dumps(payload, ensure_ascii=False, indent=2)
         public = {**identity, "summary": public_text(summary), "details": public_text(details)}
         return ReviewDecision(record, identity, public, bool(workflow.get("revisionFailed")))

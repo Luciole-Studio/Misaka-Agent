@@ -157,11 +157,13 @@ it('sends engine native, planApproval, allowSupplement=true, and allows chosen s
     actions: makeActions(send),
   })
 
-  // Select native scheduler and verify default policy is manual
+  // Select native scheduler and verify default policy is within-scope auto approval
   fireEvent.change(screen.getByLabelText('调度引擎'), { target: { value: 'native' } })
-  expect((screen.getByLabelText('审批策略') as HTMLSelectElement).value).toBe('manual')
+  expect((screen.getByLabelText('审批策略') as HTMLSelectElement).value).toBe('auto')
 
-  // Switch to within-scope auto approval
+  // Verify user can switch to manual approval and back to within-scope auto approval
+  fireEvent.change(screen.getByLabelText('审批策略'), { target: { value: 'manual' } })
+  expect((screen.getByLabelText('审批策略') as HTMLSelectElement).value).toBe('manual')
   fireEvent.change(screen.getByLabelText('审批策略'), { target: { value: 'auto' } })
 
   // Select all configured members and fill budget

@@ -1206,7 +1206,6 @@ export function GoalPanel({
                   <small>
                     {STATUS_LABELS[g.status] ?? g.status}
                     {g.bound ? ' · ' + tr('当前绑定') : ''}
-                    {' · '}v{g.version} / {tr('授权版本')} {g.authVersion}
                   </small>
                 </button>
                 <span className="hint">
@@ -1456,7 +1455,7 @@ export function GoalPanel({
           )}
 
           {activeGoal.history?.length > 0 && (
-            <details open>
+            <details>
               <summary>
                 {tr('历史记录')} ({activeGoal.history.length})
               </summary>

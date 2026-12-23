@@ -74,7 +74,7 @@ export function ResearchGraph({
     maxCalls: initialLimits?.maxCalls ?? setup.preferences?.limit ?? 0,
   })
   const [mode, setMode] = useState<GraphMode>(initialMode)
-  const [planApproval, setPlanApproval] = useState<boolean>(initialLimits?.planApproval ?? true)
+  const [planApproval, setPlanApproval] = useState<boolean>(initialLimits?.planApproval ?? false)
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage | ''>(initialOutputLanguage ?? '')
   const [preview, show] = useState<Preview>()
   const [busy, wait] = useState(false)
