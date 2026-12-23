@@ -10,9 +10,11 @@
 <p align="center"><em>More important than presence is absence! says Misaka Misaka, rapping you on the head.</em></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-blue"></a>
-  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB">
-  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/runs_on-macOS_%7C_Linux_%7C_Windows-555">
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0"><img alt="Desktop GUI v0.6.0 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.6.0_Pilot-cb3862?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.32" src="https://img.shields.io/badge/CLI_Release-v0.19.32-3b2e35?style=flat-square"></a>
+  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
+  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>
 </p>
 
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
@@ -35,7 +37,7 @@ the final report arrives in your project folder as a research article, every cit
   <img src="assets/tui.png" alt="The MISAKA panel: spaces, sessions and agents beside Last Order's window" width="820">
 </p>
 
-## Core design
+## <img src="assets/icons/design.svg" width="20" height="20" align="absmiddle" alt=""> Core design
 
 <table>
 <tr><td><b>Specialists invoked like skills</b></td><td>Last Order calls on a Sister the way an agent invokes a skill. Skills load in tiers, as in Hermes: the system prompt lists only each skill's name and summary, and the full SKILL.md and its references are read when needed. Sisters are exposed in the same tiers. Her DESCRIBE.md plays the part of a skill's summary, so Last Order ordinarily sees only its description and opening lines, and reads the full introduction and the Sister's list of skills when planning research; her SOUL.md and the bodies of her skills load only in her own session, never in Last Order's context.</td></tr>
@@ -49,13 +51,13 @@ the final report arrives in your project folder as a research article, every cit
 <tr><td><b>Under your direction</b></td><td>No plan proceeds without your approval, which you give in ordinary conversation. Each branch has its own tab in the panel, and every agent runs in a pane you can enter at any time. Runs can be halted and resumed.</td></tr>
 </table>
 
-## Quick start
+## <img src="assets/icons/quick-start.svg" width="20" height="20" align="absmiddle" alt=""> Quick start
 
-### Option 1: Desktop GUI (recommended)
+### <img src="assets/icons/desktop.svg" width="18" height="18" align="absmiddle" alt=""> Option 1: Desktop GUI (recommended)
 
 Download the installer for your platform from [Misaka Desktop 0.6.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) (Windows x64 `Setup.exe`, Linux x64 `.deb` / `.AppImage`, macOS Apple Silicon `.dmg`). Each package includes the desktop workbench, a bundled `misaka` CLI, and the Python runtime. See [gui/README.md](gui/README.md) and [docs/desktop/release.md](docs/desktop/release.md).
 
-### Option 2: Standalone CLI
+### <img src="assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> Option 2: Standalone CLI
 
 The Python CLI and desktop client share one Agent core and one versioned API contract. The CLI runs independently; see [local development instructions](docs/desktop/local.md) for running from source.
 
@@ -99,7 +101,7 @@ never in the root directory.
 [Getting started](docs/getting-started.md) covers installation step by step and walks you through
 a first research question.
 
-## Research: `/research`
+## <img src="assets/icons/research.svg" width="20" height="20" align="absmiddle" alt=""> Research: `/research`
 
 > *The plan's ready! Misaka Misaka starts the moment you say so, says Misaka Misaka, holding it out with both hands.*
 
@@ -223,7 +225,7 @@ reconciled are kept distinct.
 
 The [research guide](docs/guide/research.md) covers every stage in full.
 
-## Context and materials for humanities research
+## <img src="assets/icons/context.svg" width="20" height="20" align="absmiddle" alt=""> Context and materials for humanities research
 
 The materials of humanities and social science research are often voluminous and multilingual,
 and their provenance must be verifiable; together these exceed what a single model's context
@@ -278,7 +280,7 @@ window can hold. MISAKA addresses the following problems by design.
 See [Documents and the web](docs/guide/sources.md) and the
 [configuration reference](docs/reference/configuration.md).
 
-## Outputs
+## <img src="assets/icons/outputs.svg" width="20" height="20" align="absmiddle" alt=""> Outputs
 
 > *Every source is filed where you can check it, Misaka reports.*
 
@@ -298,7 +300,7 @@ my-research/
 MISAKA commits only at your request. If the project is a git repository, `/commit` lists the files
 for your confirmation before committing.
 
-## Common commands
+## <img src="assets/icons/commands.svg" width="20" height="20" align="absmiddle" alt=""> Common commands
 
 | Purpose | Command |
 |---|---|
@@ -319,7 +321,7 @@ for your confirmation before committing.
 
 The [command reference](docs/reference/commands.md) lists every command.
 
-## Documentation
+## <img src="assets/icons/docs.svg" width="20" height="20" align="absmiddle" alt=""> Documentation
 
 | Topic | Guide |
 |---|---|
@@ -336,7 +338,7 @@ The [command reference](docs/reference/commands.md) lists every command.
 
 [docs/README.md](docs/README.md) indexes every page and defines the terms MISAKA uses.
 
-## Data and cost
+## <img src="assets/icons/privacy.svg" width="20" height="20" align="absmiddle" alt=""> Data and cost
 
 All data MISAKA keeps stays on your machine: settings, credentials and history in `~/.misaka/`,
 research output in your project folder. Prompts are sent only to the model providers you
@@ -350,7 +352,7 @@ Sisters working in parallel as memory allows, so a deep run makes many model cal
 depth reduces cost, and `research.token_cap` in `~/.misaka/settings.json` sets a hard token
 budget for each run.
 
-## About the name
+## <img src="assets/icons/spark.svg" width="20" height="20" align="absmiddle" alt=""> About the name
 
 MISAKA takes its names from Kazuma Kamachi's *A Certain Magical Index* and *A Certain
 Scientific Railgun*, in which the Sisters, clones of the Railgun Misaka Mikoto, share their
@@ -369,7 +371,7 @@ specifies, and a single line there gives her the Sisters' manner of speech.
 MISAKA is an independent project. It is not affiliated with or endorsed by the author or the
 publishers of the series.
 
-## Foundations
+## <img src="assets/icons/foundations.svg" width="20" height="20" align="absmiddle" alt=""> Foundations
 
 MISAKA's agent kernel is a Python port of [pi](https://github.com/earendil-works/pi), and its
 panel is a port of [herdr](https://github.com/herdrdev/herdr), with

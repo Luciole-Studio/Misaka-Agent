@@ -10,9 +10,11 @@
 <p align="center"><em>現前より大切なのは不在なんだから！ってミサカはミサカはあなたの頭をこつんと叩いてみたり。</em></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-blue"></a>
-  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB">
-  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/runs_on-macOS_%7C_Linux_%7C_Windows-555">
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0"><img alt="Desktop GUI v0.6.0 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.6.0_Pilot-cb3862?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.32" src="https://img.shields.io/badge/CLI_Release-v0.19.32-3b2e35?style=flat-square"></a>
+  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
+  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>
 </p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · 日本語</p>
@@ -31,7 +33,7 @@ MISAKAでは、コーディネーターの**Last Order**と一緒に問いを分
   <img src="assets/tui.png" alt="MISAKAのパネル：左にスペース、セッション、エージェント、右にLast Orderのウィンドウ" width="820">
 </p>
 
-## 主な特徴
+## <img src="assets/icons/design.svg" width="20" height="20" align="absmiddle" alt=""> 主な特徴
 
 <table>
 <tr><td><b>スキルのように専門家を呼び出す</b></td><td>Last OrderはSisterを、スキルを呼び出すのと同じように呼び出します。スキルはHermesと同様に段階的に読み込まれ、システムプロンプトには各スキルの名前と概要だけが載り、SKILL.md本文と参考資料は必要になった時点で読み込まれます。Sisterも同じ段階で公開されます。DESCRIBE.mdはスキルの概要に相当し、Last Orderは普段その説明と冒頭部分だけを参照し、研究を計画する際に紹介文の全体とそのSisterのスキル一覧を読み込みます。SOUL.mdと各スキルの本文はそのSister自身のセッションでのみ読み込まれ、Last Orderのコンテキストを消費しません。</td></tr>
@@ -45,13 +47,13 @@ MISAKAでは、コーディネーターの**Last Order**と一緒に問いを分
 <tr><td><b>主導権はあなたに</b></td><td>すべての計画はあなたの同意を得てから実行され、同意は通常の会話で伝えられます。各ブランチはパネル上に専用のタブを持ち、各エージェントはいつでも入れるペインで動作します。研究は中断・再開できます。</td></tr>
 </table>
 
-## クイックスタート
+## <img src="assets/icons/quick-start.svg" width="20" height="20" align="absmiddle" alt=""> クイックスタート
 
-### 方法 1：デスクトップアプリ（GUI・おすすめ）
+### <img src="assets/icons/desktop.svg" width="18" height="18" align="absmiddle" alt=""> 方法 1：デスクトップアプリ（GUI・おすすめ）
 
 [Misaka Desktop 0.6.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) からお使いの OS 向けインストーラ（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）をダウンロードしてください。ワークベンチと同梱 CLI、Python 実行環境がすべて含まれています。
 
-### 方法 2：スタンドアロン CLI
+### <img src="assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> 方法 2：スタンドアロン CLI
 
 ```sh
 uv tool install "misaka[providers] @ git+https://github.com/Luciole-Studio/Misaka-Agent.git"
@@ -82,7 +84,7 @@ MISAKAは`Documents`以下の作業フォルダ（上の例の`~/Documents/my-re
 
 [はじめに](docs/getting-started.ja.md)では、インストール手順から最初の研究までを順を追って説明しています。
 
-## 研究の流れ
+## <img src="assets/icons/research.svg" width="20" height="20" align="absmiddle" alt=""> 研究の流れ
 
 > *計画ができたよ！あなたが「いいよ」って言ったらすぐ始めるから！ってミサカはミサカは計画書を両手で差し出してみたり。*
 
@@ -99,7 +101,7 @@ MISAKAは`Documents`以下の作業フォルダ（上の例の`~/Documents/my-re
 
 研究の深さ、並列数、進行状況の確認と再開については、[研究ガイド](docs/guide/research.md)（英語）を参照してください。
 
-## 人文・社会科学研究のためのコンテキストと資料の管理
+## <img src="assets/icons/context.svg" width="20" height="20" align="absmiddle" alt=""> 人文・社会科学研究のためのコンテキストと資料の管理
 
 人文・社会科学の研究が依拠する資料は、しばしば大部で多言語にわたり、出典の検証可能性も厳しく求められます。これは単一のモデルのコンテキストウィンドウが担える範囲を超えています。MISAKA は次の問題に対して、それぞれ設計上の対処を行っています。
 
@@ -132,7 +134,7 @@ MISAKAは`Documents`以下の作業フォルダ（上の例の`~/Documents/my-re
 
 詳しくは[文書とウェブ](docs/guide/sources.md)と[設定リファレンス](docs/reference/configuration.md)（英語）を参照してください。
 
-## 出力
+## <img src="assets/icons/outputs.svg" width="20" height="20" align="absmiddle" alt=""> 出力
 
 > *引用した資料は、すべて確かめられる場所に綴じてあります、とミサカは報告します。*
 
@@ -151,7 +153,7 @@ my-research/
 
 MISAKAがコミットするのは、あなたが指示したときだけです。プロジェクトがgitリポジトリの場合、`/commit`を実行するとファイルが一覧表示され、確認後にコミットされます。
 
-## 主なコマンド
+## <img src="assets/icons/commands.svg" width="20" height="20" align="absmiddle" alt=""> 主なコマンド
 
 | 用途 | コマンド |
 |---|---|
@@ -171,7 +173,7 @@ MISAKAがコミットするのは、あなたが指示したときだけです�
 
 すべてのコマンドは[コマンドリファレンス](docs/reference/commands.md)（英語）に掲載しています。
 
-## ドキュメント
+## <img src="assets/icons/docs.svg" width="20" height="20" align="absmiddle" alt=""> ドキュメント
 
 | 内容 | ドキュメント |
 |---|---|
@@ -187,13 +189,13 @@ MISAKAがコミットするのは、あなたが指示したときだけです�
 
 [docs/README.md](docs/README.md)はすべてのドキュメントの索引で、MISAKAの用語も解説しています。「はじめに」以外のドキュメントは現在英語版のみです。
 
-## データの取り扱いと費用
+## <img src="assets/icons/privacy.svg" width="20" height="20" align="absmiddle" alt=""> データの取り扱いと費用
 
 MISAKAが保存するデータはすべてお使いのマシン上にあります。設定、認証情報、履歴は`~/.misaka/`に、研究の出力はプロジェクトフォルダに保存されます。プロンプトは設定したモデルプロバイダにのみ送信されます。ウェブ検索は設定した検索サービスに送信され、未設定の場合やサービスがエラーになった場合は、Exa、Parallel、Firecrawl、Keenableの無料公開枠を利用します（`misaka web set keyless_fallback false`で無効化できます）。文献スキャンでは、問いの検索語がOpenAlexに送信されます。MISAKAはテレメトリを一切送信しません。
 
 研究は大規模になることがあります。初期設定では最大四つのブランチが同時に動作し、各ブランチで最大四人のSisterが（メモリの許す範囲で）並行して作業するため、深い研究では多数のモデル呼び出しが発生します。費用を抑えるには研究の深さを小さくしてください。研究ごとのトークン上限を設定するには、`~/.misaka/settings.json`で`research.token_cap`を指定します。
 
-## 名前の由来
+## <img src="assets/icons/spark.svg" width="20" height="20" align="absmiddle" alt=""> 名前の由来
 
 MISAKAの名前は、鎌池和馬『とある魔術の禁書目録』『とある科学の超電磁砲』に由来します。原作において妹達（シスターズ）は「超電磁砲」御坂美琴のクローンであり、ミサカネットワークを通じて記憶を共有しています。
 
@@ -208,7 +210,7 @@ MISAKAの名前は、鎌池和馬『とある魔術の禁書目録』『とあ�
 
 MISAKAは独立したプロジェクトであり、原作者および出版社とは一切関係がなく、公認も受けていません。
 
-## 技術基盤
+## <img src="assets/icons/foundations.svg" width="20" height="20" align="absmiddle" alt=""> 技術基盤
 
 MISAKAのエージェントカーネルは[pi](https://github.com/earendil-works/pi)のPython移植で、パネルは[herdr](https://github.com/herdrdev/herdr)の移植です。各ペインの端末エミュレーションには[ghostty](https://github.com/ghostty-org/ghostty)の端末ライブラリを使用しています。長い会話の管理には[hermes-lcm](https://github.com/stephenschoettler/hermes-lcm)、文書構造の解析には[PageIndex](https://github.com/VectifyAI/PageIndex)を使用し、ウェブツールとスキルは[Hermes Agent](https://github.com/NousResearch/hermes-agent)から、Office対応は[FrontierAgent](https://github.com/ApodexAI/FrontierAgent)から移植しています。各部分の出所は[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)に記録しています。
 

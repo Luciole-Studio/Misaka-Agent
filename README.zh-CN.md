@@ -10,9 +10,11 @@
 <p align="center"><em>比在场更重要的是缺席！御坂御坂敲了敲你的脑袋。</em></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-blue"></a>
-  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB">
-  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/runs_on-macOS_%7C_Linux_%7C_Windows-555">
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0"><img alt="Desktop GUI v0.6.0 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.6.0_Pilot-cb3862?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.32" src="https://img.shields.io/badge/CLI_Release-v0.19.32-3b2e35?style=flat-square"></a>
+  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
+  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>
 </p>
 
 <p align="center"><a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a></p>
@@ -31,7 +33,7 @@
   <img src="assets/tui.png" alt="MISAKA 面板：左侧为空间、会话与 agent，右侧为 Last Order 的窗口" width="820">
 </p>
 
-## 核心设计
+## <img src="assets/icons/design.svg" width="20" height="20" align="absmiddle" alt=""> 核心设计
 
 <table>
 <tr><td><b>像调用Skill一样调用专家Agent</b></td><td>Last Order 调用一位 Sister，如同调用一项技能。技能沿用 Hermes 的分层加载：系统提示只列出每项技能的名称与简介，完整的 SKILL.md 与参考文件在需要时才读取。Sister 按同样的层次暴露：DESCRIBE.md 相当于技能简介，Last Order 平时只看到其简介与开头一段，规划研究时再读取完整介绍与她的技能清单；SOUL.md 与各项技能的正文只在 Sister 自己的会话中载入，不占用 Last Order 的上下文。</td></tr>
@@ -45,13 +47,13 @@
 <tr><td><b>由你主导</b></td><td>每份计划均须经你同意方可执行，确认通过自然对话完成。每个分支在面板中拥有独立标签页，每个 agent 运行于可随时进入的窗格；研究可中止，亦可恢复。</td></tr>
 </table>
 
-## 快速开始
+## <img src="assets/icons/quick-start.svg" width="20" height="20" align="absmiddle" alt=""> 快速开始
 
-### 方式一：下载桌面应用（GUI，推荐）
+### <img src="assets/icons/desktop.svg" width="18" height="18" align="absmiddle" alt=""> 方式一：下载桌面应用（GUI，推荐）
 
 前往 [Misaka Desktop 0.6.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.0) 下载对应平台的安装包（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）。安装包已自带桌面工作台、随包 `misaka` CLI 与运行环境，装完即可开始研究。更多说明见 [图形界面入门](docs/desktop/quickstart.md) 与 [桌面安装包与命令行](docs/desktop/release.md)。
 
-### 方式二：安装独立 CLI
+### <img src="assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> 方式二：安装独立 CLI
 
 终端和桌面工作台共用同一套 Agent 内核，GUI 源码位于 [gui](gui/README.md)。[本地运行、项目连接与研究导出](docs/desktop/local.md)介绍源码启动入口。
 
@@ -84,7 +86,7 @@ irm https://raw.githubusercontent.com/Luciole-Studio/Misaka-Agent/main/scripts/i
 
 [入门指南](docs/getting-started.zh-CN.md)逐步介绍安装流程，并引导你完成第一个研究问题。
 
-## 研究：`/research`
+## <img src="assets/icons/research.svg" width="20" height="20" align="absmiddle" alt=""> 研究：`/research`
 
 > *计划写好啦！只要你点头，御坂御坂马上开工！御坂御坂双手捧着计划书说道。*
 
@@ -146,7 +148,7 @@ irm https://raw.githubusercontent.com/Luciole-Studio/Misaka-Agent/main/scripts/i
 
 更完整的说明见[研究指南](docs/guide/research.md)（英文）。
 
-## 面向人文社科研究的上下文与材料管理
+## <img src="assets/icons/context.svg" width="20" height="20" align="absmiddle" alt=""> 面向人文社科研究的上下文与材料管理
 
 人文社科研究所依赖的材料通常篇幅浩繁、语种多样，且对出处的可核查性要求严格，这超出了单一模型上下文窗口的承载能力。MISAKA 针对下列问题作了相应的工程设计。
 
@@ -179,7 +181,7 @@ irm https://raw.githubusercontent.com/Luciole-Studio/Misaka-Agent/main/scripts/i
 
 详见[文档与网络](docs/guide/sources.md)与[配置参考](docs/reference/configuration.md)（英文）。
 
-## 研究产出
+## <img src="assets/icons/outputs.svg" width="20" height="20" align="absmiddle" alt=""> 研究产出
 
 > *引用的每一份材料都已归档，随时可以核查，御坂如此报告。*
 
@@ -198,7 +200,7 @@ my-research/
 
 MISAKA 仅在你要求时提交。若项目为 git 仓库，可使用 `/commit` 提交，提交前将列出文件供你确认。
 
-## 常用命令
+## <img src="assets/icons/commands.svg" width="20" height="20" align="absmiddle" alt=""> 常用命令
 
 | 用途 | 命令 |
 |---|---|
@@ -219,7 +221,7 @@ MISAKA 仅在你要求时提交。若项目为 git 仓库，可使用 `/commit` 
 
 完整命令列表见[命令参考](docs/reference/commands.md)（英文）。
 
-## 文档
+## <img src="assets/icons/docs.svg" width="20" height="20" align="absmiddle" alt=""> 文档
 
 | 主题 | 文档 |
 |---|---|
@@ -236,13 +238,13 @@ MISAKA 仅在你要求时提交。若项目为 git 仓库，可使用 `/commit` 
 
 [docs/README.md](docs/README.md) 提供全部文档的索引及术语说明。除入门指南与阅读指南外，上述文档目前仅提供英文版。
 
-## 数据与费用
+## <img src="assets/icons/privacy.svg" width="20" height="20" align="absmiddle" alt=""> 数据与费用
 
 MISAKA 的全部数据均保存在本地：设置、凭据与历史位于 `~/.misaka/`，研究产出位于项目文件夹。提示词仅发送至你配置的模型服务商。网页搜索发送至你配置的搜索服务；未配置或服务出错时，改用 Exa、Parallel、Firecrawl 与 Keenable 的免费公共接口（可通过 `misaka web set keyless_fallback false` 关闭）。文献扫描会将检索词发送至 OpenAlex。MISAKA 不发送任何遥测数据。
 
 一次研究的调用规模可能相当可观：默认最多同时运行四个分支，每个分支最多四位 Sister 并行工作（以机器内存为限），深度研究因此会产生大量模型调用。如需控制成本，可选择较小的研究深度；如需为每次研究设定硬性的 token 上限，可在 `~/.misaka/settings.json` 中设置 `research.token_cap`。
 
-## 名字的由来
+## <img src="assets/icons/spark.svg" width="20" height="20" align="absmiddle" alt=""> 名字的由来
 
 MISAKA 之名取自镰池和马的《魔法禁书目录》与《某科学的超电磁炮》。在原作中，妹妹们（Sisters）是「超电磁炮」御坂美琴的克隆体，经由御坂网络共享记忆。
 
@@ -257,7 +259,7 @@ MISAKA 之名取自镰池和马的《魔法禁书目录》与《某科学的超�
 
 MISAKA 为独立项目，与原作作者及出版方无任何关联，亦未获其认可。
 
-## 技术基础
+## <img src="assets/icons/foundations.svg" width="20" height="20" align="absmiddle" alt=""> 技术基础
 
 MISAKA 的 agent 内核为 [pi](https://github.com/earendil-works/pi) 的 Python 移植，面板移植自 [herdr](https://github.com/herdrdev/herdr)，各窗格的终端仿真基于 [ghostty](https://github.com/ghostty-org/ghostty) 的终端库。长对话管理基于 [hermes-lcm](https://github.com/stephenschoettler/hermes-lcm)，文档结构解析基于 [PageIndex](https://github.com/VectifyAI/PageIndex)；网页工具与技能移植自 [Hermes Agent](https://github.com/NousResearch/hermes-agent)，Office 支持移植自 [FrontierAgent](https://github.com/ApodexAI/FrontierAgent)。各部分来源详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
