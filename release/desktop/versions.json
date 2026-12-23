@@ -1,7 +1,7 @@
 {
-  "agent_version": "0.19.32",
-  "gui_version": "0.6.0",
-  "desktop_version": "0.6.0",
+  "agent_version": "0.19.33",
+  "gui_version": "0.6.1",
+  "desktop_version": "0.6.1",
   "gui_repository": null,
   "gui_commit": null,
   "api_major": 1,
