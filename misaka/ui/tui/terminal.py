@@ -213,9 +213,10 @@ def _osc133UnterminatedTail(data: str) -> str:
     start = data.rfind(_OSC133_MARKER)
     if start != -1:
         tail = data[start:]
-        if len(tail) <= _OSC133_CARRY_LIMIT and _OSC133_RE.match(tail) is None:
+        if len(tail) <= _OSC133_CARRY_LIMIT and re.fullmatch(r"\x1b\]133;[^\x07\x1b]*\x1b?", tail):
             return tail
-        return ""
+        # A later control sequence invalidates the candidate. Preserve only a
+        # possible new split marker at the very end.
     start = data.rfind("\x1b")
     if start == -1:
         return ""

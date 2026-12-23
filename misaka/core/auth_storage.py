@@ -41,6 +41,7 @@ from misaka.ai.auth.types import (
 )
 from misaka.ai.utils.sleep import sleep as abortable_sleep
 from misaka.config import get_auth_path
+from misaka.core import system_vault
 from misaka.core.resolve_config_value import isCommandConfigValue, resolveConfigValue
 from misaka.utils import atomic
 from misaka.utils.abort import raceWithAbortSignal
@@ -369,7 +370,7 @@ class ReadOnlyAuthStorage:
         # A command key is not run: a read-only store answers what is stored.
         key = credential.get("key")
         resolve = credential.get("type") == "api_key" and bool(key) and not isCommandConfigValue(key)
-        return _to_runtime_credential(copy.deepcopy(credential), resolve_api_key=resolve)
+        return _to_runtime_credential(copy.deepcopy(credential), resolve_api_key=resolve, provider=providerId)
 
     async def list(self, options: AuthOperationOptions | None = None) -> list[CredentialInfo]:
         _throw_if_aborted(options)
@@ -591,7 +592,9 @@ class AuthStorage:
     # CredentialStore.
 
     async def read(self, provider: str, options: AuthOperationOptions | None = None) -> Credential | None:
-        credential = _to_runtime_credential(_coerce_storage_object(await self.readLatestData(options)).get(provider))
+        credential = _to_runtime_credential(
+            _coerce_storage_object(await self.readLatestData(options)).get(provider), provider=provider,
+        )
         _throw_if_aborted(options)
         return credential
 
@@ -621,12 +624,15 @@ class AuthStorage:
         self.updateReadState(latestData, revision)
         return result
 
-    async def delete(self, provider: str, options: AuthOperationOptions | None = None) -> None:
+    async def delete(self, provider: str, options: AuthOperationOptions | None = None, *,
+                     expected_revision: str | None = None) -> None:
         latestData = self.readState.data
 
         async def remove(content: str | None) -> LockResult:
             nonlocal latestData
             currentData = _coerce_storage_object(self.parseStorageData(content))
+            if expected_revision is not None and system_vault.revision(currentData.get(provider, {})) != expected_revision:
+                raise ValueError("Credential changed")
             currentData.pop(provider, None)
             latestData = currentData
             return LockResult(result=None, next=jsonStringify(currentData, 2))
@@ -659,7 +665,7 @@ def _storedCredential(credential: Credential) -> AuthCredential:
     return {"type": credential.type, **credential.model_dump(exclude_unset=True)}
 
 def _to_runtime_credential(
-    value: Any, *, resolve_api_key: bool = True
+    value: Any, *, resolve_api_key: bool = True, provider: str = ""
 ) -> Credential | None:
     if not isinstance(value, dict):
         return None
@@ -670,6 +676,8 @@ def _to_runtime_credential(
             )
             if credential.key is None or not resolve_api_key:
                 return credential
+            if credential.key.startswith(system_vault.PREFIX):
+                return credential.model_copy(update={"key": system_vault.reveal(provider, credential.key)})
             # pi auth-storage.ts `read`: an unresolvable key reads as no key, so the provider
             # reports unconfigured instead of failing every availability check.
             return credential.model_copy(update={"key": resolveConfigValue(credential.key, credential.env)})

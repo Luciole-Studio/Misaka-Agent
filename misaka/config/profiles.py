@@ -76,6 +76,19 @@ def pinned_model(profile_dir, *, strict=False):
     return f"{provider}/{model}" if provider else ""
 
 
+def decode_profile_bytes(raw: bytes) -> tuple[str, str]:
+    """Decode profile text cleanly: UTF-8 (with optional BOM) first, then GB18030 for Windows GBK files."""
+    try:
+        return raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        if b"\x00" in raw or raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            raise
+        try:
+            return raw.decode("gb18030"), "gb18030"
+        except UnicodeDecodeError:
+            raise UnicodeDecodeError("utf-8", raw, 0, min(1, len(raw)), "invalid UTF-8 and GB18030") from None
+
+
 def resolve_model_reference(reference, runtime, *, fallback_provider=None):
     """Resolve a role pin to provider/id without borrowing another role's endpoint.
 

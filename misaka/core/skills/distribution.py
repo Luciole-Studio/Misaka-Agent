@@ -69,11 +69,13 @@ def _fetch(identifier, sources):
     return bundle
 
 
-def _install(identifier, *, sources, category='', force=False, update=False):
+def _install(identifier, *, sources, category='', force=False, update=False, bundle=None):
     from .vendor import skillevaluator_scan as tier1
     from .vendor import skills_hub as hub
     from .vendor import skills_hub_install as native
-    bundle = _fetch(identifier, sources)
+    bundle = bundle if bundle is not None else _fetch(identifier, sources)
+    if bundle.identifier != identifier:
+        raise ValueError('Reviewed Skill bundle identity differs from the requested identifier.')
     existing = hub.HubLockFile().get_installed(bundle.name)
     if existing and not update and not force:
         raise ValueError('Already Hub-installed; use hub-update to replace the pinned installation.')
@@ -200,7 +202,8 @@ def _run(operation, name, **kw):
     if operation == 'hub-update-check':
         return {'success': True, 'updates': install.check_for_skill_updates(sources=_sources(sources))}
     if operation == 'hub-install':
-        return _install(name, sources=_sources(sources), category=kw.get('category', ''), force=kw.get('force', False))
+        identifier = kw['bundle'].identifier if kw.get('bundle') is not None else name
+        return _install(identifier, sources=_sources(sources), category=kw.get('category', ''), force=kw.get('force', False), bundle=kw.get('bundle'))
     if operation == 'hub-update':
         record = hub.HubLockFile().get_installed(name)
         if not record:
@@ -208,7 +211,7 @@ def _run(operation, name, **kw):
         path = install._resolve_lock_install_path(record['install_path'], name)
         if path.exists() and guard.content_hash(path) != record['content_hash'] and not kw.get('force'):
             raise ValueError('Local Skill was edited; explicit force is required to overwrite it.')
-        return _install(record['identifier'], sources=[src for src in _sources(sources) if install._source_matches(src, record['source'])], force=kw.get('force', False), update=True)
+        return _install(record['identifier'], sources=[src for src in _sources(sources) if install._source_matches(src, record['source'])], force=kw.get('force', False), update=True, bundle=kw.get('bundle'))
     if operation == 'hub-uninstall':
         ok, message = install.uninstall_skill(name)
         return {'success': ok, 'message': message}

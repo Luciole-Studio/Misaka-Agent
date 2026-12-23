@@ -1,7 +1,5 @@
 """Exercise the actual Research picker and model-supplied text without a live terminal."""
-import ast
 import re
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,16 +9,6 @@ from misaka.modes.interactive.components.ask_user_question import (
     AskUserQuestionComponent,
 )
 from misaka.ui.tui import visibleWidth
-
-
-def research_questions():
-    tree = ast.parse(Path(research.__file__).read_text(encoding="utf-8"))
-    call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name) and node.func.id == "AskUserQuestionComponent")
-    options = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                   and any(isinstance(target, ast.Name) and target.id == "approval_options" for target in node.targets))
-    return eval(compile(ast.Expression(call.args[0]), "<research picker>", "eval"), vars(research),
-                {"approval_options": ast.literal_eval(options)})
 
 
 def plain(lines):
@@ -37,7 +25,19 @@ def assert_fits(component, width):
 
 @pytest.mark.parametrize("width", [1, 2, 10, 30, 60, 71, 72, 93, 105, 120])
 def test_research_picker_all_pages_fit(width):
-    questions = research_questions()
+    for default in ("standard", "deep"):
+        choices = research.mode_questions(default, 123456)
+        assert choices[0]["options"][0]["label"].lower() == default
+        assert_fits(AskUserQuestionComponent(choices, lambda _result: None), width)
+    short = research.option_questions("standard", False)
+    assert {q["question"] for q in short} == {
+        research._APPROVAL_QUESTION, research._THRESHOLD_QUESTION, research._OUTPUT_QUESTION}
+    for i in range(len(short) + 1):
+        screen = AskUserQuestionComponent(short, lambda _result: None)
+        screen.current = i
+        screen.answers = {q["question"]:q["options"][0]["label"] for q in short[:i]}
+        assert_fits(screen, width)
+    questions = research.option_questions("deep", True)
     component = AskUserQuestionComponent(questions, lambda _result: None)
     for page in range(len(questions) + 1):
         component.current = page

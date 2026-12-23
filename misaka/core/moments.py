@@ -134,9 +134,46 @@ class Moments:
     def command(self, name: str) -> CoreCommand | None:
         return next((command for command in self.commands() if command.name == name), None)
 
+    def guard_workflow_turn(self, turn: Any) -> bool:
+        return any(check(turn) for part in self.parts if (check := getattr(part, "guard_workflow_turn", None)))
+
     def settle_tool_turn(self, turn: Any) -> bool:
         """Whether an owning part requires this completed tool batch to settle before new work."""
         return any(consider(turn) for part in self.parts if (consider := getattr(part, "settle_tool_turn", None)))
+
+    def project_sister_cards(self, messages: list[Any]) -> list[Any]:
+        """Keep one authorized system card section on the wire and leave the archive intact.
+
+        Updates cannot revoke earlier text on providers that replay system changes in place.
+        A session reopened without a publisher has no authority to reuse historical cards.
+        Unchanged projections retain list identity so cache warming can reject stale requests.
+        """
+        key = "sister_capabilities"
+        slots = [i for i, msg in enumerate(messages)
+                 if _field(msg, "role") == "system" and key in (_field(msg, "sections") or {})]
+        if not slots:
+            return messages
+        render = next((part.sister_capabilities for part in self.parts if hasattr(part, key)), None)
+        current = None
+        if render and _field(messages[slots[-1]], "sections")[key] is not None:
+            current = f"<{key}>\n{render()}\n</{key}>"
+        if len(slots) == 1 and current is not None and _field(messages[slots[0]], "sections")[key] == current:
+            return messages
+        projected = list(messages)
+        for index in reversed(slots):
+            message = messages[index]
+            sections = dict(_field(message, "sections"))
+            if index == slots[0] and current is not None:
+                sections[key] = current
+            else:
+                sections.pop(key)
+            if not sections and not any(_field(message, k) for k in ("content", "toolsAdded", "toolsRemoved")):
+                projected.pop(index)
+            elif isinstance(message, dict):
+                projected[index] = {**message, "sections": sections or None}
+            else:
+                projected[index] = message.model_copy(update={"sections": sections or None})
+        return projected
 
     def project_tools(self, tools: list[Any]) -> list[Any]:
         """Request-visible views only; canonical registry definitions keep their owner."""

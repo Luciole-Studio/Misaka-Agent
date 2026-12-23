@@ -177,12 +177,9 @@ class Wizard:
         # the summary below would not list the provider just configured.
         runtime = asyncio.run(create_auth_runtime(read_only=False, refresh=True)).runtime
         model_id = self._pick_model(runtime, provider, cfg)
-        from misaka.core.settings_manager import SettingsManager
+        from misaka.core.setup_actions import save_model_choice
         try:
-            if profile:
-                profiles.persist_role_default_model(profile, f"{provider}/{model_id}", strict=True)
-            else:
-                SettingsManager.create(os.getcwd()).setDefaultModelAndProvider(provider, model_id)
+            save_model_choice(provider, model_id, profile=profile)
         except (OSError, ValueError) as error:
             ui.print_error(f"Default model was not saved: {error}")
             return
@@ -203,11 +200,11 @@ class Wizard:
         if not models and not current:
             ui.print_info("No configured model is available for a separate background summary setting.")
             return
-        hint = f" (currently {current})" if current else " (Enter to skip and reuse the default model)"
+        hint = f" (currently {current})" if current else " (Enter keeps Sister cards local)"
         if not prompt_yes_no(f"Configure a separate lightweight model for background summaries?{hint}", False):
             return
         selected = findExactModelReferenceMatch(current, models) if current else None
-        labels = ["Follow global default model (clear separate summary model)"] + [
+        labels = ["Local Sister cards only (clear the background summary model)"] + [
             f"{m.provider}/{m.id}" + (f"  — {m.name}" if m.name and m.name != m.id else "")
             + (" [current]" if m is selected else "")
             for m in models
@@ -236,7 +233,7 @@ class Wizard:
             ui.print_error(f"Background summary model was not saved: {error}")
             return
         if chosen is None:
-            ui.print_success("Background summaries will reuse the global default model.")
+            ui.print_success("Sister cards will use local extraction. Model refresh is off.")
             self.state.pop("summary_model", None)
             return
         ui.print_success(f"Background summary model saved: {chosen}")
@@ -286,11 +283,11 @@ class Wizard:
         if not key:
             ui.print_warning("No key entered; you can add one later with /login inside the chat.")
             return
-        from misaka.ai.auth.types import ApiKeyCredential
         from misaka.config import get_auth_path
+        from misaka.core.setup_actions import credential_with_key
 
-        async def store(_current):
-            return ApiKeyCredential(key=key)
+        async def store(current):
+            return credential_with_key(current, key)
 
         asyncio.run(storage.modify(provider, store))
         ui.print_success(f"Key stored in {home.display(get_auth_path())}")
@@ -387,21 +384,9 @@ class Wizard:
 
     @staticmethod
     def _model_choices(models: list, current: str | None) -> list:
-        """The catalog with dated aliases folded away. Anthropic alone lists both
-        ``claude-sonnet-4-5`` and ``claude-sonnet-4-5-20250929``; a first run should not have to
-        work out that those are one model. A dated id survives only when its undated form is
-        absent from the catalog, or when it is the one already configured."""
-        from misaka.core.model_resolver import findExactModelReferenceMatch
+        from misaka.core.setup_actions import model_choices
 
-        known = {(model.provider, model.id) for model in models}
-
-        def dated_alias(model) -> bool:
-            head, _, tail = model.id.rpartition("-")
-            return len(tail) == 8 and tail.isdigit() and (model.provider, head) in known
-
-        selected = findExactModelReferenceMatch(current, models) if current else None
-        kept = [model for model in models if model is selected or not dated_alias(model)]
-        return kept or list(models)
+        return model_choices(models, current)
 
     def _verify(self, runtime, provider: str, model_id: str) -> None:
         if self.state.get("credential") is False:
@@ -413,15 +398,10 @@ class Wizard:
             return
         if not prompt_yes_no("Send one tiny request now to confirm the credential works?", True):
             return
-        from misaka.ai.types import Context, SimpleStreamOptions, UserMessage
+        from misaka.core.setup_actions import probe_model
 
         async def ping() -> str:
-            model = runtime.getModel(provider, model_id)
-            if model is None:
-                raise RuntimeError(f"{provider}/{model_id} is not in the model catalog")
-            reply = await runtime.completeSimple(
-                model, Context(messages=[UserMessage(content="Reply with the single word OK.", timestamp=0)]),
-                SimpleStreamOptions(maxTokens=16))
+            reply = await probe_model(runtime, provider, model_id)
             if reply.stopReason == "error":
                 from misaka.ai.utils.diagnostics import displayedRequestError
                 raise RuntimeError(displayedRequestError(reply, "request failed"))
@@ -459,6 +439,8 @@ class Wizard:
             ui.print_info("No Sister yet. Last Order hands research cards to Sisters; without at least one,",
                           "a research run has nobody to send out. Two is a good start (one can red-team the other).")
         if existing and not prompt_yes_no("Add another Sister?", False):
+            if prompt_yes_no("Manage shared routing cards or refresh a card now?", False):
+                self._sister_card(existing)
             return
         notice = roster.elevation_notice(profiles_root)
         if notice:
@@ -494,6 +476,60 @@ class Wizard:
                     if not prompt_yes_no("Try again?", True):
                         break
         self.state["sisters"] = existing
+
+    def _sister_card(self, existing) -> None:
+        from misaka.core.network import profile_summary, roster
+        from misaka.core.settings_manager import SettingsManager
+
+        sid = existing[prompt_choice("Select a Sister", list(existing))]
+        previously = profile_summary.share_soul(sid)
+        ui.print_info("Other collaborators see this card. DESCRIBE.md supplies her public expertise.",
+                      "Including SOUL.md also shares its content with the summary model when enabled.")
+        shared = prompt_yes_no(f"Allow SOUL.md in {sid}'s shared card?", previously)
+        if shared != previously:
+            def update(section):
+                ids = set(section.get("include_soul_for") or [])
+                if shared:
+                    ids.add(sid)
+                else:
+                    ids.discard(sid)
+                section["include_soul_for"] = sorted(ids)
+            try:
+                SettingsManager.create(os.getcwd()).updateSection("summary", update)
+            except (OSError, ValueError) as error:
+                ui.print_error(f"Card permissions were not saved: {error}")
+                self.state["sisters_failed"] = True
+                return
+        entry, errors, _ = roster.read_catalog_profile(sid, self.profiles_root)
+        if not entry["profile_fingerprint"]:
+            ui.print_error(f"Cannot refresh {sid}: {', '.join(errors)} unreadable.")
+            self.state["sisters_failed"] = True
+            return
+        ui.print_info("Shared sources: DESCRIBE.md" + (" and SOUL.md" if shared else ""))
+        model = profile_summary.resolve_summary_model_ref()
+        if not model:
+            ui.print_info("Local extraction. Configure a summary model with misaka setup model to enable refresh.",
+                          roster.coordinator_profile(entry)["summary"])
+            return
+        try:
+            runtime = roster._runtime()
+            ref = roster.resolve_pin(model, runtime)
+        except (OSError, ValueError, RuntimeError) as error:
+            ui.print_error(f"Cannot resolve the configured summary model: {error}")
+            self.state["sisters_failed"] = True
+            return
+        ui.print_info(f"Summary model: {ref}")
+        if prompt_yes_no(f"Refresh the shared card for {sid} now?", False):
+            updated = asyncio.run(profile_summary.refresh_summary_now(
+                sid, self.profiles_root, fingerprint=entry["profile_fingerprint"],
+                description=entry["description"], describe_body=entry["profile"],
+                soul_body=entry.get("soul"), runtime=runtime,
+            ))
+            if updated:
+                ui.print_success(f"Updated {sid}: {updated}")
+            else:
+                self.state["sisters_failed"] = True
+                ui.print_warning("Card refresh did not finish. Check the profile and configured model.")
 
     def _sister_model(self) -> str | None:
         """A model pinned into each new Sister's ``settings.json``, or None to follow the default.
@@ -638,13 +674,24 @@ class Wizard:
         self.state["web"] = "Settings reviewed; use misaka web status for local readiness (not a network test)"
 
     def research(self) -> None:
-        """Report the run defaults without changing them (the /research picker saves a per-run
-        choice) and explain the wait before a first run; then the one thing this section stores:
-        the literature scan's optional OpenAlex key."""
+        """Set the default mode for new runs. Existing plans keep their contract."""
         from misaka.config import CFG
-        from misaka.core.research import runs
-        ui.print_header("How a research run behaves")
-        limits = runs.DEFAULT_LIMITS
+        from misaka.core.research import modes, runs
+        from misaka.core.settings_manager import SettingsManager
+
+        ui.print_header("Research mode for new runs")
+        cap = int(CFG["token_cap"] or 0)
+        ui.print_info(f"Token cap per run: {cap:,}" if cap else "No token cap configured.")
+        current = CFG["research_mode"]
+        pick = prompt_choice("Research mode", [
+            "精简研究 (standard) — one node, 1–3 cards, independent review on material risk",
+            "深度研究 (deep) — branch exploration and full review, higher token use",
+        ], int(current == "deep"))
+        chosen = ("standard", "deep")[pick]
+        if current != chosen:
+            SettingsManager.create(os.getcwd()).updateSection("research", lambda section: section.update(mode=chosen))
+        self.state["research_mode"] = chosen
+        limits = modes.STANDARD if chosen == "standard" else runs.DEFAULT_LIMITS
         ui.print_info("Last Order turns your question into a plan, the plan into cards, and hands the",
                       "cards to the Sisters. Per run, unless you pass the flags:", "")
         ui.print_check(True, "parallel LO nodes", f"{limits['parallel']}    (`--parallel`)")
@@ -760,6 +807,8 @@ class Wizard:
         ui.print_check(True if state.get("openalex") else None, "literature scan",
                        "OpenAlex key set" if state.get("openalex") else
                        "anonymous OpenAlex: a free key via `misaka setup research`")
+        if state.get("research_mode"):
+            ui.print_check(True, "research mode", state["research_mode"])
         indexed = state.get("documents")
         ui.print_check(bool(indexed) if indexed is not None else None, "documents",
                        f"{indexed} indexed" if indexed else "none indexed yet: `misaka doc scan <folder>`")
@@ -768,7 +817,7 @@ class Wizard:
         ui.print_info("", "Next:",
                       f"  cd {project} && misaka                       the panel (Last Order, the Sisters, the board)",
                       "  misaka doc scan <folder>                     index sources; research reads what is indexed",
-                      '  misaka research "your question"              a run: plan, your go-ahead, cards, red team',
+                      '  misaka research "your question"              plan, evidence checks and report',
                       "  misaka chat                                  plain chat with Last Order",
                       "  misaka setup <section>                       revisit one section: " + " | ".join(SECTIONS),
                       "  misaka auth check                            credentials, per provider", "")
@@ -859,8 +908,9 @@ def configured_anywhere() -> bool:
     """Whether the default provider has a credential: the test bare ``misaka`` runs to decide
     whether to open the wizard first."""
     try:
-        from misaka.config import current_config
-        return has_credential(current_config()["provider"])
+        from misaka.core.setup_actions import inspect_setup
+
+        return asyncio.run(inspect_setup()).hasCredential
     except Exception:  # noqa: BLE001 - an unreadable store is not a reason to force the wizard
         return True
 

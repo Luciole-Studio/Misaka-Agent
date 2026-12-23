@@ -198,12 +198,27 @@ def provider_env(name: str) -> str:
     ``web`` settings section.
 
     Hermes' ``get_provider_env``. Returns the stripped value, or ``""`` when unset.
+    Desktop services may store ``env:OTHER_NAME`` or ``vault:<opaque-ref>`` instead of
+    a secret; CLI-written literal values keep their existing behaviour.
     """
     environment = current_scope().environment
     value = (os.environ if environment is None else environment).get(name)
     if value is None:
         env = web_config().get("env")
         value = env.get(name) if isinstance(env, dict) else None
+    if isinstance(value, str) and value.startswith("env:"):
+        reference = value[4:].strip()
+        if not reference.isidentifier():
+            return ""
+        environment = os.environ if environment is None else environment
+        value = environment.get(reference)
+    elif isinstance(value, str) and value.startswith("vault:"):
+        from misaka.core import system_vault
+
+        try:
+            value = system_vault.reveal("web:" + name, value[6:])
+        except system_vault.StoreUnavailable:
+            return ""
     return str(value or "").strip()
 
 

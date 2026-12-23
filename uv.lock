@@ -960,6 +960,11 @@ providers = [
     { name = "google-genai" },
     { name = "openai" },
 ]
+serve = [
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -989,6 +994,7 @@ requires-dist = [
     { name = "pycryptodome", specifier = ">=3.20" },
     { name = "pydantic", specifier = ">=2.10" },
     { name = "pygments", specifier = ">=2.18" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'serve'", specifier = ">=2.10" },
     { name = "pypdf2", specifier = "==3.0.1" },
     { name = "pypdfium2", specifier = "==4.30.0" },
     { name = "pyte", specifier = ">=0.8.2" },
@@ -999,12 +1005,14 @@ requires-dist = [
     { name = "regex", specifier = ">=2024.0.0" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
     { name = "sortedcontainers", specifier = "==2.4.0" },
+    { name = "starlette", marker = "extra == 'serve'", specifier = ">=1.6,<2" },
     { name = "tiktoken", specifier = ">=0.14.0" },
+    { name = "uvicorn", marker = "extra == 'serve'", specifier = ">=0.52,<1" },
     { name = "wasmtime", specifier = ">=49,<50" },
     { name = "wcmatch", specifier = ">=10.0" },
     { name = "websockets", marker = "extra == 'browser'", specifier = ">=15,<17" },
 ]
-provides-extras = ["anthropic", "openai", "google", "bedrock", "providers", "browser", "lcm-semantic", "pageindex"]
+provides-extras = ["anthropic", "openai", "google", "bedrock", "providers", "browser", "serve", "lcm-semantic", "pageindex"]
 
 [package.metadata.requires-dev]
 dev = [

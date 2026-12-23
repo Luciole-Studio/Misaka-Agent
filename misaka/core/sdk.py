@@ -6,6 +6,7 @@ the context transform, and a session catalog for sessions without a product asse
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
@@ -20,6 +21,7 @@ from misaka.ai.types import (
     TextContent,
     validate_message,
 )
+from misaka.ai.utils.diagnostics import NO_STREAM_EVENT_CONSUMER
 from misaka.config import get_agent_dir
 from misaka.core.agent_session import AgentSession
 from misaka.core.auth_guidance import formatNoModelsAvailableMessage
@@ -395,7 +397,7 @@ async def _buildAgentSession(
 
     # Warm only requests for the selected model. Requests a virtual selection routed, or that an
     # extension redirected, may not be repeated by the next request, so warming them could be wasted.
-    def cacheContextIsCurrent(requestModel: Model[Any]) -> Callable[[], bool]:
+    def cacheContextIsCurrent(requestModel: Model[Any], context: Any) -> Callable[[], bool]:
         messages = agent.state.messages
 
         def isCurrent() -> bool:
@@ -407,15 +409,20 @@ async def _buildAgentSession(
                 and currentModel.id == requestModel.id
                 and len(messages) <= len(currentMessages)
                 and all(message is currentMessages[index] for index, message in enumerate(messages))
+                and session.moments.project_sister_cards(context.messages) is context.messages
             )
 
         return isCurrent
 
     async def transformProviderPayload(payload: Any, _model: Model[Any]) -> Any:
         runner = extensionRunnerRef.get("current")
-        if runner is None or not runner.hasHandlers("before_provider_request"):
-            return payload
-        return await runner.emitBeforeProviderRequest(payload)
+        if runner is not None and runner.hasHandlers("before_provider_request"):
+            payload = await runner.emitBeforeProviderRequest(payload)
+        guard = getattr(extensionRunnerRef.get("session"), "_contextPayloadGuard", None)
+        if guard is not None:
+            # Validate after transient hooks, including retries and routed model changes.
+            await asyncio.to_thread(guard, payload, _model)
+        return payload
 
     async def handleProviderResponse(response: Any, _model: Model[Any]) -> None:
         runner = extensionRunnerRef.get("current")
@@ -425,13 +432,14 @@ async def _buildAgentSession(
             {"type": "after_provider_response", "status": read_field(response, "status"), "headers": read_field(response, "headers")}
         )
 
-    async def handleProviderStreamEvent(data: Any, model: Model[Any]) -> None:
+    async def handleProviderStreamEvent(data: Any, model: Model[Any]) -> object:
         runner = extensionRunnerRef.get("current")
         if runner is None or not runner.hasHandlers("provider_stream_event"):
-            return
+            return NO_STREAM_EVENT_CONSUMER
         await runner.emit(
             {"data": data, "type": "provider_stream_event", "provider": model.provider, "api": model.api, "model": model.id}
         )
+        return None
 
     async def streamFn(model: Model[Any], context: Any, options: Any = None) -> Any:
         requestOptions = buildRequestOptions(model, options)
@@ -441,11 +449,14 @@ async def _buildAgentSession(
         # shallow-copy the messages array or refresh the model object without changing
         # the provider request, so top-level object identity is not a valid cache key.
         if requestOptions.get("sessionId") == sessionManager.getSessionId():
-            from misaka.ai.runtime_observation import observation_context
+            from misaka.ai.runtime_observation import (
+                observation_context,
+                request_identity,
+            )
 
-            with observation_context(request_id=None):
+            with observation_context(request_id=None, parent_request_id=request_identity(), purpose="cache_warm", auxiliary=True):
                 cacheWarmer.start(
-                    CacheWarmRequest(model=model, context=context, options=requestOptions), cacheContextIsCurrent(model)
+                    CacheWarmRequest(model=model, context=context, options=requestOptions), cacheContextIsCurrent(model, context)
                 )
         return modelRuntime.streamSimple(model, context, requestOptions)
 

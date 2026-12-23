@@ -793,7 +793,11 @@ async def main(args: list[str], options: MainOptions | None = None) -> int:
     if parsed.export:
         try:
             outputPath = parsed.messages[0] if len(parsed.messages) > 0 else None
-            result = await exportFromFile(parsed.export, outputPath)
+            if outputPath and outputPath.lower().endswith(".jsonl"):
+                from misaka.core.session_history import export_jsonl
+                result = export_jsonl(parsed.export, outputPath)
+            else:
+                result = await exportFromFile(parsed.export, outputPath)
         except Exception as error:  # noqa: BLE001 - any export failure is reported to the user and exits 1
             print(chalk.red(f"Error: {errorMessage(error)}"), file=sys.stderr)
             return 1

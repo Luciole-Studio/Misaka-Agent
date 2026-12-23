@@ -48,7 +48,7 @@ SKILLS = str(Path(__file__).resolve().parent / "skills")
 _UAC_TIMEOUT_MS = 30_000
 _MAX_VERIFY_DEPTH = 2
 _MAX_VERIFY_DIRS = 256
-_MAX_REPAIR_ROUNDS = 3
+_MAX_REPAIR_ROUNDS = _MAX_VERIFY_DEPTH + 2  # root, each directory level, then files
 _HOME_RUNTIME_DIRS = {"state", "cache", "logs", "run", "credentials"}
 
 

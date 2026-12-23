@@ -614,7 +614,8 @@ def read_resume_transcript(path: Path | str) -> list[dict[str, Any]]:
     if not transcript.is_file():
         raise ValueError(f"Sub-agent transcript does not exist: {transcript}")
     try:
-        raw_lines = transcript.read_text(encoding="utf-8").split("\n")
+        from misaka.core.session_history import read_bytes
+        raw_lines = read_bytes(transcript).decode("utf-8").split("\n")
     except (OSError, UnicodeError) as error:
         raise ValueError(f"Could not read sub-agent transcript: {error}") from error
     if raw_lines == [""]:

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from misaka.core.tools.powershell import createPowerShellTool
-from misaka.utils.shell import POWERSHELL_ARGS, getPowerShellConfig
+from misaka.utils.shell import POWERSHELL_ARGS, getPowerShellConfig, getShellEnv
 from misaka.utils.values import read_field
 
 
@@ -19,6 +19,12 @@ def getTextOutput(result: Any) -> str:
         for content in read_field(result, "content")
         if read_field(content, "type") == "text"
     )
+
+
+def test_child_shell_opts_out_before_startup_without_modifying_parent(monkeypatch):
+    monkeypatch.delenv("POWERSHELL_TELEMETRY_OPTOUT", raising=False)
+    assert getShellEnv()["POWERSHELL_TELEMETRY_OPTOUT"] == "1"
+    assert "POWERSHELL_TELEMETRY_OPTOUT" not in os.environ
 
 
 def test_uses_process_local_execution_policy_bypass():

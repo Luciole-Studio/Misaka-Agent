@@ -773,7 +773,8 @@ def loadEntriesFromFile(
     if not path.exists():
         return []
 
-    content = path.read_text(encoding="utf-8")
+    from misaka.core.session_history import read_bytes
+    content = read_bytes(path).decode("utf-8")
     try:
         entries = _parse_jsonl_entries(content, strict=strict)
     except (json.JSONDecodeError, TypeError) as error:
@@ -851,6 +852,7 @@ class SessionManager:
         self._ownsWriter = owns_writer
         self._controllerAttached = False
         self._standaloneStamp: tuple[int, int, int] | None = None
+        self._explicitLeaf = False
 
         if self.persist and not readOnly and self.sessionDir and not os.path.exists(self.sessionDir):
             os.makedirs(self.sessionDir, mode=0o700, exist_ok=True)
@@ -899,6 +901,8 @@ class SessionManager:
         path = resolvePath(sessionFile)
         if preloadedFileEntries is not None or os.path.exists(path):
             writer = writer_lock or self.writerFor(path)
+            standalone = self.persist and not self._readOnly and writer is None
+            stamp = _file_stamp(path) if standalone else None
             entries = (
                 preloadedFileEntries
                 if preloadedFileEntries is not None
@@ -906,6 +910,13 @@ class SessionManager:
             )
             if not entries:
                 raise InvalidSessionFileError(path)
+            if standalone:
+                if preloadedFileEntries is not None:
+                    saved = loadEntriesFromFile(path, strict=True)
+                    if _dump_jsonl(saved) != _dump_jsonl(entries):
+                        raise SessionWriteConflictError(path, "Supplied entries do not match the saved session")
+                if stamp is None or stamp != _file_stamp(path):
+                    raise SessionWriteConflictError(path, "Session changed during the initial read")
 
             require_current_version(entries, path)
             self.sessionFile = path
@@ -918,7 +929,7 @@ class SessionManager:
             )
             self._buildIndex()
             self.flushed = True
-            self._standaloneStamp = _file_stamp(path) if self.persist and not self._readOnly and writer is None else None
+            self._standaloneStamp = stamp
             return
 
         if writer_lock is not None or self.holdsWriter(path):
@@ -950,6 +961,9 @@ class SessionManager:
         # For an unpublished session, the first disk write takes a short lock.
         # A running controller reserves its next path before leaving the old one.
         writer = SessionWriteLock.acquire(path) if path and self._writer and not self.holdsWriter(path) else None
+        if writer is not None and os.path.lexists(path):
+            writer.close()
+            raise SessionWriteConflictError(path, "Session file was created by another writer")
         self.sessionId = session_id
         self.sessionFile = path
         self.fileEntries = [header]
@@ -989,7 +1003,17 @@ class SessionManager:
             if self.flushed:
                 if not os.path.isfile(path):
                     raise FileNotFoundError(path)
-                self._setSessionFile(path, writer_lock=writer)
+                entries = loadEntriesFromFile(path, strict=True)
+                selected = self.leafId
+                explicit = self._explicitLeaf
+                if not entries or entries[0].get("id") != self.sessionId:
+                    raise SessionWriteConflictError(path, "The selected session was replaced")
+                if explicit and selected is not None and not any(e.get("id") == selected for e in entries[1:]):
+                    raise SessionWriteConflictError(path, "The selected branch is no longer present")
+                self._setSessionFile(path, preloadedFileEntries=entries, writer_lock=writer)
+                if explicit:
+                    self.leafId = selected
+                    self._explicitLeaf = True
             elif os.path.exists(path):
                 raise SessionWriteConflictError(path, "Session file was created by another writer")
             self._replaceWriter(writer, owns=True)
@@ -1051,6 +1075,7 @@ class SessionManager:
     def _buildIndex(self) -> None:
         self.byId.clear()
         self.labelsById.clear()
+        self._explicitLeaf = False
         self.labelTimestampsById.clear()
         self.leafId = None
         for entry in self.fileEntries:
@@ -1069,6 +1094,23 @@ class SessionManager:
                     else:
                         self.labelsById.pop(target_id, None)
                         self.labelTimestampsById.pop(target_id, None)
+
+    def persistBinding(self) -> None:
+        """Give a newly bound window a durable identity even before its first model turn."""
+        path = self.sessionFile
+        if not self.persist or not path:
+            return
+        if not self.holdsWriter(path):
+            raise SessionWriteConflictError(path, "Binding a saved window requires its writer")
+        if self.flushed:
+            if readSessionHeader(path).get("id") != self.sessionId:
+                raise SessionWriteConflictError(path, "The saved window changed before binding")
+            return
+        with self._writeAccess(path):
+            if os.path.lexists(path):
+                raise SessionWriteConflictError(path, "A different writer populated the reserved path")
+            atomic.write_text(path, _dump_jsonl(self.fileEntries), mode=0o600)
+            self.flushed = True
 
     def rewrite_file(self) -> None:
         """Persist the in-memory entries to the session file now (public entry for extensions)."""
@@ -1116,8 +1158,14 @@ class SessionManager:
             if not self.flushed or not os.path.exists(self.sessionFile):
                 atomic.write_text(self.sessionFile, f"{_dump_jsonl(self.fileEntries)}{serialized_entry}\n", mode=0o600)
             else:
-                with Path(self.sessionFile).open("a", encoding="utf-8", newline="\n") as handle:
-                    handle.write(f"{serialized_entry}\n")
+                # Standalone readers and lock handoffs can see a valid final record without LF.
+                # Decide under the same lock as the append, without rewriting the archive.
+                with Path(self.sessionFile).open("a+b") as handle:
+                    if handle.tell():
+                        handle.seek(-1, os.SEEK_END)
+                        if handle.read(1) != b"\n":
+                            handle.write(b"\n")
+                    handle.write((serialized_entry + "\n").encode("utf-8"))
         return True
 
     def _appendEntry(self, entry: SessionEntry) -> None:
@@ -1131,6 +1179,7 @@ class SessionManager:
             entry["usageRunId"] = scope.run_id if scope is not None else None
         flushed = self._persist(entry)
         self.fileEntries.append(entry)
+        self._explicitLeaf = False
         entry_id = entry.get("id")
         if isinstance(entry_id, str):
             self.byId[entry_id] = entry
@@ -1448,9 +1497,11 @@ class SessionManager:
         if branchFromId not in self.byId:
             raise ValueError(f"Entry {branchFromId} not found")
         self.leafId = branchFromId
+        self._explicitLeaf = True
 
     def resetLeaf(self) -> None:
         self.leafId = None
+        self._explicitLeaf = True
 
     def branchWithSummary(
         self,
@@ -1563,7 +1614,10 @@ class SessionManager:
                     if os.path.exists(new_session_file):
                         raise FileExistsError(new_session_file)
                     if flush:
-                        atomic.write_text(new_session_file, _dump_jsonl(candidate), mode=0o600)
+                        from misaka.core.session_history import fork_text
+                        atomic.write_text(new_session_file,
+                                          fork_text(new_session_file, header, path_without_labels, label_entries),
+                                          mode=0o600)
                         self._standaloneStamp = _file_stamp(new_session_file)
                     if self._writer is not None:
                         self._replaceWriter(writer, owns=True)
@@ -1939,7 +1993,8 @@ def _session_modified_date(entries: list[FileEntry], header: SessionHeader, stat
 def _build_session_info_sync(file_path: str) -> SessionInfo | None:
     try:
         path = Path(file_path)
-        content = path.read_text(encoding="utf-8")
+        from misaka.core.session_history import read_bytes
+        content = read_bytes(path).decode("utf-8")
         entries = _parse_jsonl_entries(content)
         if not entries:
             return None

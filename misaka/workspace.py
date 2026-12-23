@@ -178,10 +178,14 @@ def outline(bcon, task_id=None, *, workspace=None, run_id=None, research_store=N
                                  "summary": f"{branch['status']} · depth {branch['depth']}"
                                             + (f" · parents {', '.join(parents)}" if parents else ""),
                                  "nodes": children})
+        from misaka.core.research import modes
+
         conversation_nodes = _conversation_nodes(bcon, run, research_store)
+        mode, quality = modes.mode(run), modes.quality(bcon, run)
         run_nodes.append({"node_id": f"run:{run['id']}",
                           "title": f"Research Run {run['id']}",
-                          "summary": f"{run['status']}/{run['phase']}",
+                          "mode": mode, "quality": quality,
+                          "summary": f"{run['status']}/{run['phase']} · {mode} · {quality}",
                           "nodes": [
                               {"node_id": f"run:{run['id']}#artifacts", "title": "Artifacts",
                                "summary": str(len(artifact_nodes)), "nodes": artifact_nodes},

@@ -181,12 +181,12 @@ def normalizePath(input: str, options: PathInputOptions | None = None) -> str:
     if os.name == "nt":
         normalized = normalizeWindowsShellPath(normalized)
 
-    if options.get("expandTilde", True) is not False:
+    # An isolated desktop service can have absolute paths but no OS user profile.
+    if options.get("expandTilde", True) is not False and (
+        normalized == "~" or normalized.startswith("~/") or (os.name == "nt" and normalized.startswith("~\\"))
+    ):
         home = options.get("homeDir") if options.get("homeDir") is not None else homedir()
-        if normalized == "~":
-            return home
-        if normalized.startswith("~/") or (os.name == "nt" and normalized.startswith("~\\")):
-            return node_path.join(home, normalized[2:])
+        return home if normalized == "~" else node_path.join(home, normalized[2:])
 
     if normalized.startswith("file://"):
         return _fileURLToPath(normalized)

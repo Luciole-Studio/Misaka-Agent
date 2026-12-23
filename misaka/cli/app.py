@@ -21,6 +21,13 @@ class _ExactArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
 
+class _SingleOption(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, f"{option_string} may be specified only once.")
+        setattr(namespace, self.dest, values)
+
+
 def _parser(extension_commands=None):
     """The product CLI's grammar. ``extension_commands`` (``misaka.extensions.commands()``) are
     listed for help only: they are dispatched in ``main`` before this parser runs."""
@@ -128,6 +135,7 @@ def _parser(extension_commands=None):
     source.add_argument("--session", help="Open a session by path or UUID prefix")
     source.add_argument("--catalog", help="With --attach/--read-only: locate an unsaved session")
     ch.add_argument("--expect-session-id", metavar="ID", help=argparse.SUPPRESS)
+    ch.add_argument("--research-reopen", nargs=2, metavar=("RUN_ID", "INTENT"), help=argparse.SUPPRESS)
     access = ch.add_mutually_exclusive_group()
     access.add_argument("--attach", action="store_true", help="Send input to the original live session, without starting another agent")
     access.add_argument("--read-only", action="store_true",
@@ -138,25 +146,37 @@ def _parser(extension_commands=None):
     us.add_argument("--run", metavar="RUN_ID", help="One run, by conversation and by model")
     us.add_argument("--limit", type=int, default=10, help="How many recent runs to list without --run (default: 10)")
 
+    sub.add_parser("goal", help="Manage a continuing research goal on a paired local service")
     rs = sub.add_parser("research", help="Run the Research Workflow on a question")
-    rs.add_argument("goal", nargs="?", help="Research question for a new run")
+    rs.add_argument("--desk", action="store_true",
+                    help="Use this project's one-time desktop handoff, without loading CLI tools or credentials")
+    rs.add_argument("--stop", metavar="RUN_ID", help="With --desk, pause the selected study")
+    rs.add_argument("goal", nargs="?", help="Research question, or verify RUN_ID [--json] for offline checks")
+    rs.add_argument("verify_id", nargs="?", metavar="RUN_ID", help=argparse.SUPPRESS)
+    rs.add_argument("--json", action="store_true", help="With verify, emit machine-readable findings")
+    rs.add_argument("--mode", action=_SingleOption, choices=("standard", "deep"),
+                    help="Standard uses one node with risk-based review. Deep enables the full graph.")
+    rs.add_argument("--from-run", action=_SingleOption, metavar="RUN_ID",
+                    help="Start new deep research linked to a finished report in this project. Optionally give a new question.")
+    rs.add_argument("--choice", action=_SingleOption, choices=("deep", "finish"), help="User answer to a pending depth choice")
+    rs.add_argument("--request-id", action=_SingleOption, help="The exact upgrade request printed by the paused run")
     rs.add_argument("--diagnostics", action="store_true", help="Record a detailed trace for a new Research run")
-    rs.add_argument("--resume", metavar="RUN_ID", help="Resume an existing research run")
+    rs.add_argument("--resume", action=_SingleOption, metavar="RUN_ID", help="Resume an existing research run")
     rs.add_argument("--tell", metavar="RUN_ID",
                     help="Say GOAL (the message) to a running node's Last Order, the root's unless --to names a node")
     rs.add_argument("--to", metavar="NODE_ID", help="With --tell: the node whose Last Order hears it")
     rs.add_argument("--limits", metavar="RUN_ID",
                     help="Change the limits of a running run to the options given with it (--sister-parallel 2 ...)")
-    rs.add_argument("--depth", type=int, help="Maximum branch depth (default: 3)")
-    rs.add_argument("--parallel", type=int, help="Maximum concurrent LO nodes (default: 4); saved with the run")
+    rs.add_argument("--depth", type=int, help="Maximum branch depth. Deep defaults to 3, standard stays at 0.")
+    rs.add_argument("--parallel", type=int, help="Maximum concurrent LO nodes. Deep defaults to 4, standard uses 1.")
     rs.add_argument("--sister-parallel", type=int,
-                    help="Maximum active Sister cards per LO node (default: 4); saved with the run, subject to global admission limits")
+                    help="Maximum cards per node. Standard defaults to 3, deep to 4, subject to global admission limits.")
     rs.add_argument("--followups", type=int,
-                    help="After its first cards are back, how many more times a node may send Sisters out, over its whole life (default: 2, 0-6)")
+                    help="Extra rounds per node. Standard allows 0–1 and defaults to 1. Deep allows 0–6 and defaults to 2.")
     rs.add_argument("--revisions", type=int,
-                    help="How many times a node may revise its conclusion after the red team's review (default: 2, 0-6)")
+                    help="Node review rounds. Deep defaults to 2 (0–6), standard skips node reviews.")
     rs.add_argument("--max-nodes", type=int,
-                    help="How many nodes the research graph may hold, the root included (default: 30)")
+                    help="Maximum graph size including the root. Standard uses 1, deep defaults to 30.")
     rs.add_argument("--runner-key", help=argparse.SUPPRESS)
     rs.add_argument("--node", nargs=2, metavar=("RUN_ID", "NODE_ID"),
                     help="(internal) run one research node in this process")
@@ -205,6 +225,12 @@ def _parser(extension_commands=None):
     for name, command in (extension_commands or {}).items():
         sub.add_parser(name, help=(command.__doc__ or "").strip().split("\n")[0]).add_argument(
             "args", nargs=argparse.REMAINDER)
+
+    serve = sub.add_parser("serve", help="Start the local Misaka API and optional browser interface")
+    serve.add_argument("--host", choices=["127.0.0.1"], default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=0, help="Local port (default: choose a free port)")
+    serve.add_argument("--ui-dir", help="Directory containing the built web interface")
+    serve.add_argument("--desktop", action="store_true", help="Use private desktop control pipes")
 
     wb = sub.add_parser("web", help=f"Show or change web-search configuration ({home.display(home.path('settings'))}, keys in {home.display(home.path('env'))})")
     wb.add_argument("op", nargs="?", default=None, choices=["configure", "status", "set", "unset", "providers", "setup", "enable", "disable", "accounts", "login", "logout", "browser-status", "browser-providers", "browser-setup", "browser-install", "browser-connect", "browser-disconnect", "gateway-login", "gateway-logout", "gateway-status"],
@@ -265,6 +291,7 @@ def _cmd_chat(args):
     return chat.launch(args.as_agent, model=args.model, cont=args.cont, pick=args.pick,
                        session=args.session, read_only=args.read_only, catalog=args.catalog, attach=args.attach,
                        **({"expect_session_id": args.expect_session_id} if getattr(args, "expect_session_id", None) else {}),
+                       **({"research_reopen": args.research_reopen} if getattr(args, "research_reopen", None) else {}),
                        **({"diagnostics": True} if getattr(args, "diagnostics", False) else {}),
                        **({"skills": args.skills} if args.skills else {}))
 
@@ -468,7 +495,7 @@ def _cmd_board(args):
 
 
 def _cmd_usage(args):
-    from misaka.core.research import runs, usage
+    from misaka.core.research import modes, runs, usage
     cfg = current_config()
     con = db.connect(cfg["db"])
     runs.init(con)
@@ -476,13 +503,20 @@ def _cmd_usage(args):
         run = runs.get(con, args.run)
         if not run:
             sys.exit(f"Research run not found: {args.run}")
+        print(f"Research mode {modes.mode(run)} | quality {modes.quality(con, run)}")
+        if prior := modes.previous_id(con, run):
+            print(f"Previous research run {prior}")
         print(usage.report(con, run, board_budget=usage.research_budget_summary(con, run["id"])))
+        print(modes.describe_budget(con, run))
+        if request := modes.pending(con, run):
+            print(modes.describe(request))
         return
     recent = con.execute("SELECT * FROM research_runs ORDER BY created_at DESC LIMIT ?", (max(1, args.limit),)).fetchall()
     for run in recent:
         spent = usage.run_usage(con, run)
         total = spent["total"]
         print(f"{run['id']}  {time.strftime('%Y-%m-%d', time.localtime(run['created_at']))}  {run['status']:<8} "
+              f"{modes.mode(run)} | {modes.quality(con, run)}  "
               f"{total['tokens']:>13,} tokens  {usage.money(total):<10}{usage.panel_usage_note(spent)}  "
               f"{' '.join(run['question'].split())[:50]}")
     if not recent:
@@ -496,9 +530,37 @@ def _cmd_usage(args):
 def _cmd_research(args):
     import asyncio as _asyncio
 
+    from misaka.core.research import modes, planner, runs, workflow
     from misaka.core.research import node as research_node
-    from misaka.core.research import planner, runs, workflow
     diagnostics = getattr(args, "diagnostics", False)
+    mode = getattr(args, "mode", None)
+    choice, request = getattr(args, "choice", None), getattr(args, "request_id", None)
+    from_run = getattr(args, "from_run", None)
+    existing = args.resume or args.tell or args.limits or args.node
+    if from_run is not None and existing:
+        sys.exit("--from-run starts new research. It cannot change an existing run.")
+    if getattr(args, "verify_id", None) or getattr(args, "json", False) or (
+            getattr(args, "goal", None) == "verify" and not existing):
+        if (getattr(args, "goal", None) != "verify" or not getattr(args, "verify_id", None)
+                or existing or from_run is not None or choice or request or mode or diagnostics or any(getattr(args, key, None) is not None
+                for key in ("depth", "parallel", "sister_parallel", "followups", "revisions", "max_nodes"))):
+            sys.exit("Usage: misaka research verify RUN_ID [--json]")
+        from misaka.core.research.verification import verify_cli
+        return verify_cli(args.verify_id, json_output=args.json)
+    if args.resume and any(getattr(args, key, None) is not None for key in
+                           ("depth", "parallel", "sister_parallel", "followups", "revisions", "max_nodes")):
+        sys.exit("Resume keeps the saved limits. Use --limits RUN_ID to change the contract explicitly.")
+    if mode and existing:
+        sys.exit("--mode applies only to new research. An existing run keeps its saved mode.")
+    if (choice is not None or request is not None or from_run is not None) and (
+            os.environ.get("MISAKA_USAGE_TASK_ID") or os.environ.get("MISAKA_SISTER_OWNER_TASK_ID")):
+        sys.exit("A worker cannot choose to deepen or extend a research run.")
+    if (choice is not None or request is not None) and (
+            not choice or not request or not args.resume or args.goal or args.tell or args.node or args.limits
+            or not request.startswith("u_")):
+        sys.exit("Usage: misaka research --resume RUN_ID --request-id u_ID --choice deep|finish")
+    if args.resume and (args.tell or args.limits):
+        sys.exit("--resume cannot be combined with --tell or --limits.")
     if diagnostics and (args.resume or args.tell or args.limits or args.node):
         sys.exit("--diagnostics applies when starting a new Research run; an existing run keeps its original mode.")
     if args.node:
@@ -540,6 +602,12 @@ def _cmd_research(args):
         run = runs.get(con, args.resume)
         if not run:
             sys.exit(f"Research run not found: {args.resume}")
+        pending = modes.pending(con, run)
+        if choice and (not pending or request != pending["request_id"]):
+            sys.exit("The Research choice is stale. Check misaka usage --run RUN_ID.")
+        if pending and not choice:
+            print(modes.describe(pending))
+            return
         assigned = sorted({row["assignee"] for row in runs.tasks(con, run["id"]) if row["assignee"]})
         missing = [sid for sid in assigned if sid not in roster]
         if missing:
@@ -549,22 +617,30 @@ def _cmd_research(args):
         if not assigned and not roster:
             sys.exit(empty_roster)
         if run["status"] == "done":
-            sys.exit(f"Research run {run['id']} is done; start a new run.")
+            sys.exit(f"Research run {run['id']} is done. To investigate further, use misaka research --from-run {run['id']}.")
     else:
         if not roster:
             sys.exit(empty_roster)
-        if not args.goal:
+        if not args.goal and not from_run:
             sys.exit("A new research run requires a question; use --resume RUN_ID to continue one.")
         try:
-            limits = runs.normalize_limits({**chosen_limits(), **({"diagnostics": True} if diagnostics else {})})
+            limits = modes.for_start({**chosen_limits(), **({"diagnostics": True} if diagnostics else {}),
+                                      **({"mode": mode} if mode else {}),
+                                      "plan_approval": planner.plan_waits_for_user(cfg)}, cfg, from_run=from_run)
+            if from_run:
+                modes.prior_report(con, from_run, os.getcwd())
         except ValueError as error:
             sys.exit(str(error))
         from misaka.core.platform import cards as card_files
         card_files.init_project(os.getcwd(), draft_brief=False, git=False)
-        run = runs.create(con, workspace=os.getcwd(), question=args.goal,
-                          limits=limits,
-                          token_start=budget.spent(con))
-        print(f"Research run {run['id']}: {run['workspace']}")
+        try:
+            run = runs.create(con, workspace=os.getcwd(), question=args.goal,
+                              limits=limits, token_start=budget.spent(con),
+                              **({"from_run": from_run} if from_run else {}))
+        except ValueError as error:
+            sys.exit(str(error))
+        print(f"Research run {run['id']}: {run['workspace']} | mode {modes.mode(run)}"
+              + (f" | linked to {from_run}" if from_run else ""))
     def progress(event):
         print(event["message"], flush=True)
         for item in event.get("tasks") or []:
@@ -575,14 +651,16 @@ def _cmd_research(args):
         loop_watchdog.configure("research", exit_on_stall=False)
         out = _asyncio.run(loop_watchdog.watched(workflow.run(
             con, cfg, research_node.ProcessSpawner(show_output=True),
-            run_id=run["id"], poll_seconds=1.0, resume=bool(args.resume), progress=progress)))
-    except RuntimeError as err:
+            run_id=run["id"], poll_seconds=1.0, resume=bool(args.resume), progress=progress,
+            **({"mode_choice": (request, choice)} if choice else {}))))
+    except (ValueError, RuntimeError) as err:
         sys.exit(f"Research run {run['id']} stopped: {err}")
     print(f"Research run {run['id']}: {out['reason']}")
     for question in out.get("questions") or []:
         print(f"  - {question}")
     final = out.get("final") or {}
     if final.get("path"):
+        print(f"Mode {modes.mode(runs.get(con, run['id']))} | quality {final.get('quality', 'unchecked')}")
         print(final["path"])
 
 
@@ -867,7 +945,8 @@ def _cmd_doc(args):
         hits = corpus.search_literal(args.arg, doc_id=args.doc, workspace=db.canonical_workspace())
         for h in hits:
             printed = f" (printed p. {h['printed']})" if h.get("printed") else ""
-            print(f"  {h['doc_id']} p{h['page']}{printed}  {h['s'][:90]}")
+            folded = " [kana-folded match, not verbatim]" if h.get("kana_folded") else ""
+            print(f"  {h['doc_id']} p{h['page']}{printed}{folded}  {h['s'][:90]}")
         print(f"{len(hits)} page(s) hold a match. Use `misaka doc verify` before citing a quotation.")
     elif args.action == "verify":
         if not args.arg or not args.doc:
@@ -877,9 +956,18 @@ def _cmd_doc(args):
             sys.exit("❌ Quote not found in that document.")
         v = found
         if found["status"] == "elsewhere":
-            print(f"⚠ Not on page {args.page}: it is on page {v['page']}.")
+            if v.get("kana_folded"):
+                print(f"⚠ Not on page {args.page}: the quotation matches on p{v['page']} — kana-folded match, not verbatim.")
+            else:
+                print(f"⚠ Not on page {args.page}: it is on page {v['page']}.")
         printed = f" (printed p. {v['printed']}, from {v['printed_from']})" if v.get("printed") else ""
-        print(f"✅ p{v['page']}{printed} offset {v['offset']}\n   claim_hash {v['claim_hash']}")
+        if v.get("kana_folded"):
+            print(f"⚠ p{v['page']}{printed} offset {v['offset']} — kana-folded match, not the page's verbatim wording.")
+            if v.get("matched_text"):
+                print(f"   page reads: {v['matched_text']}")
+            print(f"   claim_hash {v['claim_hash']}")
+        else:
+            print(f"✅ p{v['page']}{printed} offset {v['offset']}\n   claim_hash {v['claim_hash']}")
     elif args.action == "tree":
         if not (args.arg or args.doc):
             sys.exit("Usage: misaka doc tree <doc-id>")
@@ -943,6 +1031,21 @@ def main(argv=None):
     if "--offline" in argv[:end]:
         argv = [arg for index, arg in enumerate(argv) if not (index < end and arg == "--offline")]
         os.environ["MISAKA_OFFLINE"] = "1"
+    if argv[:1] == ["serve"]:
+        # Service startup must work before a profile is configured and must not load
+        # project extensions or inherit a working directory's project settings.
+        from misaka.cli import serve
+
+        return serve.run(_parser().parse_args(argv))
+    if argv[:1] == ["goal"]:
+        from misaka.cli.goal import run
+        return run(argv[1:])
+    if argv[:1] == ["research"] and "--desk" in argv[1:end]:
+        from misaka.cli.project_link import run
+
+        return run(argv[1:])
+    if argv[:1] == ["research"] and any(arg.split("=", 1)[0] == "--stop" for arg in argv[1:end]):
+        sys.exit("--stop requires --desk")
     if argv[:1] == ["trace"]:
         from misaka.cli import trace
 

@@ -169,6 +169,7 @@ def test_a_cited_path_resolves_through_its_possible_spellings(tmp_path, cited, e
         (workspace / name).write_bytes(b"x")
     collector = object.__new__(_Collector)
     collector.index = _Index(str(workspace))
+    collector.cards = {}  # This locator fixture has a project but no card-owned directories.
     real, _ = collector._resolve(cited, [str(workspace)])
     assert real == (str((workspace / expected).resolve()) if expected else None)
 

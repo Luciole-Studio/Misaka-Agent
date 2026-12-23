@@ -355,7 +355,10 @@ class ModelRuntime:
                 )
             return withRemoteCatalog(provider, catalogBaseUrl, builtinModelDataGeneratedAt)
 
+        from misaka.ai.providers.step5_air import step5_provider
+
         providers = [wrap(provider) for provider in builtinProviders()]
+        providers.append(step5_provider())
         runtime = cls(
             runtimeCredentials,
             config,
@@ -833,6 +836,20 @@ class ModelRuntime:
             model.model_copy(update={"baseUrl": resolution.auth.baseUrl}) if resolution.auth.baseUrl else model
         )
         apiKey = read_field(options, "apiKey")
+        if model.provider == "step5-air":
+            from misaka.ai.providers.step5_air import check_endpoint
+
+            check_endpoint(requestModel)
+        if model.provider.startswith("desktop-chatgpt-"):
+            from misaka.core import chatgpt
+
+            if (apiKey not in (None, chatgpt.MARKER) or resolution.auth.apiKey != chatgpt.MARKER or headers
+                    or into is not ProviderStreamOptions):
+                raise ModelsError("auth", chatgpt.PROBLEM)
+            # Do not hand the plan token to callbacks or the ordinary key cache.
+            access = await asyncio.to_thread(chatgpt.access_for, requestModel)
+            prepared = _mergeRequestOptions(options, apiKey=access, headers=None, env=None, into=into)
+            return provider, requestModel, prepared.model_copy(update={"maxRetries": 0})
         tokenKey = (model.provider, read_field(options, "sessionId"))
         token = _authToken(ModelAuth(apiKey=resolution.auth.apiKey, headers=headers)) if apiKey is None else None
         if token:
@@ -915,7 +932,9 @@ class ModelRuntime:
             outcome = "ignored"
             if isinstance(message, AssistantMessage) and not signal_aborted(signal):
                 if message.stopReason == "error":
-                    if isinstance(cause, CircuitOpenError):
+                    if message.retryStop == "unconfirmed_delivery":
+                        disposition, transient = message.retryStop, False
+                    elif isinstance(cause, CircuitOpenError):
                         disposition, transient = "circuit_open", False
                     else:
                         disposition, transient = classifyProviderFailure(cause)

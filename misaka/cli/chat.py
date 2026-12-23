@@ -51,7 +51,7 @@ def resolve_session(session, who):
 
 
 def launch(who, model=None, cont=False, pick=False, session=None, read_only=False, catalog=None, attach=False, skills=None,
-           *, diagnostics=False, expect_session_id=None):
+           *, diagnostics=False, expect_session_id=None, research_reopen=None):
     """Open chat; only the writable form assembles an agent. ``who=None`` means Last Order."""
     from misaka.core.session_manager import readSessionHeader
     if expect_session_id is not None and not attach:
@@ -138,6 +138,12 @@ def launch(who, model=None, cont=False, pick=False, session=None, read_only=Fals
         **env,
         "MISAKA_INPUT_HISTORY": str(home.path("input_history") / f"{who or 'last-order'}.json")})
 
+    if research_reopen and session and who is None and os.environ.get("MISAKA_NET_PANE"):
+        from misaka.core.research.wiring.research import ResearchPart
+        for part in session_assembly.parts:
+            if isinstance(part, ResearchPart):
+                part.panel_reopen = tuple(research_reopen)
+
     from misaka.cli.engine import main as engine_main
     from misaka.core.runtime_trace import trace_scope
     from misaka.utils import loop_watchdog
@@ -160,9 +166,10 @@ def _display_value(value):
 
 
 def read_session_snapshot(path):
+    from misaka.core.session_history import read_bytes
     from misaka.core.session_manager import _parse_jsonl_entries, buildDisplayEntries
 
-    data = path.read_bytes()
+    data = read_bytes(path)
     entries = _parse_jsonl_entries(data[:data.rfind(b"\n") + 1].decode("utf-8"), strict=True)
     if not entries or entries[0].get("type") != "session" or not isinstance(entries[0].get("id"), str):
         raise ValueError("Waiting for a complete session header")

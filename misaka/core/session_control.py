@@ -10,9 +10,14 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from misaka.utils import local_socket
 from misaka.utils.values import read_field
+
+# A reopening window can ask its own controller for a read-only view, including
+# on Windows hosts where it cannot open a second handle to its own named pipe.
+_LOCAL_CONTROLS = WeakValueDictionary()
 
 
 def for_session(session):
@@ -29,10 +34,14 @@ async def wait_for_session(session):
 async def request(record, operation, **arguments):
     """One command/ack, without retries: an uncertain write must not be sent twice."""
     async with asyncio.timeout(10):
+        command = {"session": record["id"], "instance": record["instance"], "operation": operation, **arguments}
+        if operation in {"probe", "snapshot"} and record.get("pid", os.getpid()) == os.getpid():
+            owner = _LOCAL_CONTROLS.get((os.getpid(), asyncio.get_running_loop(), record["control"]))
+            if owner is not None and owner.catalog is not None:
+                return await owner._local_read(record, command)
         reader, writer = await local_socket.open_connection(record["control"], limit=1024 * 1024)
         try:
-            writer.write((json.dumps({"session": record["id"], "instance": record["instance"],
-                                      "operation": operation, **arguments}) + "\n").encode())
+            writer.write((json.dumps(command) + "\n").encode())
             await writer.drain()
             line = await reader.read()
             if not line:
@@ -51,6 +60,7 @@ class SessionControl:
         self.session, self.catalog = session, catalog
         self.server = self.directory = None
         self.path = None
+        self._local_key = self._control_marker = None
         self.accepting = True
         self.paused = False
         self.error = ""
@@ -58,6 +68,12 @@ class SessionControl:
         self.connections = set()
         self.ingress = asyncio.Lock()
         self.on_input = None
+        self.on_research_decision = None
+        # A host may fence controls to one running turn and reserve its input
+        # channel for commands checked against a separate durable ledger.
+        self.current_turn_id = None
+        self.abort_requested = asyncio.Event()
+        self.allow_input = True
         self.describe = dict
         self.check_active = lambda: None
         self._stream_revision = 0
@@ -78,9 +94,15 @@ class SessionControl:
         self.server = await local_socket.start_server(self._serve, self.path, limit=1024 * 1024)
         os.chmod(self.path, 0o600)
         self._unsubscribe_stream = self.session.subscribe(self._stream_event)
+        self._control_marker = local_socket.identity(self.path)
+        self._local_key = (os.getpid(), asyncio.get_running_loop(), self.path)
+        _LOCAL_CONTROLS[self._local_key] = self
 
     def close(self):
         self.accepting = False
+        if self._local_key is not None:
+            _LOCAL_CONTROLS.pop(self._local_key, None)
+            self._local_key = self._control_marker = None
         if self._unsubscribe_stream is not None:
             self._unsubscribe_stream()
             self._unsubscribe_stream = None
@@ -125,6 +147,27 @@ class SessionControl:
             if card is None or card._owned_row() is None:
                 raise ValueError("This card execution no longer holds its original claim; open the current owner from Sessions.")
 
+    async def _local_read(self, record, command):
+        from misaka.core.session_manager import _dump_json
+
+        if (self.server is None or command["operation"] not in {"probe", "snapshot"}
+                or record.get("pid") != getattr(self.catalog, "pid", None)
+                or record.get("identity") != getattr(self.catalog, "identity", None)
+                or local_socket.identity(self.path) != self._control_marker):
+            raise ValueError("The active control owner changed. Refresh the session.")
+        # Serialize both sides as in _serve so previews never alias live branch data.
+        try:
+            result = await self._dispatch(json.loads(json.dumps(command)))
+            return json.loads(_dump_json(result))
+        except Exception as error:
+            raise ValueError(str(error) or "The session owner could not be verified.") from error
+
+    async def _dispatch(self, command):
+        if not isinstance(command, dict) or not self._owns(command):
+            raise ValueError("The original session changed owners or ended; reopen it from Sessions.")
+        self.check_active()
+        return await self._execute(command)
+
     async def _serve(self, reader, writer):
         from misaka.core.session_manager import _dump_json
 
@@ -134,10 +177,7 @@ class SessionControl:
             try:
                 async with asyncio.timeout(10):
                     command = json.loads(await reader.readline())
-                    if not isinstance(command, dict) or not self._owns(command):
-                        raise ValueError("The original session changed owners or ended; reopen it from Sessions.")
-                    self.check_active()
-                    result = await self._execute(command)
+                    result = await self._dispatch(command)
                 reply = {"ok": True, "result": result}
             except Exception as error:  # noqa: BLE001 - send a command error, not a silent dropped input
                 reply = {"ok": False, "error": str(error) or "Delivery unconfirmed: owner timed out; do not resend automatically."}
@@ -156,8 +196,16 @@ class SessionControl:
     async def _execute(self, command):
         operation = command.get("operation")
         if operation == "probe":
-            # _serve already fenced this request by session, catalog instance and active workflow owner.
+            # _dispatch already fenced this request by session, catalog instance and active workflow owner.
+            capabilities = ["snapshot", "pause", "resume"]
+            if self.allow_input:
+                capabilities.append("input")
+            if self.current_turn_id:
+                capabilities.append("abort_current")
+            if self.on_research_decision is not None:
+                capabilities.append("research_decision")
             return {"id": self.session.sessionId, "instance": self.catalog.instance, "accepting": self.accepting,
+                    "capabilities": capabilities,
                     "workflow": self.describe()}
         if operation == "snapshot":
             manager = self.session.sessionManager
@@ -177,6 +225,24 @@ class SessionControl:
         if not self.accepting:
             raise ValueError("The original owner is finishing; no further input is accepted.")
         self._check_input_owner()
+        if operation == "research_decision" and self.on_research_decision is not None:
+            async with self.ingress:
+                if not self.accepting or not self._owns(command):
+                    raise ValueError("Research session owner changed.")
+                self._check_input_owner()
+                return await self.on_research_decision(command)
+        if (operation in {"pause", "resume", "abort_current"} and self.current_turn_id is not None
+                and command.get("turnId") != self.current_turn_id):
+            raise ValueError("The current turn changed. Refresh the session.")
+        if operation == "abort_current":
+            if not self.current_turn_id:
+                raise ValueError("No cancellable turn is running.")
+            self.paused = False
+            self.abort_requested.set()
+            await self.session.abort()
+            return "The current turn stopped."
+        if operation == "input" and not self.allow_input:
+            raise ValueError("This session accepts input only through its owning service.")
         if operation in {"pause", "resume"}:
             self.paused = operation == "pause"
             self.catalog.refresh()

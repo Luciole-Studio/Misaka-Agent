@@ -148,6 +148,8 @@ def _safe_parents(path, *, create=False):
 
 def _checked_snapshot(before):
     """Validate ALL paths/blobs before touching live data; never follow snapshot links."""
+    from pathlib import PurePosixPath
+
     from .manage import lookup_path_error
     if not isinstance(before, list):
         raise TypeError("Skill snapshot must be a list.")
@@ -155,7 +157,7 @@ def _checked_snapshot(before):
     for item in before:
         if not isinstance(item, dict) or lookup_path_error(item.get("path")):
             raise ValueError("Invalid path in skill snapshot.")
-        rel = Path(item["path"])
+        rel = PurePosixPath(item["path"])
         if str(rel) in ("", ".") or "\\" in str(rel) or str(rel) in paths:
             raise ValueError("Duplicate or invalid path in skill snapshot.")
         if any(str(parent) in paths for parent in rel.parents):
@@ -210,14 +212,16 @@ def _materialize(root, image):
     mode = image.get("mode", 0o755)
     if type(mode) is not int or not 0 <= mode <= 0o777:
         raise ValueError("Invalid root mode in skill snapshot.")
+    from pathlib import PurePosixPath
+
     from .manage import lookup_path_error
     directories = image.get("directories", {})
     if not isinstance(directories, dict):
         raise TypeError("Invalid snapshot directories.")
     for rel, mode in directories.items():
-        if lookup_path_error(rel) or str(Path(rel)) == "." or type(mode) is not int or not 0 <= mode <= 0o777:
+        if lookup_path_error(rel) or str(PurePosixPath(rel)) == "." or type(mode) is not int or not 0 <= mode <= 0o777:
             raise ValueError("Invalid directory in skill snapshot.")
-        if any(str(Path(rel)) == item["path"] or Path(rel).is_relative_to(item["path"]) for item in image["files"]):
+        if any(str(PurePosixPath(rel)) == item["path"] or PurePosixPath(rel).is_relative_to(item["path"]) for item in image["files"]):
             raise ValueError("Snapshot directory is beneath a file or symlink.")
     if not image["exists"]:
         if image["files"] or directories:

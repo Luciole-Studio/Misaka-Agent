@@ -178,7 +178,7 @@ class _SkillsSettingsSchema(TypeBoxObject):
     )
 
 
-_KNOB_TYPES: dict[Any, Any] = {int: TypeBoxInteger(), float: float, bool: bool, str: str, None: Any}
+_KNOB_TYPES: dict[Any, Any] = {int: TypeBoxInteger(), float: float, bool: bool, str: str, list: list[str], None: Any}
 _NOT_NEGATIVE_KNOB_TYPES: dict[Any, Any] = {int: TypeBoxInteger(ge=0), float: Annotated[float, Field(ge=0)]}
 _PRODUCT_SECTIONS: dict[str, str] = {
     "documents": "Document reading.",
@@ -202,6 +202,7 @@ _KNOB_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("panel", "prefix"): 'The panel\'s prefix key, "ctrl+" and a letter. Default: ctrl+b.',
     ("research", "beast_at"): "Share of the token cap at which a card is told to wrap up. Default: 0.85.",
     ("research", "plan_approval"): "Every research plan waits for your go-ahead. Default: true.",
+    ("research", "mode"): "Default for new runs. Standard keeps one node and reviews material risks. Deep explores branches.",
     ("research", "token_cap"): "Token budget of one research run, its cards and sub-agents included; 0 is no cap.",
     ("subagents", "agent_list_in_messages"): "List the available sub-agent types in messages.",
     ("subagents", "auto_background_tasks"): "Move a foreground sub-agent to the background after two minutes.",
@@ -219,7 +220,8 @@ _KNOB_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("subagents", "small_fast_model"): "The model a sub-agent type's hooks use when they name none.",
     ("subagents", "task_max_output"): "Characters from the end of a background task's output that the output tool shows.",
     ("subagents", "verification_agent"): "Offer the built-in verification sub-agent type.",
-    ("summary", "model"): "Optional lightweight model (provider/model) for background summaries; when unset, subagents.small_fast_model is used, then the global default model.",
+    ("summary", "model"): "Optional lightweight model (provider/model). Without one, Sister routing cards use only local extraction.",
+    ("summary", "include_soul_for"): "Sister IDs whose shared routing cards may also use SOUL.md. Empty by default.",
     ("tui", "esc_timeout_ms"): "How long Esc waits to see whether it starts an Alt+key, in milliseconds.",
     ("vision", "model"): "One vision model (provider/model) for the whole home, which reads images for models that cannot see.",
 }

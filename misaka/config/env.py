@@ -112,6 +112,8 @@ def _reserved(names, source: str) -> list[str]:
 def load() -> list[str]:
     """Put the home's file into this process's environment, for names the shell did not set.
     Returns the names set. A file that does not parse sets nothing and is reported."""
+    if os.environ.get("MISAKA_MANAGED_RESEARCH"):
+        return []  # Keep the desktop service's explicit provider environment in all children.
     try:
         values = read()
     except EnvFileError as error:
@@ -132,7 +134,7 @@ def role_overlay(role_dir: str | os.PathLike[str] | None) -> dict[str, str]:
     """What a role's file adds to this process's environment for that role's session: its
     names the shell did not set (over the home's file, under the shell). A file that cannot be
     read adds nothing and is reported."""
-    if not role_dir:
+    if not role_dir or os.environ.get("MISAKA_MANAGED_RESEARCH"):
         return {}
     try:
         stored = read(role_dir)

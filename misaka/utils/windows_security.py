@@ -303,7 +303,7 @@ def elevated_grant_command(
     if not executable or probe_path_state(executable)[0] != "file" or probe_path_state(helper)[0] != "file":
         return None
     return [
-        executable, str(helper), os.path.normpath(path), sid, os.path.normpath(real_home),
+        executable, "-I", "-S", str(helper), os.path.normpath(path), sid, os.path.normpath(real_home),
         "dir" if directory else "file",
     ]
 
@@ -442,20 +442,32 @@ def heal_windows_acl(path: str | os.PathLike[str], *, real_home: str | None = No
     return (True, "") if code == 0 else (False, message or f"权限写入失败（代码 {code}）。")
 
 
-def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: str) -> tuple[bool, str]:
-    """Replace a profile file's content unless it changed, without letting an edit slip in.
+def _replace_profile(kernel32, target: Path, staged: Path, backup: Path) -> bool:
+    from ctypes import wintypes
 
-    Reading, comparing and replacing by path leaves a window in which an editor saves a newer
-    version and the replacement overwrites it; reading the file back afterwards only shows what
-    was just written. Holding the file open without write sharing closes that window: an editor
-    saving meanwhile gets a sharing violation instead of losing its edit, and the content is
-    checked through the very handle that performs the rewrite.
+    replace = kernel32.ReplaceFileW
+    replace.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                        wintypes.LPVOID, wintypes.LPVOID]
+    replace.restype = wintypes.BOOL
+    return bool(replace(str(target), str(staged), str(backup), 0, None, None))
+
+
+def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: str) -> tuple[bool, str]:
+    """Stage and flush UTF-8 before replacing a verified, write-locked profile.
+
+    ReplaceFileW keeps the target's permissions. Sharing deletion permits that
+    specific replacement, so retain the displaced file as a private recovery
+    copy and detect a competing rename by comparing file identities.
     """
     if sys.platform != "win32":
         return False, "rewrite_profile_file is only available on Windows."
     import ctypes
+    import msvcrt
+    import tempfile
+    import uuid
     from ctypes import wintypes
 
+    target = Path(path)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     create = kernel32.CreateFileW
     create.argtypes = [
@@ -463,78 +475,48 @@ def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: st
         wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
     ]
     create.restype = wintypes.HANDLE
-    read_file = kernel32.ReadFile
-    read_file.argtypes = [
-        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
-    ]
-    read_file.restype = wintypes.BOOL
-    write_file = kernel32.WriteFile
-    write_file.argtypes = [
-        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
-    ]
-    write_file.restype = wintypes.BOOL
-    seek = kernel32.SetFilePointerEx
-    seek.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.POINTER(ctypes.c_longlong), wintypes.DWORD]
-    seek.restype = wintypes.BOOL
-    truncate = kernel32.SetEndOfFile
-    truncate.argtypes = [wintypes.HANDLE]
-    truncate.restype = wintypes.BOOL
-    flush = kernel32.FlushFileBuffers
-    flush.argtypes = [wintypes.HANDLE]
-    flush.restype = wintypes.BOOL
-    get_size = kernel32.GetFileSizeEx
-    get_size.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_longlong)]
-    get_size.restype = wintypes.BOOL
-    close = kernel32.CloseHandle
-    close.argtypes = [wintypes.HANDLE]
-    close.restype = wintypes.BOOL
-
-    generic_read, generic_write = 0x80000000, 0x40000000
-    handle = create(
-        os.path.normpath(path), generic_read | generic_write, _FILE_SHARE_READ, None,
-        _OPEN_EXISTING, 0, None,
-    )
-    if handle in (0, wintypes.HANDLE(-1).value):
-        return False, f"无法以独占方式打开文件（错误 {ctypes.get_last_error()}）。"
-    try:
-        size = ctypes.c_longlong(0)
-        if not get_size(handle, ctypes.byref(size)):
-            return False, f"无法读取文件大小（错误 {ctypes.get_last_error()}）。"
-        buffer = ctypes.create_string_buffer(size.value + 1)
-        read_count = wintypes.DWORD(0)
-        if not read_file(handle, buffer, size.value, ctypes.byref(read_count), None) or read_count.value != size.value:
-            return False, f"无法读取文件内容（错误 {ctypes.get_last_error()}）。"
-        original = buffer.raw[: size.value]
-        if original != expected:
-            return False, "changed"
-        data = text.encode("utf-8")
-        seek(handle, 0, None, 0)  # FILE_BEGIN
-        if not truncate(handle):
-            return False, f"无法清空文件（错误 {ctypes.get_last_error()}）。"
-        written = wintypes.DWORD(0)
-        if not write_file(handle, data, len(data), ctypes.byref(written), None) or written.value != len(data):
-            return False, _restore_profile_file(handle, seek, write_file, truncate, original, "写入")
-        if not flush(handle):
-            return False, _restore_profile_file(handle, seek, write_file, truncate, original, "落盘")
-        return True, ""
-    finally:
-        close(wintypes.HANDLE(handle))
-
-
-def _restore_profile_file(handle, seek, write_file, truncate, original: bytes, step: str) -> str:
-    """Put the original bytes back after a failed rewrite, so a half-written file is not left behind."""
-    import ctypes
-    from ctypes import wintypes
-
-    seek(handle, 0, None, 0)
-    written = wintypes.DWORD(0)
-    restored = write_file(handle, original, len(original), ctypes.byref(written), None) and written.value == len(original)
-    restored = truncate(handle) and restored
-    if not restored:
-        return f"{step}失败，且无法恢复原内容，请检查该文件后重试。"
-    return f"{step}失败，已恢复原内容。"
+    data = text.encode("utf-8")
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".utf8-", delete_on_close=False) as stage:
+        if stage.write(data) != len(data):
+            return False, "临时文件写入不完整。"
+        stage.flush()
+        os.fsync(stage.fileno())
+        staged = Path(stage.name)
+        saved = os.fstat(stage.fileno())
+        stage.close()
+        if staged.read_bytes() != data:
+            return False, "临时文件复核失败。"
+        handle = create(str(target), 0x80000000, _FILE_SHARE_READ | 0x4, None,
+                        _OPEN_EXISTING, _FILE_FLAG_OPEN_REPARSE_POINT, None)
+        if handle in (0, wintypes.HANDLE(-1).value):
+            return False, f"无法锁定原文件（错误 {ctypes.get_last_error()}）。"
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+            raise
+        with os.fdopen(fd, "rb") as opened:
+            original = os.fstat(fd)
+            if original.st_nlink != 1 or opened.read() != expected:
+                return False, "changed"
+            backup = target.with_name(f".{target.name}.pre-utf8-{uuid.uuid4().hex}.bak")
+            if not os.path.samestat(original, target.lstat()):
+                return False, "changed"
+            if not _replace_profile(kernel32, target, staged, backup):
+                code = ctypes.get_last_error()
+                if backup.exists() and not target.exists():
+                    # Windows rename refuses to overwrite a concurrent save.
+                    backup.rename(target)
+                return False, f"替换原文件失败（错误 {code}）。"
+            if not os.path.samestat(original, backup.lstat()):
+                # A competing save won just before ReplaceFileW. Roll it back
+                # only if this conversion is still the current file.
+                if os.path.samestat(saved, target.lstat()) and _replace_profile(kernel32, target, backup, staged):
+                    return False, "changed"
+                return False, f"检测到并发保存，请检查 {backup.name}。"
+            if not os.path.samestat(saved, target.lstat()) or target.read_bytes() != data:
+                return False, f"替换后文件变动，请检查 {backup.name}。"
+    return True, ""
 
 
 __all__ = [

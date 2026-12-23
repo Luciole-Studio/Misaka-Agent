@@ -132,7 +132,7 @@ def extractUserMessageText(content: str | list[dict[str, Any]]) -> str:
 def _exclusiveSessionChange(method):
     @wraps(method)
     async def run(self, *args, **kwargs):
-        if self._disposed or self._transition.locked():
+        if self._disposed or self._closing or self._transition.locked():
             return {"cancelled": True}
         async with self._transition:
             self._transitionOwner = asyncio.current_task()
@@ -160,6 +160,7 @@ class AgentSessionRuntime:
         self.rebindSession: Callable[[AgentSessionLike], Awaitable[None]] | None = None
         self.beforeSessionInvalidate: Callable[[], None] | None = None
         self._disposed = False
+        self._closing = 0
         self._transition = asyncio.Lock()
         self._transitionOwner: asyncio.Task | None = None
 
@@ -514,7 +515,8 @@ class AgentSessionRuntime:
         return {"cancelled": False}
 
     async def _importCopy(self, source: str, destination: str, directory: str, cwd: str | None) -> SessionManager:
-        payload = await asyncio.to_thread(Path(source).read_bytes)
+        from misaka.core.session_history import read_bytes
+        payload = await asyncio.to_thread(read_bytes, source)
         writer = SessionWriteLock.acquire(destination)
         created = False
         try:
@@ -542,21 +544,25 @@ class AgentSessionRuntime:
             return
         if self._transitionOwner is asyncio.current_task():
             raise RuntimeError("Cannot close the window from inside a session replacement.")
-        async with self._transition:
-            if self._disposed:
-                return
-            self._disposed = True
-            try:
-                await self.session.abort()
-                await emitSessionShutdownEvent(
-                    self.session.extensionRunner, {"type": "session_shutdown", "reason": "quit"},
-                )
-            finally:
+        self._closing += 1
+        try:
+            async with self._transition:
+                if self._disposed:
+                    return
+                self._disposed = True
                 try:
-                    if self.beforeSessionInvalidate is not None:
-                        self.beforeSessionInvalidate()
+                    await self.session.abort()
+                    await emitSessionShutdownEvent(
+                        self.session.extensionRunner, {"type": "session_shutdown", "reason": "quit"},
+                    )
                 finally:
-                    self.session.dispose()
+                    try:
+                        if self.beforeSessionInvalidate is not None:
+                            self.beforeSessionInvalidate()
+                    finally:
+                        self.session.dispose()
+        finally:
+            self._closing -= 1
 
 
 async def createAgentSessionRuntime(

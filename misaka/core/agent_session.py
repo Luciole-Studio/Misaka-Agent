@@ -36,6 +36,11 @@ from misaka.agent.types import (
     ThinkingLevel,
 )
 from misaka.ai.compat import resetApiProviders, streamSimple
+from misaka.ai.context_diagnostics import (
+    RequestHistory,
+    context_event,
+    diagnostic_history,
+)
 from misaka.ai.models import (
     clampThinkingLevel,
     getSupportedThinkingLevels,
@@ -352,6 +357,26 @@ def parseSkillBlock(text: str) -> ParsedSkillBlock | None:
     )
 
 
+class _SettledReceipt(asyncio.Future):
+    """The dispatching task must return before its queued command can run."""
+
+    def __init__(self):
+        super().__init__()
+        self.dispatcher = asyncio.current_task()
+        self.started = False
+
+    def cancel(self, msg=None):
+        # The handler may already have committed its transaction. After dispatch,
+        # only the handler can report whether cancellation actually took effect.
+        return False if self.started else super().cancel(msg)
+
+    def __await__(self):
+        if not self.done() and self.dispatcher is asyncio.current_task():
+            self.cancel()
+            raise RuntimeError("Do not await a deferred command inside agent_settled; attach a done callback.")
+        return super().__await__()
+
+
 class AgentSession:
     moments: Moments = Moments(None, [])
     # Class-level defaults for doubles built without __init__, as `moments`.
@@ -365,6 +390,7 @@ class AgentSession:
         self.agent = resolved.agent
         self.agent.deliverTogether = _is_task_notification
         self.sessionManager = resolved.sessionManager
+        self._contextDiagnostics: RequestHistory | None = None
         self.settingsManager = resolved.settingsManager
         self._cwd = resolved.cwd
         self._resourceLoader = resolved.resourceLoader
@@ -2018,6 +2044,20 @@ class AgentSession:
         )
         # appendCompaction commits before changing either view. A failed write leaves
         # the previous archive, leaf and provider context intact.
+        publication = "summary_updated"
+        counts = {"scaffolds": len(result.contextSummaries or ()),
+                  "messages": len(result.contextMessages or ())}
+        if isinstance(result.details, dict):
+            change = result.details.get("contextChange")
+            if change in ("sanitized", "replay_updated", "overflow_recovery"):
+                publication = change
+            budget = result.details.get("contextBudget")
+            if isinstance(budget, dict):
+                counts.update({k: v for k, v in budget.items() if type(v) is int and k in {
+                    "frontier_nodes", "visible_nodes", "headroom_tokens", "effective_cap_tokens",
+                    "anchor_tokens", "summary_tokens", "tail_tokens", "unchanged_frontier"}})
+        context_event("context_publication", status="committed", reason=publication, entry_id=entry_id,
+                      counts=counts)
         self._refreshFinalizedContext()
         result.estimatedTokensAfter = sum(
             estimateTokens(message) for message in self.sessionManager.buildSessionProjection().messages
@@ -2044,6 +2084,9 @@ class AgentSession:
         decision = None
         if self._extensionRunner.hasHandlers("session_context_prepare"):
             decision = await self._extensionRunner.emit(event)
+        if preflight:
+            self._contextPayloadGuard = _event_field(decision, "validatePayload") if decision is not None else None
+            self._contextRequestView = _event_field(decision, "projectRequest") if decision is not None else None
         if decision is not None:
             operation = _event_field(decision, "execute")
             if operation is None:
@@ -2386,6 +2429,10 @@ class AgentSession:
             else:
                 self.sessionManager.branch(new_leaf_id)
 
+            # A navigation can fork at the exact cursor used by the prior request.
+            # Those requests share an ancestor but no longer share a comparison lineage.
+            if self._contextDiagnostics is not None:
+                self._contextDiagnostics.branched()
             if label and not summary_text:
                 self.sessionManager.appendLabelChange(targetId, str(label))
 
@@ -2724,7 +2771,7 @@ class AgentSession:
         if not settling:
             return asyncio.create_task(invoke())
 
-        receipt = asyncio.get_running_loop().create_future()
+        receipt = _SettledReceipt()
 
         def hand_back(error: Exception) -> None:
             if not receipt.done():
@@ -2733,9 +2780,11 @@ class AgentSession:
         async def deferred() -> None:
             if receipt.done():
                 return
+            receipt.started = True
             try:
                 result = await invoke()
             except asyncio.CancelledError:
+                receipt.started = False
                 receipt.cancel()
                 raise
             except Exception as error:  # noqa: BLE001 - the requester handles command failure from this receipt
@@ -2745,6 +2794,7 @@ class AgentSession:
                     receipt.set_result(result)
 
         deferred.handBack = hand_back  # type: ignore[attr-defined]
+        deferred.commandReceipt = receipt  # type: ignore[attr-defined]
         self._deferredSettledActions.append(deferred)
         return receipt
 
@@ -3346,6 +3396,7 @@ class AgentSession:
             transformed = (
                 await previous_transform_context(messages, signal) if previous_transform_context else messages
             )
+            transformed = self.moments.project_sister_cards(transformed)
             hidden = self._hiddenDeclarations
             if not hidden:
                 return transformed
@@ -3657,6 +3708,8 @@ class AgentSession:
         initial request and newly drained steering, so it is not the engine boundary.
         Only the durable engine publication mutates the loop's source list here.
         """
+        self._contextPayloadGuard = None
+        self._contextRequestView = None
         if self._hasContextEngine():
             before = self.agent.state.messages
             await self._runAutoCompaction(
@@ -3665,6 +3718,11 @@ class AgentSession:
                 parent_signal=signal)
             if self.agent.state.messages is not before:
                 messages[:] = self.agent.state.messages
+            elif self._contextRequestView is not None:
+                project, self._contextRequestView = self._contextRequestView, None
+                return project(messages)
+        else:
+            context_event("context_preflight", status="skipped")
         return messages
 
     def _exceedsCompactionThreshold(self, model: Model[Any], projection: SessionProjection) -> bool:
@@ -3737,7 +3795,8 @@ class AgentSession:
             )
             user_turn = any(_message_role(message) == "user" for message in context.messages[last_response + 1 :])
             state = getVirtualModelState(self.sessionManager.getBranch(), model.provider, model.id)
-            route = await self._modelRuntime.resolveModel(model, convertToLlm(context.messages), {"reason": "retry" if failed is not None else "user" if user_turn else "continuation", "thinkingLevel": thinking_level, "signal": signal, "failed": failed, "state": state})
+            route_messages = self.moments.project_sister_cards(context.messages)
+            route = await self._modelRuntime.resolveModel(model, convertToLlm(route_messages), {"reason": "retry" if failed is not None else "user" if user_turn else "continuation", "thinkingLevel": thinking_level, "signal": signal, "failed": failed, "state": state})
             if route.state is not None and route.state is not state:
                 data: VirtualModelStateData = {"provider": model.provider, "modelId": model.id, "state": route.state}
                 entry = self.sessionManager.getEntry(
@@ -3808,6 +3867,8 @@ class AgentSession:
             previous_action = read_field(previous_decision, "action")
             if previous_action == "end":
                 return previous_decision
+            if self.moments.guard_workflow_turn(turn):
+                return AgentTurnDecision(action="end")
             if extension_continue or previous_action == "continue":
                 return AgentTurnDecision(action="continue")
             if turn.toolBatchTerminated and (previous_action == "settle" or self.moments.settle_tool_turn(turn)):
@@ -4031,7 +4092,16 @@ class AgentSession:
         self._runtimeTrace = trace
         self._transcriptWriteFailed = False
         try:
-            with observation_sink(trace.observe), observation_context(session_id=self.sessionId, role=self._sessionRole()):
+            if trace.track_context:
+                if self._contextDiagnostics is None:
+                    self._contextDiagnostics = RequestHistory(self.sessionManager)
+            else:
+                self._contextDiagnostics = None
+            with (
+                observation_sink(trace.observe),
+                observation_context(session_id=self.sessionId, role=self._sessionRole(), run_id=trace.scope.run_id),
+                diagnostic_history(self._contextDiagnostics),
+            ):
                 await self._driveRun(trigger, onStarted, admit=admit, queued=queued)
         except BaseException as error:
             if self._runtimeTrace is trace:
@@ -4268,6 +4338,14 @@ class AgentSession:
         # finished: they still observe `ctx.isIdle() === true`, but no longer see a reentrant
         # `agent_start` during the same notification dispatch.
         deferred, self._deferredSettledActions = self._deferredSettledActions, []
+        # A preceding deferred prompt may clear the session-wide abort flag.
+        # Bind the command to the outcome of the run that queued it.
+        for action in deferred:
+            receipt = getattr(action, "commandReceipt", None)
+            if receipt is not None:
+                receipt.dispatcher = None
+                if interrupted or self._agentRunAbortRequested:
+                    action.handBack(RuntimeError("The originating run was interrupted."))
         if deferred and _beingCancelled():
             try:
                 self._handBackDeferred(deferred)
@@ -4368,7 +4446,11 @@ class AgentSession:
             if self._agentRunAbortRequested:
                 self._finishCancelledRetry()
             else:
-                self._retryProviderReceipts.append(failureReceiptForMessage(message, session_id=self.sessionId))
+                receipt = await asyncio.to_thread(failureReceiptForMessage, message, session_id=self.sessionId)
+                if self._agentRunAbortRequested:
+                    self._finishCancelledRetry()
+                else:
+                    self._retryProviderReceipts.append(receipt)
             self._failedResponse = message
             return not self._agentRunAbortRequested
         if self._agentRunAbortRequested:
@@ -4376,7 +4458,8 @@ class AgentSession:
             return False
 
         if message.stopReason == "error":
-            enrichLatestFailureReceipt(
+            await asyncio.to_thread(
+                enrichLatestFailureReceipt,
                 provider=getattr(message, "provider", None),
                 model=getattr(message, "model", None),
                 request_id=getattr(message, "requestId", None),
@@ -4771,6 +4854,7 @@ class AgentSession:
         started = False
         from_hook = False
         published_result = None
+        disposition = "no_change"
         abort_controller: AbortController | None = None
         try:
             source = self._compactionSource()
@@ -4788,11 +4872,13 @@ class AgentSession:
             started = True
             result, from_hook = await operation()
             if result is None:
+                disposition = "no_result"
                 self._emit({"type": "compaction_end", "reason": reason, "result": None,
                             "aborted": False, "willRetry": False})
                 return False
 
             if operation_signal.aborted:
+                disposition = "aborted"
                 self._emit(
                     {
                         "type": "compaction_end",
@@ -4809,6 +4895,7 @@ class AgentSession:
 
             saved_entry = self._publishCompaction(result, from_hook, source)
             published_result = result
+            disposition = "published"
             if saved_entry is not None:
                 await self._extensionRunner.emit(
                     {
@@ -4837,6 +4924,7 @@ class AgentSession:
             # Continue once so queued messages are delivered.
             return self.agent.hasQueuedMessages()
         except asyncio.CancelledError:
+            disposition = "aborted" if published_result is None else "published_notification_aborted"
             if started:
                 self._emit({"type": "compaction_end", "reason": reason,
                             "result": published_result, "aborted": published_result is None,
@@ -4858,7 +4946,10 @@ class AgentSession:
                 else f"Auto-compaction failed: {error_message}"
             )
             if published_result is not None:
+                disposition = "published_notification_error"
                 formatted_error = f"Compaction notification failed: {error_message}"
+            else:
+                disposition = "aborted" if aborted else "error"
             if started:
                 self._emit(
                     {
@@ -4878,6 +4969,9 @@ class AgentSession:
                 raise
             return False
         finally:
+            if preflight:
+                context_event("context_preflight", status=disposition, counts={"candidate_tokens": current_tokens}
+                              if current_tokens is not None else {})
             if self._auto_compaction_abort_controller is abort_controller:
                 self._auto_compaction_abort_controller = None
 

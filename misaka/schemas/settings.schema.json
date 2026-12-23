@@ -774,6 +774,14 @@
           "type": "number",
           "description": "Share of the token cap at which a card is told to wrap up. Default: 0.85."
         },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "deep"
+          ],
+          "description": "Default for new runs. Standard keeps one node and reviews material risks. Deep explores branches."
+        },
         "plan_approval": {
           "type": "boolean",
           "description": "Every research plan waits for your go-ahead. Default: true."
@@ -858,9 +866,16 @@
     "summary": {
       "type": "object",
       "properties": {
+        "include_soul_for": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Sister IDs whose shared routing cards may also use SOUL.md. Empty by default."
+        },
         "model": {
           "type": "string",
-          "description": "Optional lightweight model (provider/model) for background summaries; when unset, subagents.small_fast_model is used, then the global default model."
+          "description": "Optional lightweight model (provider/model). Without one, Sister routing cards use only local extraction."
         }
       },
       "description": "Optional fast small model for background summaries (Sister profiles, titles)."

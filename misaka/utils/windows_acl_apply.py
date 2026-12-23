@@ -172,6 +172,20 @@ def _open_for_security(kernel32, path: str, *, directory: bool) -> tuple[int, st
     return _nt_open_for_security(path, directory=directory)
 
 
+def _single_link(kernel32, handle) -> bool:
+    """Recheck the actual file, including after a UAC prompt or a path change."""
+    class _FileStandardInfo(ctypes.Structure):
+        _fields_ = [("allocation", ctypes.c_longlong), ("length", ctypes.c_longlong),
+                    ("links", wintypes.DWORD), ("pending", ctypes.c_ubyte), ("directory", ctypes.c_ubyte)]
+
+    get_info = kernel32.GetFileInformationByHandleEx
+    get_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    get_info.restype = wintypes.BOOL
+    info = _FileStandardInfo()
+    return bool(get_info(handle, 1, ctypes.byref(info), ctypes.sizeof(info))
+                and info.links == 1 and not info.directory and not info.pending)
+
+
 def apply_grant(path: str, sid: str, real_home: str | None, *, directory: bool) -> tuple[int, str]:
     """Grant ``sid`` modify rights on the object ``path`` resolves to, or explain why not.
 
@@ -195,6 +209,9 @@ def apply_grant(path: str, sid: str, real_home: str | None, *, directory: bool) 
             return EXIT_SECURITY_UNAVAILABLE, "无法解析目标对象的真实路径。"
         if real_home and not _inside(final, real_home):
             return EXIT_OUTSIDE_HOME, f"目标对象解析到 MISAKA 主目录之外，已拒绝授权。{final}"
+
+        if not directory and not _single_link(kernel32, handle):
+            return EXIT_SECURITY_UNAVAILABLE, "无法核实目标为单链接文件，已拒绝授权。"
 
         get_security = advapi32.GetSecurityInfo
         get_security.argtypes = [

@@ -347,7 +347,7 @@ def test_elevated_grant_command_never_resolves_an_executable_from_path(tmp_path,
     )
     helper = Path(windows_security.__file__).resolve().with_name("windows_acl_apply.py")
     assert command == [
-        str(interpreter), str(helper), os.path.normpath(tmp_path / "Ms.Katie"),
+        str(interpreter), "-I", "-S", str(helper), os.path.normpath(tmp_path / "Ms.Katie"),
         "S-1-5-21-1000-1001", os.path.normpath(tmp_path), "dir",
     ]
     assert "icacls" not in " ".join(command)
@@ -870,6 +870,7 @@ async def test_research_recovery_extension_proactively_prompts_gates_on_confirma
     assert "none were auto-approved" in res_ok["content"][0]["text"]
     ctx.submitCoreCommand.assert_awaited_once_with("research", {
         "run_id": rid, "user_confirmed": True, "adopt_here": False, "clarification": "",
+        "selection": recovery.ResumeSelection(rid, None, "active", ((root["id"], "p1"),)),
     })
     assert harn.sent_user_messages == []
 
@@ -893,10 +894,13 @@ async def test_explain_last_failure_tool_surfaces_sanitized_receipt():
         errorMessage="You have hit your ChatGPT usage limit.",
         timestamp=1,
     )
-    with trackProviderRequest("openai-codex"):
+    from misaka.ai.runtime_observation import observation_context
+
+    with observation_context(session_id="original", request_id="req"), trackProviderRequest("openai-codex"):
         recordProviderFailure(msg, RuntimeError("429 quota"), stage="response_headers", status_code=429)
     tool = harn.tools["misaka_explain_last_failure"]
-    res = await tool.execute("e1", {"provider": "openai-codex", "limit": 3}, None, None, SimpleNamespace())
+    ctx = SimpleNamespace(sessionManager=SimpleNamespace(sessionId="original"))
+    res = await tool.execute("e1", {"provider": "openai-codex", "limit": 3}, None, None, ctx)
     data = json.loads(res["content"][0]["text"])
     assert data[-1]["category"] == "auth_or_quota"
     assert data[-1]["status_code"] == 429

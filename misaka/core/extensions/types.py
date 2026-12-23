@@ -833,6 +833,7 @@ class SessionContextPrepareEvent(TypedDict):
     reason: Literal["manual", "threshold", "overflow"]
     preflight: bool
     allowCompression: bool
+    model: NotRequired[Model[Any] | None]
     currentTokens: int | None
     systemPrompt: str
     tools: list[dict[str, Any]]
@@ -845,6 +846,8 @@ class SessionContextPrepareResult(TypedDict):
     # None is an engine-owned no-op, not native fallback. The operation executes
     # only after core starts the ordinary compaction lifecycle/owner fencing.
     execute: Callable[[], Awaitable[SessionCompactionResult | None]] | None
+    validatePayload: NotRequired[Callable[[dict[str, Any], Model[Any]], None]]
+    projectRequest: NotRequired[Callable[[list[AgentMessage]], list[AgentMessage]]]
 
 
 class SessionBeforeCompactEvent(TypedDict):
