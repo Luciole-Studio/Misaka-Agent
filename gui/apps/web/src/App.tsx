@@ -1671,7 +1671,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         </Menu>
         <Menu label={tr('研究')}>
           {caps('goals') && (
-            <button onClick={() => show('goal')}>
+            <button onClick={() => show('goals')}>
               <Target />
               {tr('持续目标')}
             </button>

@@ -448,7 +448,7 @@ export function GoalPanel({
   )
 
   const quickStartBudget = useMemo(
-    () => validateGoalBudget(budgetCapText, reserveText, { spent: 0, requireRunnable: true }),
+    () => validateGoalBudget(budgetCapText, reserveText, 0),
     [budgetCapText, reserveText],
   )
 
@@ -460,6 +460,7 @@ export function GoalPanel({
   const canQuickStart =
     !!quickStartScope.scope &&
     quickStartBudget.issues.length === 0 &&
+    quickStartBudget.budgetCap > quickStartBudget.closeoutReserve &&
     !busy &&
     online &&
     !unknownOutcome &&
@@ -503,11 +504,11 @@ export function GoalPanel({
       })
       setSelectedId(created.id)
       const fingerprints =
-        bindRecipients && setup.modelFingerprints
+        bindRecipients && setup.modelCapabilities
           ? Object.fromEntries(
               quickStartScope.scope.models
-                .map((m) => [m, setup.modelFingerprints?.[m]])
-                .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length === 64),
+                .map((ref) => [ref, setup.modelCapabilities?.[ref]?.fingerprint ?? ''])
+                .filter((entry): entry is [string, string] => entry[1].length === 64),
             )
           : undefined
       await api.post<Goal>('/goals/' + url(created.id) + '/commands', {
