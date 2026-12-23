@@ -1,0 +1,88 @@
+.reading-layers {
+  display: flex;
+  gap: 5px 13px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-block: 0 9px;
+}
+.reading-layers details {
+  min-width: 0;
+  max-width: 100%;
+}
+.reading-layers details[open] {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface-1);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.reading-layers summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+.reading-layers summary:hover,
+.reading-layers details[open] > summary {
+  color: var(--accent);
+}
+.reading-layers summary svg {
+  vertical-align: middle;
+}
+.reading-layers [role='alert'] {
+  color: var(--accent);
+}
+.reading-layers :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+}
+.reading-layers .desk-line {
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.reading-layers .desk-line button {
+  white-space: normal;
+}
+.reading-layers .desk-line select {
+  max-width: 100%;
+  width: auto;
+}
+.reading-contents {
+  max-height: 200px;
+  overflow: auto;
+  margin: 9px 0;
+}
+.reading-contents button {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  text-align: left;
+  align-items: baseline;
+  padding: 6px 7px;
+  border-radius: 5px;
+  white-space: normal;
+}
+.reading-contents small {
+  min-width: 45px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.reading-contents button:is(:hover, [aria-current]) {
+  background: var(--wash);
+  color: var(--accent);
+}
+.reading-passage article {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding: 8px;
+}
+.reading-passage article p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.desk-leaf mark[data-focus='false'] {
+  background: rgba(236, 180, 69, 0.26);
+  color: inherit;
+}
+.desk-leaf mark[data-focus='true'] {
+  outline: 1px solid var(--accent);
+}

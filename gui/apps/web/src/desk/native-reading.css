@@ -1,0 +1,105 @@
+.native-reading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.native-reading fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 8px 0;
+  padding: 0;
+}
+.native-reading .reading-scope,
+.native-reading .reading-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.native-reading .reading-scope input {
+  width: 9em;
+}
+.native-reading input[type='checkbox'] {
+  width: auto;
+  accent-color: var(--accent);
+}
+.native-reading select {
+  max-width: 100%;
+}
+.native-reading .desk-line {
+  margin-block: 8px;
+}
+.native-reading textarea {
+  resize: vertical;
+}
+.reading-map {
+  max-height: 235px;
+  overflow: auto;
+  margin: 8px 0;
+  color: var(--muted);
+}
+.reading-map .reading-node {
+  position: absolute;
+  padding: 7px 9px;
+  display: grid;
+  gap: 3px;
+  align-content: center;
+  justify-items: start;
+  text-align: left;
+  width: 128px;
+  height: 58px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.reading-node :is(span, b) {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  width: 100%;
+}
+.reading-node b {
+  color: var(--text-main);
+}
+.reading-map .reading-node[aria-pressed='true'],
+.reading-map .reading-node:hover {
+  background: var(--wash);
+  border-color: var(--accent);
+}
+.reading-map .reading-node[aria-pressed='true'] b,
+.native-reading .text-btn[aria-pressed='true'] {
+  color: var(--accent);
+}
+.native-reading .reading-body {
+  white-space: pre-wrap;
+  line-height: 1.72;
+  font-family: var(--serif);
+}
+.native-reading .reading-paragraphs .reading-choice {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  margin: 8px 0;
+  cursor: pointer;
+}
+.native-reading .reading-paragraphs .reading-choice:has(:checked) {
+  background: var(--wash);
+}
+.native-reading .reading-paragraphs .desk-caution {
+  grid-column: 2;
+}
+.native-reading .reading-confirm,
+.native-reading .reading-quote {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--wash);
+  line-height: 1.6;
+}
+.native-reading .reading-quote {
+  display: block;
+  white-space: normal;
+  text-align: left;
+  margin-block: 6px;
+}
+.native-reading .reading-quote:hover {
+  color: var(--accent);
+}
