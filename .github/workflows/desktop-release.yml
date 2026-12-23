@@ -160,6 +160,7 @@ jobs:
           WAYLAND_DISPLAY=wayland-1 "$binary" --ozone-platform=wayland --misaka-verify-install
           sudo apt-get remove -y misaka-desktop
           test ! -e "$binary"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           xvfb-run -a ./Misaka-Desktop-*-linux-x64.AppImage --misaka-verify-install
           grep -Fx '{}' "$HOME/.config/Misaka/MisakaHome/settings.json"
           grep -Fx fixture "$HOME/原文.md"

@@ -60,8 +60,15 @@ jobs:
           export MISAKA_HOME="$HOME/cli"
           test "$(linux-unpacked/resources/agent/bin/misaka --version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").agentVersion')"
           linux-unpacked/resources/agent/bin/misaka goal --help
-          xvfb-run -a linux-unpacked/misaka-desktop --ozone-platform=x11 --misaka-verify-install
           test "$(dpkg-deb --field ./Misaka-Desktop-*-linux-x64.deb Version)" = "$(node -p 'require("./desktop-manifest-linux-x64.json").appVersion')"
+          sudo apt-get install -y ./Misaka-Desktop-*-linux-x64.deb
+          binary="$(dpkg-query -L misaka-desktop | grep -E '^/opt/[^/]+/misaka-desktop$')"
+          xvfb-run -a "$binary" --ozone-platform=x11 --misaka-verify-install
+          sudo apt-get remove -y misaka-desktop
+          test ! -e "$binary"
+          # Ubuntu 24.04 runners restrict unprivileged user namespaces via AppArmor,
+          # which blocks FUSE-mounted AppImage Chromium namespace sandboxes (SUID is unavailable on FUSE).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           xvfb-run -a ./Misaka-Desktop-*-linux-x64.AppImage --misaka-verify-install
       - uses: actions/upload-artifact@v4
         with:
