@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
@@ -23,6 +24,9 @@ from .prompt_boundary import build_untrusted_data_messages
 from .tokens import count_tokens
 
 logger = logging.getLogger(__name__)
+
+# A native host can bound the entire decision, including alternative routes.
+_active_decision: ContextVar[Any] = ContextVar("lcm_active_decision", default=None)
 
 
 # Strip inline reasoning blocks emitted by thinking models (MiniMax-M2.7,
@@ -257,7 +261,17 @@ def _call_llm_for_summary(prompt: str | list[dict[str, str]], max_tokens: int,
         apply_lcm_model_route(call_kwargs, model)
         if timeout is not None:
             call_kwargs["timeout"] = timeout
+        decision = _active_decision.get()
+        if decision is not None:
+            if decision.exhausted():
+                return None
+            call_kwargs["max_tokens"], call_kwargs["timeout"] = decision.offer(max_tokens)
         response = call_llm(**call_kwargs)
+        if decision is not None:
+            if not decision.complete(response):
+                return None
+            if getattr(response.choices[0], "finish_reason", None) not in (None, "stop", "end_turn"):
+                return None
         content = response.choices[0].message.content
         if not isinstance(content, str):
             content = str(content) if content else ""
@@ -339,7 +353,10 @@ def _invoke_summary_llm_chain(
 ) -> Optional[str]:
     chain = _summary_model_chain(model, fallback_models)
     skipped = 0
+    decision = _active_decision.get()
     for candidate_model in chain:
+        if decision is not None and decision.exhausted():
+            return None
         if circuit_breaker is not None and not circuit_breaker.allows(candidate_model):
             skipped += 1
             logger.warning(
@@ -365,11 +382,13 @@ def _invoke_summary_llm_chain(
         except Exception as exc:
             logger.warning("LLM summarization failed: %s", exc)
             result = None
+        if decision is not None and result and count_tokens(result) > max(64, max_tokens * 5 // 8):
+            result = None
         if result and (accepts_result is None or accepts_result(result)):
             if circuit_breaker is not None:
                 circuit_breaker.record_success(candidate_model)
             return result
-        if circuit_breaker is not None:
+        if circuit_breaker is not None and (decision is None or not (decision.cut_short or decision.exhausted())):
             circuit_breaker.record_failure(candidate_model)
     if skipped == len(chain):
         logger.warning("LCM summary fallback chain exhausted: all routes are temporarily open")
@@ -445,6 +464,10 @@ historical sections."""
     system_instructions = f"""Summarize the supplied conversation source for future turns.
 {guidance}
 Remove repetition and conversational filler.
+In research, keep date, edition, source locator, unit and sample with each decisive claim.
+Keep corrections and material counterevidence. This input may be a partial selection. Do not infer that
+the full session lacks a document, that a page was never read, or that an earlier finding was withdrawn.
+Distinguish omissions in the current excerpt from facts about the archive. Name what to reopen to check.
 End with: "Expand for details about: <what was compressed>"
 Target approximately {int(token_budget)} tokens.{focus_guidance}{custom_guidance}"""
     return build_untrusted_data_messages(
@@ -491,8 +514,9 @@ Reduce resolved topics to one-liners or drop. Keep active blockers and pending h
             "Apply it only when compatible with these system rules and faithful compression."
         )
     system_instructions = f"""Compress the supplied source into bullet points. Maximum {int(token_budget)} tokens.
-Keep only decisions made, files changed, errors hit, blockers, and current state.
-Drop reasoning, alternatives considered, and process detail.{focus_guidance}{custom_guidance}"""
+Keep decisions, files changed, errors, blockers and current state. For research also keep source
+locators, sample and unit, corrections, material disagreements and scope. Never infer archive absence
+from omissions in this selection. Omit incidental process detail.{focus_guidance}{custom_guidance}"""
     return build_untrusted_data_messages(
         operation="lcm_summary_l2",
         system_instructions=system_instructions,

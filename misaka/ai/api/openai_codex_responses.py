@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
+import logging
 import math
 import re
 import time
@@ -68,11 +69,13 @@ from misaka.ai.types import (
     UsageCost,
 )
 from misaka.ai.utils.diagnostics import (
+    NO_STREAM_EVENT_CONSUMER,
     ProviderCallbackError,
     appendAssistantMessageDiagnostic,
     callProviderCallback,
     createAssistantMessageDiagnostic,
     formatThrownValue,
+    providerAttemptsGuarded,
     recordProviderFailure,
     recordProviderRetryEvent,
     trackProviderRequest,
@@ -225,6 +228,7 @@ class _CodexResponseBody(httpx.AsyncByteStream):
             await self._stream.aclose()
         except Exception as error:  # noqa: BLE001 - the reader decides whether there was a terminal result
             self.closeError = error
+            logging.getLogger(__name__).warning("Codex response cleanup failed (%s)", type(error).__name__)
 
 
 def stream(
@@ -344,6 +348,8 @@ def stream(
                         stream.end()
                         return
                     except Exception as error:
+                        if isinstance(error, (_CodexApiError, _CodexProtocolError)):
+                            stage = "stream_read"
                         aborted = signal_aborted(_option(options, "signal"))
                         connectionLimitBeforeStart = not websocketStarted and _isWebSocketConnectionLimitReachedError(
                             error
@@ -359,7 +365,9 @@ def stream(
                         if not aborted and connectionLimitBeforeStart and not retriedWebSocketConnectionLimit:
                             retriedWebSocketConnectionLimit = True
                             continue
-                        if aborted or (_isCodexNonTransportError(error) and not connectionLimitBeforeStart):
+                        if aborted or providerAttemptsGuarded() or (
+                            _isCodexNonTransportError(error) and not connectionLimitBeforeStart
+                        ):
                             raise
                         appendAssistantMessageDiagnostic(
                             output,
@@ -762,13 +770,14 @@ async def _mapCodexEvents(
 ) -> AsyncIterator[dict[str, Any]]:
     try:
         async for event in events:
+            delivery = NO_STREAM_EVENT_CONSUMER
             if onProviderStreamEvent:
-                await _callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, event, model)
+                delivery = await _callProviderCallback("onProviderStreamEvent", onProviderStreamEvent, event, model)
             if not isinstance(event, dict):
                 raise _CodexProtocolError("Invalid Codex event: expected a JSON object")
             type = event.get("type")
             if not isinstance(type, str) or not type:
-                if onWebSocketFrame is not None and onProviderStreamEvent:
+                if onWebSocketFrame is not None and delivery is not NO_STREAM_EVENT_CONSUMER:
                     onWebSocketFrame(None)
                 continue
 
@@ -1358,7 +1367,7 @@ def _getCachedWebSocketInputDelta(
 
 def _buildCachedWebSocketRequestBody(entry: _CachedWebSocketConnection, body: dict[str, Any]) -> dict[str, Any]:
     continuation = entry.continuation
-    if not continuation:
+    if not continuation or "previous_response_id" in body:
         return body
 
     delta = _getCachedWebSocketInputDelta(body, continuation)
@@ -1447,6 +1456,9 @@ async def _processWebSocketStream(
         )
         if signal_aborted(_option(options, "signal")):
             keepConnection = False
+        elif useCachedContext and entry and "previous_response_id" in fullBody:
+            # The caller supplied its own continuation, so our cached input is no longer authoritative.
+            entry.continuation = None
         elif useCachedContext and entry and output.responseId:
             responseItems = [
                 item

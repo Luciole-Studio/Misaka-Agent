@@ -358,12 +358,20 @@
       "reason": "2026-09-20: balance LIKE and score SQL expressions to avoid SQLite expression-depth failures without dropping query terms."
     },
     "vendor/tokens.py": {
-      "sha256": "4139754edec2f3a556ef1155da07a847841a30abd95c51d0f3e97a09f5565230",
-      "reason": "2026-10-28: U11 price image parts at the per-image cost Hermes' own estimator uses instead of counting their base64 as text, which compacted a 1M-window session at 33% (R44)."
+      "sha256": "dac6106d760a80efce392069dcf694d0c7a82a2d0c178d05635f9cfaeb49bc46",
+      "reason": "2026-10-28: U11 price image parts at the per-image cost Hermes' own estimator uses instead of counting their base64 as text (R44). 2026-12-13: use the estimator when offline to avoid a background vocabulary download."
     },
     "vendor/dependency-contract.json": {
       "sha256": "4548573472c54aceca9226170fd3f2fddadf1fe345809da07cc24f10c4adb405",
       "reason": "2026-10-28: declare the native image-pricing API that U11 in tokens.py imports."
+    },
+    "native/usage_anchor.py": {
+      "sha256": "6cd092ae2c9ecacac2e6c3839e00d242ff79ce7ce488b130fade5698a7eb5ff1",
+      "reason": "2026-12-13: invalidate a usage anchor if any earlier priced message was replaced, even when the last row did not change."
+    },
+    "vendor/escalation.py": {
+      "sha256": "35a8cf41341e844c8cb78918dfcfd679015a1ca88cacc4311d83715ef8383d96",
+      "reason": "2026-12-13: honor the active host decision budget before spending a fallback call, and reject truncated model output as a summary. Preserve research evidence, corrections and the scope of partial source selections."
     }
   }
 }

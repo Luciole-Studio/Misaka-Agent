@@ -104,6 +104,8 @@ def scale_to_window(config, window, summariser_window=None):
 def summariser_window(ctx, session_window):
     """The window of the model that writes the summaries: ``auxiliary.compression`` when set,
     else the session's own model."""
+    if read_field(ctx, "lcm_managed", False):
+        return session_window
     compression = load_auxiliary_config()["auxiliary"].get("compression")
     compression = compression if isinstance(compression, dict) else {}
     provider, model = str(compression.get("provider") or ""), str(compression.get("model") or "")
@@ -118,6 +120,14 @@ def load_config(*, database=None, home=None, ctx=None) -> LCMConfig:
     """Keep upstream algorithm settings; the host owns all content paths."""
     from . import settings
     config = settings.apply(LCMConfig.from_env(host_config=_session_host_config(ctx)))
+    if read_field(ctx, "lcm_managed", False):
+        # A study grants one model and a set of excerpts. No implicit retrieval or secondary providers.
+        config.proactive_recall_enabled = config.preanswer_evidence_enabled = False
+        config.embeddings_enabled = config.rerank_enabled = config.extraction_enabled = False
+        config.assertion_extraction_enabled = config.temporal_rollups_enabled = False
+        config.large_output_externalization_enabled = config.large_output_active_replay_stubbing_enabled = False
+        config.summary_model = ""
+        config.summary_fallback_models = []
     if "LCM_EMBEDDING_QUERY_TIMEOUT_S" not in os.environ:
         config.embedding_query_timeout_s = 30.0
         config.config_sources["embedding_query_timeout_s"] = "misaka.default"

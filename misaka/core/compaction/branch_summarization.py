@@ -237,6 +237,7 @@ async def generateBranchSummary(
         options.streamFn,
         options.retry,
         options.callbacks,
+        purpose="branch_summary",
     )
     if response.stopReason == "aborted":
         return BranchSummaryResult(aborted=True)

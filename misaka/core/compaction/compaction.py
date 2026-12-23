@@ -588,6 +588,7 @@ async def completeSummarization(
     streamFn: StreamFn | None = None,
     retry: RetryPolicy | None = None,
     callbacks: RetryCallbacks | None = None,
+    *, purpose: str = "compaction",
 ) -> AssistantMessage:
     """Shared choke point for every compaction/branch-summary summarization call. Wraps the
     single LLM call in retryAssistantCall so transient stream drops (e.g.
@@ -601,13 +602,16 @@ async def completeSummarization(
         update={"cacheRetention": "none", "sessionId": options.sessionId if options.sessionId is not None else uuidv7()}
     )
 
+    from misaka.ai.runtime_observation import observation_context, request_identity
+
     async def produce() -> AssistantMessage:
-        if streamFn is None:
-            return await completeSimple(model, context, requestOptions)
-        stream = streamFn(model, context, requestOptions)
-        if inspect.isawaitable(stream):
-            stream = await stream
-        return await stream.result()
+        with observation_context(request_id=None, parent_request_id=request_identity(), purpose=purpose):
+            if streamFn is None:
+                return await completeSimple(model, context, requestOptions)
+            stream = streamFn(model, context, requestOptions)
+            if inspect.isawaitable(stream):
+                stream = await stream
+            return await stream.result()
 
     return await retryAssistantCall(produce, retry, requestOptions.signal, callbacks)
 

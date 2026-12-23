@@ -1,6 +1,7 @@
 """Plugin-owned preferences and a native extension dialog; never conversation storage."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -73,22 +74,64 @@ def check(config) -> int:
     return len(vector)
 
 
-def configure(enabled: bool):
+def _proposed(enabled: bool, provider=None, model=None):
+    """Return the settings change and its effective config without probing or writing."""
     from .config_bridge import load_config
+
+    saved = read()
+    config = load_config()
+    changes = {"proactive_recall_enabled": enabled}
+    if provider is not None:
+        changes["embedding_provider"] = provider
+    if model is not None:
+        changes["embedding_model"] = model
+    if enabled:
+        changes["embeddings_enabled"] = True
+        if not config.embedding_provider and not config.embedding_model and provider is None and model is None:
+            changes.update(embedding_provider="fastembed", embedding_model=_LOCAL_MODEL)
+    proposed = {**saved, **changes}
+    apply(config, proposed)
+    conflicts = sorted(
+        spec.env_key for name, spec in _FIELDS.items()
+        if name in changes and spec.env_key in os.environ
+        and getattr(config, name) != changes[name]
+    )
+    if conflicts:
+        raise ValueError("LCM_* environment overrides conflict with this change; adjust them first: "
+                         + ", ".join(conflicts))
+    return saved, proposed, changes, config
+
+
+def preview(enabled: bool, *, provider=None, model=None) -> dict:
+    """Describe a recall-settings change without an embedding probe or file write."""
+    saved, proposed, changes, config = _proposed(enabled, provider, model)
+    result = {
+        "read_only": True,
+        "target": str(path()),
+        "changes": changes,
+        "current": {name: getattr(config, name) for name in changes},
+        "effective": {name: getattr(config, name) for name in changes},
+        "saved_before": saved,
+        "saved_after": proposed,
+        "requires_embedding_probe": bool(enabled),
+        "environment_overrides": sorted(
+            spec.env_key for name, spec in _FIELDS.items()
+            if name in changes and spec.env_key in os.environ
+        ),
+    }
+    result["plan_digest"] = hashlib.sha256(json.dumps(
+        result, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    return result
+
+
+def configure(enabled: bool, *, provider=None, model=None, ctx=None, expected_saved=None):
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with FileLock(str(target) + ".lock", timeout=5):
-        saved = read()
-        config = load_config()
-        changes = {"proactive_recall_enabled": enabled}
-        if enabled:
-            changes["embeddings_enabled"] = True
-            if not config.embedding_provider and not config.embedding_model:
-                changes.update(embedding_provider="fastembed", embedding_model=_LOCAL_MODEL)
-        proposed = {**saved, **changes}
-        apply(config, proposed)
-        if config.proactive_recall_enabled != enabled or (enabled and not config.embeddings_enabled):
-            raise ValueError("LCM_* environment overrides conflict with this change; adjust them first")
+        # Re-read under the lock so a concurrent settings change cannot be overwritten.
+        saved, proposed, _changes, config = _proposed(enabled, provider, model)
+        if expected_saved is not None and saved != expected_saved:
+            raise ValueError("LCM recall settings changed after preview; refresh and confirm again")
         if enabled:
             check(config)
         execution.check_cancelled()

@@ -7,6 +7,7 @@ a tool whose ``parameters`` is a pydantic class is declared with its JSON schema
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -142,13 +143,7 @@ def toToolDeclaration(tool: Any) -> Tool:
 
 
 def declarationsEqual(left: Any, right: Any) -> bool:
-    """Whether two tools declare the same interface to the model.
-
-    Both sides go through `toToolDeclaration` first: its JSON round-trip drops the
-    typebox symbol keys and `undefined` fields that a structural comparison would see, and
-    builds both objects with the same key order, so comparing the serialized declarations
-    is exact. This avoids a deep-equal dependency in a browser-safe package.
-    """
+    """Compare the JSON interface without changing the provider's actual object order."""
     return _serialize(toToolDeclaration(left)) == _serialize(toToolDeclaration(right))
 
 
@@ -208,46 +203,41 @@ def hasToolRedefinitions(messages: TranscriptMessages) -> bool:
     return False
 
 
-def hasNonAdditiveToolChanges(messages: TranscriptMessages) -> bool:
-    """Whether tool history contains a removal or same-name redeclaration that an addition-only transport cannot replay."""
+def _last_tool_reset(systems: Sequence[Any]) -> int:
     declared: set[str] = set()
-    for message in messages:
-        if not _isSystemMessage(message):
-            continue
-        if len(_field(message, "toolsRemoved") or []) > 0:
-            return True
+    last = -1
+    for index, message in enumerate(systems):
+        for tool in _field(message, "toolsRemoved") or []:
+            last = index
+            declared.discard(_field(tool, "name"))
         for tool in _field(message, "toolsAdded") or []:
             name = _field(tool, "name")
             if name in declared:
-                return True
+                last = index
             declared.add(name)
-    return False
+    return last
+
+
+def hasNonAdditiveToolChanges(messages: TranscriptMessages) -> bool:
+    """Whether the history includes a removal or redefinition."""
+    return _last_tool_reset([m for m in messages if _isSystemMessage(m)]) >= 0
 
 
 @dataclass(slots=True)
 class TranscriptTools:
-    # Tools sent in the top-level request field.
     requestTools: list[Tool]
-    # Whether later system messages carry their own `toolsAdded` as in-place additions.
-    # When false, `requestTools` already holds the complete current tool set.
     anchorsAdditions: bool
+    foldedSystemMessages: int = 0
 
 
 def resolveTranscriptTools(messages: TranscriptMessages, supportsToolAdditions: bool | None) -> TranscriptTools:
-    """Split tool declarations between the top-level request field and in-place additions.
-    Transports that can anchor additions at a system message keep the initial tools at the
-    top and load later ones where they appear; that only works when no tool was removed or
-    redeclared, so everything else sends the current tool list."""
-    anchorsAdditions = bool(supportsToolAdditions) and not hasNonAdditiveToolChanges(messages)
-    initial = getInitialSystemMessage(messages)
-    return TranscriptTools(
-        requestTools=(
-            list((_field(initial, "toolsAdded") if initial else None) or [])
-            if anchorsAdditions
-            else getCurrentTools(messages)
-        ),
-        anchorsAdditions=anchorsAdditions,
-    )
+    """Fold through the last removal or redefinition. Keep later additions in place."""
+    systems = [m for m in messages if _isSystemMessage(m)]
+    if not supportsToolAdditions:
+        return TranscriptTools(getCurrentTools(systems), False, len(systems))
+    reset = _last_tool_reset(systems)
+    folded = max(int(getInitialSystemMessage(messages) is not None), reset + 1)
+    return TranscriptTools(getCurrentTools(systems[:folded]), reset < 0 or folded < len(systems), folded)
 
 
 def _parameters_json_schema(tool: Any) -> Any:
@@ -261,7 +251,8 @@ def _parameters_json_schema(tool: Any) -> Any:
 def _serialize(tool: Tool) -> str:
     """MISAKA fork: ``JSON.stringify`` of a declaration; 0.0 and 0 print as one value, as a declaration read back from
     storage has it."""
-    return jsonStringify(tool.model_dump(exclude_none=True))
+    value = jsonParse(jsonStringify(tool.model_dump(exclude_none=True)))
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def _field(value: Any, name: str) -> Any:

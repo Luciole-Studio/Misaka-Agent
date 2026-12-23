@@ -22,6 +22,11 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Any, NamedTuple
 
 try:
+    from httpx2 import AsyncByteStream as _SDKByteStream
+except ImportError:  # Older OpenAI SDKs use httpx.
+    from httpx import AsyncByteStream as _SDKByteStream
+
+try:
     from openai import AsyncAzureOpenAI, AsyncOpenAI, omit
 except ImportError:  # optional extra: misaka[openai]
     AsyncAzureOpenAI = AsyncOpenAI = omit = None
@@ -45,13 +50,21 @@ class _WithResponse(NamedTuple):
 
 
 def _sdk_client(
-    *, apiKey: str, baseURL: str, defaultHeaders: Mapping[str, Any], apiVersion: str | None = None
+    *, apiKey: str, baseURL: str, defaultHeaders: Mapping[str, Any], apiVersion: str | None = None, managed: bool = False
 ) -> tuple[Any, dict[str, Any]]:
     """``new OpenAI({apiKey, baseURL, defaultHeaders})``, or ``new AzureOpenAI`` when an ``apiVersion`` is given, and
     the per-request headers that carry every suppression (``split_sdk_headers``)."""
     default_headers, request_headers = split_sdk_headers(defaultHeaders, omit)
     if apiVersion is None:
-        client = require(AsyncOpenAI, "openai")(api_key=apiKey, base_url=baseURL, default_headers=default_headers)
+        extra = {}
+        if managed:
+            from urllib.parse import urlsplit
+
+            import httpx
+
+            local = urlsplit(baseURL).hostname in ("127.0.0.1", "::1", "localhost")
+            extra["http_client"] = httpx.AsyncClient(follow_redirects=False, trust_env=not local)
+        client = require(AsyncOpenAI, "openai")(api_key=apiKey, base_url=baseURL, default_headers=default_headers, **extra)
     else:
         client = require(AsyncAzureOpenAI, "openai")(
             api_key=apiKey, api_version=apiVersion, default_headers=default_headers, base_url=baseURL
@@ -83,6 +96,48 @@ async def _create_with_response(
     return _WithResponse(await _await_maybe_with_signal(raw.parse(), signal), raw.http_response)
 
 
+class _ResponseBody(_SDKByteStream):
+    """Close the suspended byte iterator before releasing the connection.
+
+    The SDK can stop at [DONE] or between reads on cancellation. Closing the
+    response alone leaves nested HTTP iterators for asyncio.run to finalize
+    concurrently when a short-lived auxiliary loop exits.
+    """
+
+    def __init__(self, stream: _SDKByteStream) -> None:
+        self._stream = stream
+        self._reader: AsyncIterator[bytes] | None = None
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        self._reader = self._stream.__aiter__()
+        return self._reader
+
+    async def aclose(self) -> None:
+        try:
+            if self._reader is not self._stream:
+                await _close_stream(self._reader)
+        finally:
+            await self._stream.aclose()
+
+
+@contextlib.asynccontextmanager
+async def _own_response_body(stream_obj: Any) -> AsyncIterator[None]:
+    response = getattr(stream_obj, "response", None)
+    body = getattr(response, "stream", None)
+    if not isinstance(body, _SDKByteStream):
+        yield
+        return
+    response.stream = _ResponseBody(body)
+    try:
+        yield
+    finally:
+        try:
+            if not response.is_closed:
+                await _close_stream(response)
+        finally:
+            response.stream = body
+
+
 async def _iterate_stream(stream_obj: Any, signal: Any = None) -> AsyncIterator[dict[str, Any]]:
     """``for await (const event of openaiStream)``: each event as the parsed JSON object.
 
@@ -92,7 +147,7 @@ async def _iterate_stream(stream_obj: Any, signal: Any = None) -> AsyncIterator[
     ``signal.wait()`` behind until the cyclic GC destroyed it). After each event the loop turns once, as a JavaScript
     ``for await`` hands control to the consumer before the next item is read.
     """
-    async with contextlib.aclosing(
+    async with _own_response_body(stream_obj), contextlib.aclosing(
         _iterate_async_iterable(stream_obj, signal, on_abort=lambda: _close_stream(stream_obj))
     ) as items:
         async for event in items:

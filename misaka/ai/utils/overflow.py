@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 
 from misaka.ai.types import AssistantMessage
-from misaka.ai.utils.diagnostics import isLocalProviderCallbackFailure
+from misaka.ai.utils.diagnostics import (
+    isLocalProviderCallbackFailure,
+    isRateLimitFailure,
+)
 
 # Regex patterns to detect context overflow errors from different providers.
 #
@@ -75,19 +78,17 @@ _OVERFLOW_PATTERNS = [
 
 _CEREBRAS_BODYLESS_OVERFLOW_PATTERN = re.compile(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)", re.IGNORECASE)
 
-# Patterns that indicate non-overflow errors (e.g. rate limiting, server errors).
-# Error messages matching any of these are excluded from overflow detection
-# even if they also match an OVERFLOW_PATTERN.
-#
-# Example: Bedrock formats throttling errors as "ThrottlingException: Too many tokens,
-# please wait before trying again." which would match the /too many tokens/i overflow
-# pattern without this exclusion.
-_NON_OVERFLOW_PATTERNS = [
-    # AWS Bedrock non-overflow errors (human-readable prefixes from formatBedrockError)
-    re.compile(r"^(Throttling error|Service unavailable):", re.IGNORECASE),
-    re.compile(r"rate limit", re.IGNORECASE),  # Generic rate limiting
-    re.compile(r"too many requests", re.IGNORECASE),  # Generic HTTP 429 style
-]
+# Keep provider service failures separate even when the text also mentions tokens.
+_SERVICE_UNAVAILABLE = re.compile(r"^Service unavailable:", re.IGNORECASE)
+
+
+def matchesContextOverflow(text: str, provider: str | None = None) -> bool:
+    """Use the same provider-specific evidence for both runtime decisions and failure receipts."""
+    if _SERVICE_UNAVAILABLE.search(text):
+        return False
+    return any(pattern.search(text) for pattern in _OVERFLOW_PATTERNS) or (
+        provider == "cerebras" and bool(_CEREBRAS_BODYLESS_OVERFLOW_PATTERN.search(text))
+    )
 
 
 def isContextOverflow(message: AssistantMessage, contextWindow: int | None = None) -> bool:
@@ -146,13 +147,9 @@ def isContextOverflow(message: AssistantMessage, contextWindow: int | None = Non
 
     # Case 1: Check error message patterns
     if message.stopReason == "error" and message.errorMessage:
-        # Skip messages matching known non-overflow patterns (e.g. throttling / rate-limit)
-        isNonOverflow = any(p.search(message.errorMessage) for p in _NON_OVERFLOW_PATTERNS)
-        if not isNonOverflow:
-            if any(p.search(message.errorMessage) for p in _OVERFLOW_PATTERNS):
-                return True
-            if message.provider == "cerebras" and _CEREBRAS_BODYLESS_OVERFLOW_PATTERN.search(message.errorMessage):
-                return True
+        if isRateLimitFailure(message, message.errorMessage):
+            return False
+        return matchesContextOverflow(message.errorMessage, message.provider)
 
     # Case 2: Silent overflow (z.ai style) - successful but usage exceeds context
     if contextWindow and message.stopReason == "stop":

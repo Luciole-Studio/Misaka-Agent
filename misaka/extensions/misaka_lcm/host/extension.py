@@ -25,6 +25,35 @@ async def _off_loop(work, *args, signal=None, must_finish=False):
         work, *args, ctx=args[-1] if args else None, signal=signal, must_finish=must_finish)
 
 
+async def context_prepare(event, ctx, *, managed_pages=None):
+    transcript = context_engine.snapshot(ctx)
+    frozen = context_engine.freeze_context(ctx, transcript)
+    if read_field(event, "model") is not None:
+        frozen.model = copy.deepcopy(read_field(event, "model"))
+
+    def prepare(event, frozen):
+        from .capacity import validate_request
+
+        views = []
+        result = context_engine.prepare(event, frozen, transcript=transcript, request_views=views,
+                                        managed_pages=managed_pages)
+        config = context_engine.engine(frozen)._config
+        return result, views, partial(validate_request, reserve=config.reserve_tokens_floor,
+                                      maximum=config.max_assembly_tokens or None)
+
+    prepared, views, guard = await execution.off_loop(
+        prepare, event, frozen, ctx=frozen, signal=read_field(event, "signal"))
+
+    async def execute():
+        return await execution.off_loop(context_engine.compact, prepared, ctx=frozen,
+                                        signal=read_field(event, "signal"))
+
+    result = {"execute": execute if prepared is not None else None, "validatePayload": guard}
+    if views and prepared is None:
+        result["projectRequest"] = views[0]
+    return result
+
+
 def register(harn, *, kind: str, workspace: str, source: str | None = None):
     """Register the original tool surface and adapt MISAKA lifecycle events. ``source`` is the
     session's address (``misaka_lcm.identity``), stored with every row it archives."""
@@ -62,19 +91,6 @@ def register(harn, *, kind: str, workspace: str, source: str | None = None):
             await _off_loop(rebind, context_engine.snapshot(ctx), ctx)
         except Exception:
             logger.warning("LCM tree rebind failed; the next sync retries it.", exc_info=True)
-
-    async def context_prepare(event, ctx):
-        transcript = context_engine.snapshot(ctx)
-        frozen = context_engine.freeze_context(ctx, transcript)
-        if read_field(event, "model") is not None:
-            frozen.model = copy.deepcopy(read_field(event, "model"))
-        prepared = await execution.off_loop(
-            partial(context_engine.prepare, transcript=transcript), event, frozen,
-            ctx=frozen, signal=read_field(event, "signal"))
-        async def execute():
-            return await execution.off_loop(context_engine.compact, prepared, ctx=frozen,
-                                            signal=read_field(event, "signal"))
-        return {"execute": execute if prepared is not None else None}
 
     async def compact_failed(event, ctx):
         try:

@@ -18,9 +18,10 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,14 @@ _QUOTED_SECRET_RE = re.compile(
     r"""(?:\\.|(?!(?P=quote))[^\\\r\n])*(?P=quote)""",
     re.IGNORECASE,
 )
+# In JSON nested inside a quoted string the delimiter is an escaped quote.
+# A quote in the value has extra escaping. Each literal trailing backslash
+# adds two runs of (delimiter escape + one slash) before the true end.
+_ESCAPED_SECRET_RE = re.compile(
+    rf"""(?P<key>(?P<slash>\\+)["']{_SECRET_FIELDS}(?P=slash)["']\s*:\s*(?P=slash)(?P<quote>["']))"""
+    r"""[^\r\n]*?(?:(?<!\\)(?:(?P=slash)\\(?P=slash)\\)*(?P<end>(?P=slash)(?P=quote))|(?=[\r\n]|$))""",
+    re.IGNORECASE,
+)
 _QUERY_SECRET_RE = re.compile(rf"""([?&](?:key|secret|{_SECRET_FIELDS})=)[^&\s"'<>\#]*""", re.IGNORECASE)
 _HEADER_SECRET_RE = re.compile(
     rf"""(?<![\w?&-])({_SECRET_FIELDS}\s*[:=]\s*)(?!Basic\s+authentication\b)"""
@@ -88,8 +97,9 @@ _HTTP_STATUS_RE = re.compile(
     r"(?:\s*[:=]\s*|\s+)([45][0-9]{2})(?=$|[\s:;,)\]}])",
     re.IGNORECASE,
 )
-_OVERFLOW_RE = re.compile(
-    r"context[_ ]length|context window|too many tokens|token limit|prompt (?:is )?too long|request_too_large|maximum context length|exceeds.*maximum",
+_RATE_LIMIT_RE = re.compile(
+    r"^\s*(?:error code\s*:\s*429\b|429\s*[:{])|\bthrottling(?:exception| error)\b|(?<![a-z])rate[_ -]?limit|"
+    r"too many requests|tokens? per (?:minute|second|hour|day)\b",
     re.IGNORECASE,
 )
 _NETWORK_RE = re.compile(
@@ -139,9 +149,31 @@ class FailureReceiptMeta:
 class _ProviderRetryLedger:
     attempts: int = 0
     delays_ms: list[float] = field(default_factory=list)
+    placeholders: dict[str, tuple[str, str]] = field(default_factory=dict)
+    incomplete_fragment: bool = False
 
 
 _PROVIDER_RETRY_LEDGER: ContextVar[_ProviderRetryLedger | None] = ContextVar("provider_retry_ledger", default=None)
+_ATTEMPT_GUARD: ContextVar[Callable[[], None] | None] = ContextVar("provider_attempt_guard", default=None)
+
+
+@contextmanager
+def guardProviderAttempts(guard: Callable[[], None]):
+    """An adapter's retries and transport fallbacks can spend a new request allowance."""
+    token = _ATTEMPT_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _ATTEMPT_GUARD.reset(token)
+
+
+def providerAttemptsGuarded() -> bool:
+    """A managed study cannot assume delivery failed after a lost connection."""
+    return _ATTEMPT_GUARD.get() is not None
+
+
+# Distinguish an SDK forwarder with no current consumer from a hook returning None.
+NO_STREAM_EVENT_CONSUMER = object()
 
 
 class ProviderCallbackError(RuntimeError):
@@ -190,10 +222,54 @@ def trackProviderRequest(provider: str | None):
 
 def recordProviderRetryEvent(*, attempt: bool = False, delay_ms: float | None = None) -> None:
     ledger = _PROVIDER_RETRY_LEDGER.get()
+    if attempt and ledger is not None and ledger.incomplete_fragment:
+        raise ValueError("Cannot dispatch an incomplete tool batch.")
+    if attempt and (guard := _ATTEMPT_GUARD.get()) is not None:
+        guard()
     if ledger is not None:
         ledger.attempts += int(attempt)
         if delay_ms is not None:
             ledger.delays_ms.append(delay_ms)
+
+
+def markIncompleteToolFragment() -> None:
+    """Single-message conversion is useful for previews, never for dispatch."""
+    if (ledger := _PROVIDER_RETRY_LEDGER.get()) is not None:
+        ledger.incomplete_fragment = True
+
+
+def stageReplayPlaceholder(wire_id: str, identity: str, text: str) -> None:
+    """A projection alone is not evidence that a provider ever saw this placeholder."""
+    if (ledger := _PROVIDER_RETRY_LEDGER.get()) is not None:
+        ledger.placeholders[wire_id] = (identity, text)
+
+
+def verifyChatPlaceholders(params: Any) -> None:
+    """A payload hook can remove or replace a synthetic result before dispatch."""
+    if (ledger := _PROVIDER_RETRY_LEDGER.get()) is None or not ledger.placeholders:
+        return
+    rows = params.get("messages", ()) if isinstance(params, dict) else ()
+    retained = {}
+    for row in rows:
+        if isinstance(row, dict) and row.get("role") == "tool":
+            wire_id = row.get("tool_call_id")
+            value = ledger.placeholders.get(wire_id)
+            if value and row.get("content") == value[1]:
+                retained[wire_id] = value
+    ledger.placeholders = retained
+
+
+def recordReplaySubmission(message: Any) -> None:
+    """Keep an opaque source reference with the response on this branch, independent of tracing."""
+    ledger = _PROVIDER_RETRY_LEDGER.get()
+    if ledger is None or not ledger.attempts or not ledger.placeholders:
+        return
+    appendAssistantMessageDiagnostic(message, AssistantMessageDiagnostic(
+        type="tool_replay_submitted", timestamp=int(time.time() * 1000),
+        details={"placeholders": [identity for identity, _ in ledger.placeholders.values()],
+                 "requestId": observation_metadata().get("request_id")},
+    ))
+    ledger.placeholders.clear()
 
 
 def activeProviderConcurrency(provider: str | None) -> int:
@@ -251,6 +327,7 @@ def sanitizeDiagnosticText(text: str | None) -> str:
         return ""
     cleaned = _BEARER_SECRET_RE.sub(r"\1[REDACTED]", text)
     cleaned = _SK_SECRET_RE.sub("[REDACTED]", cleaned)
+    cleaned = _ESCAPED_SECRET_RE.sub(r"\g<key>[REDACTED]\g<end>", cleaned)
     cleaned = _QUOTED_SECRET_RE.sub(r"\g<prefix>\g<quote>[REDACTED]\g<quote>", cleaned)
     cleaned = _QUERY_SECRET_RE.sub(r"\1[REDACTED]", cleaned)
     return _HEADER_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
@@ -303,8 +380,8 @@ def _persist_receipt(path: Path | None, receipt: dict[str, Any]) -> None:
                 retained = _unique_receipts(_decode_receipt_lines(lines))[-_PERSIST_MAX_LINES:]
                 payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in retained)
                 atomic.write_text(path, payload, mode=0o600)
-    except (OSError, Timeout):
-        return
+    except (OSError, Timeout) as error:
+        _LOG.warning("Failure receipt could not be saved (%s)", type(error).__name__)
 
 
 def _load_persisted_receipts(path: Path | None) -> list[dict[str, Any]]:
@@ -317,7 +394,8 @@ def _load_persisted_receipts(path: Path | None) -> list[dict[str, Any]]:
             return []
         with FileLock(f"{path}.lock", timeout=2), path.open(encoding="utf-8", errors="replace") as stream:
             return _decode_receipt_lines(stream)
-    except (OSError, Timeout):
+    except (OSError, Timeout) as error:
+        _LOG.warning("Failure receipts could not be read (%s)", type(error).__name__)
         return []
 
 
@@ -376,6 +454,13 @@ def _is_transport_failure(error: Any, text: str, stage: str | None) -> bool:
     return bool(_NETWORK_RE.search(f"{text} {name}")) or (stage == "connect" and not text)
 
 
+def isRateLimitFailure(message: Any, text: str, status_code: int | None = None) -> bool:
+    if _reported_http_status(None, status_code, [text]) == 429 or _RATE_LIMIT_RE.search(text):
+        return True
+    diagnostic = latestFailureReceipt(message)
+    return diagnostic is not None and diagnostic["details"].get("status_code") == 429
+
+
 def classifyProviderFailure(
     error: Any = None,
     message: Any = None,
@@ -392,9 +477,13 @@ def classifyProviderFailure(
         _nonBlankText(str(error)) if error is not None else None,
     ) if part]
     text = " ".join(details)
-    if _OVERFLOW_RE.search(text):
-        return "context_overflow"
+    from misaka.ai.utils.overflow import matchesContextOverflow
+
     status = _reported_http_status(error, status_code, details)
+    if isRateLimitFailure(message, text, status):
+        return "auth_or_quota"
+    if matchesContextOverflow(text, read_field(message, "provider")):
+        return "context_overflow"
     http_category = _http_failure_category(status)
     if http_category == "auth_or_quota" or _AUTH_OR_QUOTA_RE.search(text):
         return "auth_or_quota"
@@ -478,6 +567,9 @@ def _build_failure_receipt(message: Any, error: BaseException, meta: FailureRece
         "response_id": meta.response_id or _nonBlankText(read_field(message, "responseId")),
         "logical_request_id": _nonBlankText(observation.get("request_id")),
         "auxiliary": True if observation.get("auxiliary") else None,
+        "purpose": _nonBlankText(observation.get("purpose")),
+        "parent_request_id": _nonBlankText(observation.get("parent_request_id")),
+        "run_id": _nonBlankText(observation.get("run_id")),
         "attempts": meta.attempts,
         "retry_delays_ms": list(meta.retry_delays_ms) if meta.retry_delays_ms is not None else None,
         "provider_attempts": ledger.attempts if ledger is not None else None,
@@ -505,17 +597,28 @@ def _store_failure_receipt(receipt: dict[str, Any]) -> None:
     path = _receipts_file_path()
     with _RECEIPTS_LOCK:
         _memory_receipts(path).append(receipt)
-    _schedule_persist(path, receipt)
+        write = _schedule_persist(path, receipt)
+    _wait_for_sync_write(write)
 
 
-def _schedule_persist(path: Path | None, receipt: dict[str, Any]) -> None:
-    """Providers record failures from async error handlers, so the file I/O must not stall the loop."""
+def _schedule_persist(path: Path | None, receipt: dict[str, Any]) -> Future[None] | None:
+    # Keep writes in registration order, including enrichment from worker threads.
+    # The in-memory receipt can change while an earlier version is still queued.
+    try:
+        return _persist_executor().submit(_persist_receipt, path, deepcopy(receipt))
+    except RuntimeError:
+        _LOG.warning("Failure receipt writer is shutting down")
+        return None
+
+
+def _wait_for_sync_write(write: Future[None] | None) -> None:
+    """Synchronous callers can reopen immediately. An event loop never waits for disk."""
+    if write is None:
+        return
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        _persist_receipt(path, receipt)
-        return
-    _persist_executor().submit(_persist_receipt, path, receipt)
+        write.result()
 
 
 def _log_failure_receipt(receipt: dict[str, Any]) -> None:
@@ -544,6 +647,7 @@ def enrichLatestFailureReceipt(
 ) -> dict[str, Any] | None:
     """Attach session/retry-ledger metadata to the most recent matching failure receipt."""
     path = _receipts_file_path()
+    write = None
     with _RECEIPTS_LOCK:
         receipt = _failure_receipt_in_home(
             path, request_id=request_id, response_id=response_id,
@@ -563,8 +667,10 @@ def enrichLatestFailureReceipt(
             candidates = _memory_receipts(path)
             if not any(item is receipt for item in candidates):
                 candidates.append(receipt)
-            _persist_receipt(path, receipt)
-        return _receipt_for_display(receipt)
+            write = _schedule_persist(path, receipt)
+        visible = _receipt_for_display(receipt)
+    _wait_for_sync_write(write)
+    return visible
 
 
 def _combined_retry_ledger(
@@ -631,11 +737,24 @@ def _receipt_for_display(receipt: dict[str, Any]) -> dict[str, Any]:
     return visible
 
 
-def recentFailureReceipts(limit: int = 20, *, provider: str | None = None) -> list[dict[str, Any]]:
+def recentFailureReceipts(
+    limit: int = 20, *, provider: str | None = None, session_id: str | None = None,
+    run_id: str | None = None, main_only: bool = False,
+) -> list[dict[str, Any]]:
     path = _receipts_file_path()
+    persisted = _load_persisted_receipts(path)
     with _RECEIPTS_LOCK:
-        items = _unique_receipts([*_load_persisted_receipts(path), *_memory_receipts(path)])
-    filtered = [item for item in items if provider is None or item.get("provider") == provider]
+        items = _unique_receipts([*persisted, *[dict(item) for item in _memory_receipts(path)]])
+    filtered = [
+        item for item in items
+        if (provider is None or item.get("provider") == provider)
+        and (session_id is None or item.get("session_id") == session_id)
+        and (run_id is None or item.get("run_id", item.get("session_id")) == run_id)
+        and (not main_only or (
+            not item.get("auxiliary") and not item.get("parent_request_id")
+            and item.get("purpose") in (None, "main") and item.get("logical_request_id")
+        ))
+    ]
     return [_receipt_for_display(item) for item in filtered[-max(1, limit):]]
 
 
@@ -777,8 +896,13 @@ def recordProviderFailure(
         _set_retry_stop_terminal(message)
         recordProviderCallbackFailureDiagnostic(message, error.cause, error.callback, meta)
     else:
-        recordEmptyProviderFailureDiagnostic(message, error)
-        recordProviderFailureReceipt(message, error, meta)
+        receipt = recordProviderFailureReceipt(message, error, meta)
+        if receipt is not None and receipt.get("status_code") == 429:
+            # Some SDKs omit the status from a bare "Too many tokens" error.
+            # Preserve that evidence for later overflow checks after a replay.
+            _appendProviderRequestFailureDiagnostic(message, error, {"status_code": 429})
+        else:
+            recordEmptyProviderFailureDiagnostic(message, error)
 
 
 def isLocalProviderCallbackFailure(message: Any) -> bool:
@@ -865,7 +989,9 @@ __all__ = [
     "extractDiagnosticError",
     "failureReceiptForMessage",
     "formatThrownValue",
+    "guardProviderAttempts",
     "isLocalProviderCallbackFailure",
+    "isRateLimitFailure",
     "latestFailureReceipt",
     "recentFailureReceipts",
     "recordEmptyProviderFailureDiagnostic",

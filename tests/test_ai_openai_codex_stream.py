@@ -1555,6 +1555,20 @@ async def test_websocket_fallback_respects_delivered_events(fetchMock, monkeypat
         assert result.stopReason == "error" and result.errorMessage == "peer reset"
 
 
+async def test_sdk_empty_raw_event_forwarder_allows_one_fallback(fetchMock, monkeypatch, tmp_path):
+    sockets = stubWebSocket(monkeypatch, lambda socket, _: socket.dispatchEvents([
+        {"gateway_notice": "test"}, RuntimeError("peer reset"),
+    ]))
+    fetchMock.impl = lambda _: sseResponse(buildSSEPayload("completed"))
+    session = await _sse_session(tmp_path, provider_retries=0, transport="auto")
+    try:
+        await session.prompt("hello")
+        assert session.state.messages[-1].stopReason == "stop"
+        assert len(sockets) == 1 and len(fetchMock.calls) == 1
+    finally:
+        session.dispose()
+
+
 async def test_does_not_replay_a_websocket_request_without_cached_continuation(fetchMock, monkeypatch):
     sent_bodies = []
 
@@ -2075,3 +2089,25 @@ async def test_uses_shared_exponential_jitter_ceiling_for_sse_retries(fetchMock,
     assert recordedSleeps == [500, 1000, 2000]
     assert _text(result) == "Hello"
     assert codexRequests == 4
+
+
+def test_caller_response_reference_takes_precedence_over_the_socket_cache():
+    body = {"input": [{"role": "user", "content": "data"}], "previous_response_id": "caller"}
+    state = SimpleNamespace(
+        lastRequestBody={"input": []}, lastResponseId="cached", lastResponseItems=[],
+    )
+    entry = SimpleNamespace(continuation=state)
+    assert codex._buildCachedWebSocketRequestBody(entry, body) == body
+
+
+async def test_first_ws_api_failure_records_the_read_stage(fetchMock, monkeypatch):
+    from misaka.ai.utils.diagnostics import recentFailureReceipts
+
+    stubWebSocket(monkeypatch, lambda socket, _: socket.dispatchEvents([{"type": "error", "message": "rejected"}]))
+    result = await streamOpenAICodexResponses(
+        codexModel(), helloContext(), {"apiKey": mockToken(), "transport": "auto"},
+    ).result()
+    assert result.stopReason == "error"
+    assert not fetchMock.calls
+    [receipt] = recentFailureReceipts(provider=result.provider)
+    assert receipt["stage"] == "stream_read"

@@ -14,6 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from misaka.ai.runtime_observation import (
+    observation_context,
+    observation_sink,
+    request_identity,
+)
 from misaka.core.model_registry import ModelRegistry
 from misaka.core.model_runtime import ModelRuntime
 from misaka.core.session_manager import SessionManager
@@ -115,6 +120,69 @@ def relay(tmp_path, monkeypatch):
 
 def summarize(**options):
     return escalation.summarize_with_escalation(SOURCE, 800, 2000, timeout=8, **options)
+
+
+def test_managed_summary_never_uses_global_auxiliary_route(relay):
+    active = SimpleNamespace(modelRegistry=llm._REGISTRY.get(), model=llm._MODEL.get(), lcm_managed=True)
+    with llm.runtime(active):
+        assert summarize() == ("The summary.", 1)
+    assert relay.asked() == [MAIN]
+
+
+def test_managed_summary_failure_does_not_authorize_a_second_model(relay):
+    active = SimpleNamespace(modelRegistry=llm._REGISTRY.get(), model=llm._MODEL.get(), lcm_managed=True)
+    relay.fail(MAIN, 403, "refused by test model")
+    with llm.runtime(active):
+        summarize()
+    assert relay.asked() and set(relay.asked()) == {MAIN}
+
+
+@pytest.mark.parametrize("parent", [None, "preflight-main"])
+def test_observed_summary_tracks_each_model_without_charging_the_parent(relay, parent):
+    events = []
+    relay.fail(SUMMARIZER, 429, "secret failure details")
+    with observation_sink(lambda kind, fields: events.append((kind, fields))), observation_context(
+        request_id=parent, session_id="local-window", purpose="main",
+    ):
+        assert summarize() == ("The summary.", 1)
+        assert request_identity() == parent
+    assert relay.asked() == [SUMMARIZER, MAIN]
+    started = [item for kind, item in events if kind == "model_started"]
+    finished = [item for kind, item in events if kind == "model_finished"]
+    attempts = [item for kind, item in events if kind == "context_lcm_attempt"]
+    assert len(started) == len(finished) == len(attempts) == 2
+    ids = [item["request_id"] for item in started]
+    assert len(set(ids)) == 2 and parent not in ids and None not in ids
+    for records in (started, finished, attempts):
+        assert [item["request_id"] for item in records] == ids
+        for item in records:
+            assert item["parent_request_id"] == parent and item["auxiliary"] is True
+            assert item["purpose"] == "lcm_summary" and item["session_id"] == "local-window"
+    first, second = attempts
+    assert first["status"] == "provider_error" and first["counts"]["fallback"] == 0
+    assert "first_content_ms" not in first["counts"]
+    assert second["status"] == "completed" and second["counts"]["fallback"] == 1
+    assert second["counts"]["attempt"] == 2
+    assert 0 <= second["counts"]["first_content_ms"] <= second["duration_ms"]
+    assert first["counts"]["configured_timeout_ms"] == 8_000
+    assert 0 < first["counts"]["idle_timeout_ms"] <= 8_000 < first["counts"]["total_timeout_ms"]
+    [result] = [item for kind, item in events if kind == "context_lcm_result"]
+    assert result["status"] == "model_summary" and result["counts"]["level"] == 1
+    assert result["counts"]["source_tokens"] == 800
+    observed = repr([*attempts, result])
+    assert all(secret not in observed for secret in ("secret failure", "source text", "The summary.", "stub-key"))
+
+
+def test_observed_summary_marks_policy_truncation_even_when_no_call_is_allowed(relay):
+    guard = escalation.SummarySpendGuard(max_calls=1, window_seconds=600, backoff_seconds=600)
+    assert summarize(spend_guard=guard)[1] == 1
+    events = []
+    with observation_sink(lambda kind, fields: events.append((kind, fields))):
+        assert summarize(spend_guard=guard)[1] == 3
+    assert relay.asked() == [SUMMARIZER]
+    assert not any(kind in {"model_started", "context_lcm_attempt"} for kind, _ in events)
+    [result] = [item for kind, item in events if kind == "context_lcm_result"]
+    assert result["status"] == "deterministic_truncation" and result["counts"]["level"] == 3
 
 
 def test_a_healthy_summarizer_writes_the_summary(relay):

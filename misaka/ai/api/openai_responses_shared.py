@@ -234,11 +234,13 @@ def convertResponsesMessages(
     grammarToolInputProperties = None if options is None else options.get("grammarToolInputProperties")
 
     msgIndex = 0
+    system_index = 0
     for sourceIndex, msg in enumerate(transformedMessages):
         isLeadingSystemMessage = sourceIndex == 0 and msg.role == "system"
         if msg.role == "system":
-            if not isLeadingSystemMessage:
+            if system_index >= transcriptTools.foldedSystemMessages:
                 appendSystemToolAdditions(msg, f"system:{msgIndex}")
+            system_index += 1
             if not isLeadingSystemMessage or includeInitialSystemMessage:
                 text = getSystemMessageText(msg) if isLeadingSystemMessage else renderSystemMessageUpdate(msg)
                 if len(text) > 0:

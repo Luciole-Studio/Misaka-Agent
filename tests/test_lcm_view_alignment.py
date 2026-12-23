@@ -46,7 +46,10 @@ def test_describe_mismatch_shows_both_sides():
     live = [_user("q"), _assistant("partial answer", stop="aborted")]
     text = ingest.describe_mismatch(live, saved)
     assert "active=2, snapshot=2, first_mismatch=1" in text
-    assert "live: role=assistant stop=aborted" in text and "partial answer" in text
+    assert "live: role=assistant stop=aborted" in text and "partial answer" not in text
+    # The wire content includes text block metadata. Show both lengths, never the bodies.
+    left, right = text.split("; saved:")
+    assert int(left.split("len=")[-1]) - int(right.split("len=")[-1]) == len("partial answer")
     assert "saved: role=assistant stop=aborted" in text
 
 

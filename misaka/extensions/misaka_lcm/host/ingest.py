@@ -198,9 +198,17 @@ def source_messages(messages):
             for row in group:
                 row.pop('timestamp', None)
         elif read_field(message, 'role') == 'assistant':
+            # Reasoning and signatures never enter the archive. The in-memory
+            # comparison must still distinguish a different replay or attempt.
+            native = convertToLlm([message])[0]
             for row in group:
                 row.update(stopReason=read_field(message, 'stopReason'),
-                           errorMessage=read_field(message, 'errorMessage'))
+                           errorMessage=read_field(message, 'errorMessage'),
+                           nativeBlocks=native.content, requestId=native.requestId,
+                           model=(native.provider, native.api, native.model))
+        elif read_field(message, 'role') == 'toolResult':
+            for row in group:
+                row.update(isError=read_field(message, 'isError'), details=read_field(message, 'details'))
         projected.extend(group)
     return projected
 
@@ -236,7 +244,7 @@ def _brief(row):
     content = row.get('content')
     text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
     return (f"role={row.get('role')} stop={row.get('stopReason')} tool_calls={len(row.get('tool_calls') or [])} "
-            f"len={len(text)} head={text[:80]!r}")
+            f"len={len(text)}")
 
 
 def describe_mismatch(messages, originals):
@@ -269,6 +277,76 @@ def session_id(ctx) -> str:
 SOURCE = '_misaka_replay_source'
 NATIVE_METADATA = frozenset({'_compressed_summary', '_compressed_summary_has_user_turn',
                              '_micro_compact_marker', '_inflight_replay_merged'})
+
+
+def _select_recorded_row(rows, originals):
+    """Only raw receipts can distinguish a correction from a duplicate after compression."""
+    from misaka.ai.api.tool_replay import select_receipt
+    from misaka.ai.context_diagnostics import context_event
+
+    def observe(reason, index):
+        context_event("context_cleaning", reason=reason, call_id=rows[0]["tool_call_id"],
+                      counts={"receipt_index": index})
+
+    receipts = []
+    for row in rows:
+        source = row[SOURCE]
+        [receipt] = convertToLlm([originals[source]])
+        if (receipt.role != "toolResult" or receipt.toolCallId != row.get("tool_call_id")
+                or receipt.toolName != row.get("tool_name")):
+            raise ValueError("LCM changed tool result identity during compression")
+        receipts.append((source, receipt))
+    chosen = select_receipt(receipts, observe)
+    if not chosen:
+        return rows[0]  # All candidates are explicitly synthetic.
+    return next(row for row in rows if row[SOURCE] == chosen[0])
+
+
+def order_closed_tool_results(messages, scaffolds, originals=None):
+    """Reorder only a full set of adjacent native receipts belonging to one assistant.
+
+    Source ordinals prove that selection did not remove an intervening record.
+    Checkpoint scaffolds and engine-generated rows cannot establish a real receipt.
+    """
+    from ..vendor.message_analysis import _tool_call_id
+
+    ordered, offset = messages, 0
+    for index, assistant in enumerate(messages):
+        calls = assistant.get("tool_calls") if assistant.get("role") == "assistant" else None
+        if not calls:
+            continue
+        source = assistant.get(SOURCE)
+        end = index + 1 + len(calls)
+        if type(source) is not int or source in scaffolds or end > len(messages):
+            continue
+        while end < len(messages) and messages[end].get("role") == "tool":
+            end += 1
+        if end > index + 1 + len(calls) and originals is None:
+            continue
+        results = messages[index + 1:end]
+        if any(row.get("role") != "tool" for row in results):
+            continue
+        ids = [_tool_call_id(call) for call in calls]
+        result_ids = [str(row.get("tool_call_id") or "").strip() for row in results]
+        if ids == result_ids or not all(ids) or len(set(ids)) != len(ids) or set(ids) != set(result_ids):
+            continue
+        if any(type(row.get(SOURCE)) is not int for row in results):
+            continue
+        sources = {row[SOURCE] for row in results}
+        if sources != set(range(source + 1, source + len(results) + 1)) or sources & scaffolds:
+            continue
+        names = {id_: (call.get("function") or {}).get("name") for id_, call in zip(ids, calls, strict=True)}
+        if any(row.get("tool_name") != names[id_] for id_, row in zip(result_ids, results, strict=True)):
+            continue
+        by_id = {id_: [] for id_ in ids}
+        for id_, row in zip(result_ids, results, strict=True):
+            by_id[id_].append(row)
+        selected = [rows[0] if len(rows) == 1 else _select_recorded_row(rows, originals) for rows in by_id.values()]
+        if ordered is messages:
+            ordered = messages.copy()
+        ordered[index + 1 - offset:end - offset] = selected
+        offset += len(results) - len(selected)
+    return ordered
 
 
 def preserve_sources(before, after):
@@ -415,6 +493,21 @@ class Replay:
             elif role == 'tool':
                 payload.update(toolCallId=str(replay.get('tool_call_id') or ''),
                                toolName=str(replay.get('tool_name') or payload.get('toolName', '')))
+                if before is None:
+                    # The engine adds anonymous stubs. Recover only a unique call
+                    # in the same adjacent batch, never an earlier turn's name.
+                    owner = next((m for m in reversed(restored) if read_field(m, 'role') != 'toolResult'), None)
+                    calls = [block for block in (read_field(owner, 'content') or [])
+                             if read_field(block, 'type') == 'toolCall'
+                             and read_field(block, 'id') == payload['toolCallId']]
+                    if (read_field(owner, 'role') != 'assistant' or len(calls) != 1
+                            or payload['toolName'] not in ('', read_field(calls[0], 'name'))):
+                        raise ValueError('Unverified LCM tool stub identity')
+                    payload['toolName'] = read_field(calls[0], 'name')
+                    payload['details'] = {'misakaReplay': {'kind': 'placeholder'}}
+                elif (payload['toolCallId'] != before.get('tool_call_id')
+                      or payload['toolName'] != before.get('tool_name')):
+                    raise ValueError('LCM changed tool result identity')
                 payload.setdefault('isError', True)
             payload['content'] = content if role == 'user' and isinstance(content, str) else native_blocks
             if payload['role'] == 'custom':

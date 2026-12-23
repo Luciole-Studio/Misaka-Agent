@@ -43,6 +43,16 @@ def message_fingerprint(msg: Any) -> Optional[str]:
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
+def _prefix(messages):
+    digest = hashlib.sha256()
+    for msg in messages:
+        token = message_fingerprint(msg)
+        if not token:
+            return None
+        digest.update(token.encode("ascii"))
+    return digest.hexdigest()
+
+
 def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Build a usage anchor from provider-reported usage, or None when usage is unusable."""
     try:
@@ -59,6 +69,7 @@ def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: L
         "base_count": len(messages),
         "base_last_role": last.get("role") if isinstance(last, dict) else None,
         "base_last_fp": message_fingerprint(last),
+        "prefix_fp": _prefix(messages),
     }
 
 
@@ -73,7 +84,8 @@ def _anchor_matches(messages: List[Dict[str, Any]], anchor: Dict[str, Any]) -> b
     if not isinstance(base_msg, dict) or base_msg.get("role") != anchor.get("base_last_role"):
         return False
     fp = anchor.get("base_last_fp")
-    return isinstance(fp, str) and bool(fp) and message_fingerprint(base_msg) == fp
+    return (isinstance(fp, str) and bool(fp) and message_fingerprint(base_msg) == fp
+            and bool(anchor.get("prefix_fp")) and anchor["prefix_fp"] == _prefix(messages[:base_count]))
 
 
 def anchored_context_tokens(messages: List[Dict[str, Any]], anchor: Optional[Dict[str, Any]], *, charge_stale_thinking: bool = True) -> Optional[int]:
@@ -104,7 +116,8 @@ def _serialize(anchor: Any) -> Optional[Dict[str, Any]]:
     if pt <= 0 or base_count <= 0 or not isinstance(fp, str) or not fp:
         return None
     return {"prompt_tokens": pt, "completion_tokens": max(0, ct), "base_count": base_count,
-            "base_last_role": role if isinstance(role, str) else None, "base_last_fp": fp}
+            "base_last_role": role if isinstance(role, str) else None, "base_last_fp": fp,
+            "prefix_fp": anchor.get("prefix_fp")}
 
 
 def persist_usage_anchor(agent: Any, anchor: Optional[Dict[str, Any]]) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -37,6 +38,20 @@ def has_observation_sink() -> bool:
 
 def request_identity() -> str | None:
     return (_context.get() or {}).get("request_id")
+
+
+def normalized_purpose(value) -> str:
+    """Keep stable names of extension summary jobs without depending on a particular extension."""
+    if isinstance(value, str) and (value in {"main", "compaction", "cache_warm", "auxiliary"}
+                                   or re.fullmatch("[a-z]{1,24}_(?:summary|auxiliary)", value)):
+        return value
+    return "unknown"
+
+
+def request_purpose() -> str:
+    fields = _context.get() or {}
+    purpose = fields.get("purpose") or ("auxiliary" if fields.get("auxiliary") else "main")
+    return normalized_purpose(purpose)
 
 
 def observation_metadata() -> dict[str, Any]:

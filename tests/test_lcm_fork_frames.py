@@ -303,3 +303,28 @@ def test_a_carried_session_opens_its_frames_after_a_wipe(tmp_path, monkeypatch):
     number = ce._checkpoint(ce.snapshot(carried))["details"]["lcm"]["nodes"][0]["id"]
     wipe(carried)
     assert "ALPHA evidence" in json.dumps(open_node(carried, number))
+
+
+def test_legacy_duplicate_is_repaired_once_without_mutating_its_checkpoint(tmp_path, monkeypatch):
+    from copy import deepcopy
+    ctx, record = compacted(tmp_path, monkeypatch)
+    original = ce._checkpoint(ce.snapshot(ctx))
+    frames = sorted(original["details"]["lcm"]["nodes"], key=lambda n: -n["depth"])
+    text = "\n\n---\n\n".join(n["frame"] for n in frames)
+    copied = deepcopy(original["contextMessages"])
+    duplicate = "[Current user objective preserved from compacted history]\n" + text + "\n\n---\n\n" + text
+    copied[0] = {"role": "user", "content": duplicate, "timestamp": 1789460410013}
+    manager = ctx.sessionManager
+    old = manager.appendCompaction("LCM sanitized", "", 10, details=original["details"],
+                                   contextMessages=copied, contextSummaries=original["contextSummaries"])
+    ce.close(ctx)
+    result = publish(ctx, "threshold")
+    assert result is not None
+    assert read_field(result.contextMessages[0], "content") == text
+    assert read_field(manager.getEntry(old)["contextMessages"][0], "content") == duplicate
+    leaf = manager.getLeafId()
+    for _ in range(2):
+        ce.close(ctx)
+        assert publish(ctx, "threshold") is None
+        assert manager.getLeafId() == leaf
+    assert record["summary"] in str(open_node(ctx, record["id"]))

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from misaka.ai.compat import getModel
+from misaka.ai.runtime_observation import observation_sink
 from misaka.extensions.misaka_lcm.host import llm
 
 
@@ -154,3 +155,124 @@ async def test_a_kimi_code_aux_call_keeps_streaming_past_its_timeout_while_token
     request = await _kimi_aux_call(monkeypatch, "k3", reasoning={"enabled": True}, timeout=0.5, delay=0.15, chunks=drip)
 
     assert request["model"] == "k3"
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_lcm_observation_distinguishes_stream_stalls_from_total_timeout(monkeypatch, streaming):
+    from misaka.extensions.misaka_lcm.native import auxiliary_recovery
+
+    monkeypatch.setattr(auxiliary_recovery, "_transient_retry_count", lambda: 0)
+    monkeypatch.setattr(llm, "_kimi_code_endpoint", lambda _: streaming)
+    events = []
+    with observation_sink(lambda kind, fields: events.append((kind, fields))), pytest.raises(TimeoutError):
+        await _kimi_aux_call(monkeypatch, "k3", reasoning={}, timeout=0.15, delay=0.5)
+    [attempt] = [item for kind, item in events if kind == "context_lcm_attempt"]
+    assert attempt["status"] == ("idle_timeout" if streaming else "total_timeout")
+    assert attempt["purpose"] == "lcm_auxiliary"
+    assert ("idle_timeout_ms" in attempt["counts"]) == streaming
+    assert "first_content_ms" not in attempt["counts"]
+
+
+async def test_lcm_observation_captures_first_content_without_changing_deadline(monkeypatch):
+    monkeypatch.setattr(llm, "_kimi_code_endpoint", lambda _: False)
+    events = []
+    with observation_sink(lambda kind, fields: events.append((kind, fields))):
+        await _kimi_aux_call(monkeypatch, "k3", reasoning={}, timeout=1.0, delay=0.04)
+    [attempt] = [item for kind, item in events if kind == "context_lcm_attempt"]
+    assert attempt["status"] == "completed"
+    assert 0 < attempt["counts"]["total_timeout_ms"] <= 1_000
+    assert "idle_timeout_ms" not in attempt["counts"]
+    assert 25 <= attempt["counts"]["first_content_ms"] <= attempt["duration_ms"]
+
+
+async def test_lcm_observation_preserves_external_cancellation(monkeypatch):
+    import asyncio
+
+    started = asyncio.Event()
+    events = []
+
+    def capture(kind, fields):
+        events.append((kind, fields))
+        if kind == "model_started":
+            started.set()
+
+    with observation_sink(capture):
+        task = asyncio.create_task(_kimi_aux_call(monkeypatch, "k3", reasoning={}, delay=0.5))
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    [attempt] = [item for kind, item in events if kind == "context_lcm_attempt"]
+    assert attempt["status"] == "cancelled"
+    assert "first_content_ms" not in attempt["counts"]
+
+
+@pytest.mark.parametrize("ending", ["done", "abort", "consumer_close"])
+async def test_sdk_closes_suspended_sse_body_before_a_short_lived_loop_ends(ending):
+    from contextlib import aclosing
+
+    from misaka.ai.api import _openai_sdk
+    from misaka.utils.js import AbortController
+
+    httpx2 = pytest.importorskip("httpx2")
+    closed = []
+
+    class Body(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            try:
+                yield b"first"
+                pytest.fail("closing an SSE stream must not request any more data")
+            finally:
+                closed.append("reader")
+
+        async def aclose(self):
+            closed.append("connection")
+
+    class Stream:
+        response = httpx2.Response(200, stream=Body())
+
+        async def __aiter__(self):
+            # The SDK stops at [DONE] while its decoder still owns the byte reader.
+            # Keep a reference so garbage collection cannot hide an unclosed iterator.
+            self.reader = self.response.aiter_bytes()
+            try:
+                async for _ in self.reader:
+                    yield {"event": "content"}
+                    return
+            finally:
+                await self.close()
+
+        async def close(self):
+            await self.response.aclose()
+
+    stream = Stream()
+    original = stream.response.stream
+    controller = AbortController()
+    async with aclosing(_openai_sdk._iterate_stream(stream, controller.signal)) as events:
+        assert await anext(events) == {"event": "content"}
+        if ending == "abort":
+            controller.abort()
+            with pytest.raises(RuntimeError, match="aborted"):
+                await anext(events)
+        elif ending == "done":
+            with pytest.raises(StopAsyncIteration):
+                await anext(events)
+    assert closed == ["reader", "connection"]
+    assert stream.response.stream is original
+
+
+async def test_a_compression_retry_that_times_out_does_not_start_a_third_request(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from misaka.extensions.misaka_lcm.host import auxiliary
+    from misaka.extensions.misaka_lcm.native import auxiliary_recovery
+
+    monkeypatch.setattr(auxiliary_recovery, "_transient_retry_count", lambda: 2)
+    monkeypatch.setattr(auxiliary, "_backoff", AsyncMock())
+    primary = AsyncMock(side_effect=[ConnectionError("connection reset"), TimeoutError(), object()])
+    fallback = AsyncMock(return_value=None)
+    with pytest.raises(TimeoutError):
+        await auxiliary.recover(primary, task="compression", base_url="mock", temperature=0.3, max_tokens=20,
+                                fallback=fallback)
+    assert primary.await_count == 2
+    fallback.assert_awaited_once()

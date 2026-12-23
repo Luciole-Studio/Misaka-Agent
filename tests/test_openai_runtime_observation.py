@@ -35,6 +35,150 @@ async def _observe(server, **options):
     return message, observations
 
 
+@pytest.mark.parametrize("reported_model", ["fixture", "upstream-version", None])
+async def test_complete_usage_survives_empty_tail_and_stream_interruption(monkeypatch, reported_model):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    first = {"id": "completion", "choices": [], "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10}}
+    if reported_model is not None:
+        first["model"] = reported_model
+    # No finish_reason and no [DONE] after the empty tail.
+    body = "".join("data: " + json.dumps(c) + "\n\n" for c in (first, {"choices": [], "usage": {}}))
+    with captureServer(lambda _: Reply(body=body.encode())) as server:
+        message, events = await _observe(server)
+    receipt = dict(events)["provider_usage"]
+    assert message.stopReason == "error" and message.usage.totalTokens == 10
+    assert receipt["reported_model"] == reported_model
+    assert receipt["status"] == "reported" and receipt["normalized"]["total"] == 10
+
+
+_TEN = {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10}
+_STOP = [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+
+
+async def _read_usage_frames(monkeypatch, frames, *, observing=True):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    body = "".join("data: " + json.dumps({"id": "same-response", **frame}) + "\n\n" for frame in frames)
+    with captureServer(lambda _: Reply(body=(body + "data: [DONE]\n\n").encode())) as server:
+        if not observing:
+            context = Context(messages=[UserMessage(content="hi", timestamp=0)])
+            return await stream(_model(server.baseUrl), context, {"apiKey": "fixture"}).result(), None
+        message, events = await _observe(server)
+    receipts = [data for kind, data in events if kind == "provider_usage"]
+    assert len(receipts) == 1
+    summary = _usage([{"event": kind, **data} for kind, data in events])
+    assert summary["requests"] == summary["http_attempts"] == 1
+    return message, summary["provider_confirmed"]
+
+
+@pytest.mark.parametrize("tail", [
+    {"prompt_tokens": 8}, {"completion_tokens": 2}, {"total_tokens": 10},
+    {"prompt_tokens": 8, "completion_tokens": None, "total_tokens": 10},
+    {"unexpected": "metadata"}, {"completion_tokens_details": {"reasoning_tokens": 1}},
+])
+async def test_usage_frames_complete_receipt_survives_a_nonempty_partial_tail(monkeypatch, tail):
+    first = {**_TEN, "prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 5}
+    message, confirmed = await _read_usage_frames(monkeypatch, [
+        {"choices": _STOP, "usage": first}, {"choices": [], "usage": tail},
+    ])
+    assert message.stopReason == "stop"
+    assert (message.usage.input, message.usage.cacheRead, message.usage.output, message.usage.totalTokens) == (5, 3, 2, 10)
+    assert confirmed["tokens"] == 10 and confirmed["requests"] == 1
+    assert confirmed["partial"] == confirmed["conflicting"] == 0
+
+
+@pytest.mark.parametrize("observing", [True, False])
+@pytest.mark.parametrize("finished", [True, False])
+async def test_usage_frames_conflicting_terminal_receipts_are_not_charged_or_overwritten(monkeypatch, observing, finished):
+    message, confirmed = await _read_usage_frames(monkeypatch, [
+        {"choices": _STOP if finished else [], "usage": _TEN},
+        {"choices": [], "usage": {**_TEN, "prompt_tokens": 9, "total_tokens": 11}},
+        {"choices": [], "usage": _TEN},
+    ], observing=observing)
+    assert message.stopReason == ("stop" if finished else "error")
+    assert message.usage.totalTokens == 10
+    if observing:
+        assert confirmed["conflicting"] == 1
+        assert confirmed["requests"] == confirmed["tokens"] == confirmed["missing"] == 0
+
+
+async def test_usage_frames_without_diagnostics_keep_first_complete_on_conflict(monkeypatch):
+    message, _ = await _read_usage_frames(monkeypatch, [
+        {"choices": _STOP, "usage": _TEN},
+        {"choices": [], "usage": {**_TEN, "prompt_tokens": 9, "total_tokens": 11}},
+    ], observing=False)
+    assert message.usage.totalTokens == 10
+
+
+@pytest.mark.parametrize("diagnostics", [True, False])
+async def test_usage_frames_conflicting_totals_survive_trace_round_trip(monkeypatch, tmp_path, diagnostics):
+    from misaka.core.runtime_trace import read_trace, trace_scope
+
+    monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
+    with trace_scope("c5-completion", diagnostics), observation_context(request_id="request-a"):
+        message, _ = await _read_usage_frames(monkeypatch, [
+            {"choices": _STOP, "usage": _TEN},
+            {"choices": [], "usage": {**_TEN, "prompt_tokens": 9, "total_tokens": 11, "unknown": "hidden"}},
+        ], observing=False)
+    events, incomplete = read_trace("c5-completion")
+    [receipt] = [item for item in events if item["event"] == "provider_usage"]
+    assert not incomplete and message.usage.totalTokens == 10
+    assert receipt["raw"]["total_tokens"] == 10 and receipt["counts"]["conflict.total_tokens"] == 11
+    assert receipt["request_id"] == "request-a" and "hidden" not in repr(events)
+    confirmed = _usage(events)["provider_confirmed"]
+    assert confirmed["conflicting"] == 1 and confirmed["requests"] == confirmed["tokens"] == 0
+
+
+async def test_usage_frames_stream_progress_and_duplicate_final_are_one_receipt(monkeypatch):
+    progress = [{"choices": [{"index": 0, "delta": {"content": "a"}}],
+                 "usage": {"prompt_tokens": 8, "completion_tokens": output, "total_tokens": 8 + output}}
+                for output in (0, 1)]
+    message, confirmed = await _read_usage_frames(monkeypatch, [
+        *progress, {"choices": _STOP, "usage": _TEN}, {"choices": [], "usage": _TEN},
+    ])
+    assert message.usage.totalTokens == confirmed["tokens"] == 10
+    assert confirmed["requests"] == 1 and confirmed["conflicting"] == 0
+
+
+@pytest.mark.parametrize("richer_first", [True, False])
+async def test_usage_frames_compatible_terminal_receipts_keep_cache_details(monkeypatch, richer_first):
+    rich = {**_TEN, "prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 5}
+    first, second = (rich, _TEN) if richer_first else (_TEN, rich)
+    message, confirmed = await _read_usage_frames(monkeypatch, [
+        {"choices": _STOP, "usage": first}, {"choices": [], "usage": second},
+    ])
+    assert (message.usage.input, message.usage.cacheRead) == (5, 3)
+    assert confirmed["tokens"] == 10 and confirmed["conflicting"] == 0
+
+
+async def test_usage_frames_choice_fallback_works_with_top_level_metadata(monkeypatch):
+    message, confirmed = await _read_usage_frames(monkeypatch, [
+        {"choices": [{**_STOP[0], "usage": _TEN}], "usage": {"provider": "fixture"}},
+    ])
+    assert message.usage.totalTokens == confirmed["tokens"] == 10
+
+
+async def test_sdk_clears_main_identity_and_purpose_before_starting_warmer(monkeypatch):
+    from misaka.ai.providers.faux import fauxAssistantMessage
+    from misaka.ai.runtime_observation import request_identity, request_purpose
+    from misaka.core.cache_warmer import CacheWarmer
+    from misaka.core.sdk import createAgentSession
+    from tests.suite_harness import createHarness
+
+    starts = []
+    monkeypatch.setattr(CacheWarmer, "start", lambda *_: starts.append((request_identity(), request_purpose())))
+    async with createHarness() as h:
+        h.setResponses([fauxAssistantMessage("done")])
+        built = await createAgentSession({"model": h.session.model, "modelRuntime": h.session._modelRuntime,
+                                         "sessionManager": h.session.sessionManager, "settingsManager": h.session.settingsManager,
+                                         "resourceLoader": h.session._resourceLoader, "noTools": "builtin"})
+        session = built["session"]
+        try:
+            await session.prompt("one request")
+        finally:
+            session.dispose()
+    assert starts == [(None, "cache_warm")]
+
+
 @pytest.mark.parametrize("reported_total", [12, 15])
 async def test_provider_usage_compares_independent_reported_total(monkeypatch, reported_total):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")

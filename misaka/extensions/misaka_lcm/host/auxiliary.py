@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import httpx
 
 from misaka.ai.utils._sdk_error import provider_error_headers, provider_error_status
+from misaka.ai.utils.diagnostics import ProviderCallbackError
 from misaka.utils.sleep import sleep
 
 from ..native import auxiliary_recovery as policy
@@ -33,6 +34,8 @@ def provider_error(cause):
     Hermes' OpenAI-compatible clients already emit status_code and connection /
     timeout classes. Native httpx / botocore don't all use that spelling.
     """
+    if isinstance(cause, ProviderCallbackError):
+        return cause
     if isinstance(cause, httpx.TimeoutException):
         return TimeoutError(str(cause))
     if isinstance(cause, httpx.TransportError):
@@ -67,7 +70,7 @@ async def _transient(primary, task):
             try:
                 return await primary()
             except Exception as retry_error:
-                if not policy._is_transient_transport_error(retry_error):
+                if not policy._should_retry_same_provider(task, retry_error, ''):
                     raise
                 last_error = retry_error
         raise last_error
@@ -75,6 +78,26 @@ async def _transient(primary, task):
 
 async def recover(primary, *, task, base_url, temperature, max_tokens, extra_body=None,
                   refresh=None, rotate=None, fallback=None, retries=True, heal_model=None, paid_access=None):
+    # Native recovery tests exception messages for provider errors. Keep a local callback
+    # failure out of every rung, including retries after a real transport failure.
+    async def provider_call(**kwargs):
+        try:
+            return await primary(**kwargs)
+        except ProviderCallbackError as local_error:
+            return local_error
+
+    result = await _recover_provider(
+        provider_call, task=task, base_url=base_url, temperature=temperature, max_tokens=max_tokens,
+        extra_body=extra_body, refresh=refresh, rotate=rotate, fallback=fallback, retries=retries,
+        heal_model=heal_model, paid_access=paid_access,
+    )
+    if isinstance(result, ProviderCallbackError):
+        raise result
+    return result
+
+
+async def _recover_provider(primary, *, task, base_url, temperature, max_tokens, extra_body,
+                            refresh, rotate, fallback, retries, heal_model, paid_access):
     params = {key: value for key, value in {'temperature': temperature, 'max_tokens': max_tokens}.items()
               if value is not None}
 

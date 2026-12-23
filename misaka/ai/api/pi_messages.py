@@ -141,6 +141,7 @@ class PiMessagesResponseError(Exception):
         self.name = "PiMessagesResponseError"
         self.code = code
         self.diagnosticDetails = diagnosticDetails
+        self.status_code = diagnosticDetails.get("status")
 
 
 def _parsePiMessagesErrorBody(body: str) -> _PiMessagesErrorBody | None:
@@ -470,6 +471,7 @@ def stream(
     async def run() -> None:
         signal = _option(options, "signal")
         stage = "prepare_payload"
+        terminal = False
         tracker = trackProviderRequest(model.provider)
         tracker.__enter__()
         try:
@@ -544,9 +546,12 @@ def stream(
                         event = convertEvent(piEvent)
                         if event is None:
                             continue
+                        if event.type == "error":
+                            recordProviderFailure(event.error, RuntimeError(event.error.errorMessage or "Pi error"), stage=stage)
                         eventStream.push(event)
                         if event.type == "done" or event.type == "error":
                             stage = "close"
+                            terminal = True
                             return
 
                     stage = "close"
@@ -557,6 +562,8 @@ def stream(
                 if httpTransport is None:
                     await client.aclose()
         except Exception as error:  # noqa: BLE001 - every failure leaves as an error event
+            if terminal:
+                return
             err_event = _createErrorEvent(model, error, signal_aborted(signal))
             recordProviderFailure(err_event.error, error, stage=stage)
             eventStream.push(err_event, cause=error)
