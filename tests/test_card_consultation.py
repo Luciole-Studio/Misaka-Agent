@@ -224,3 +224,128 @@ async def test_last_order_waits_for_the_consultation_not_the_card(panel, home): 
     assert result["retrieval_status"] == "success"
     assert result["task"]["boardStatus"] == "done"
     assert result["task"]["consultation"]["status"] == "done"
+
+
+def _reused_consultation(panel, home, monkeypatch, pid, owner):  # noqa: F811
+    from misaka.core.network import worker
+    from misaka.core.network.todo import TodoPart
+
+    card, _ = _card(panel, home, title="Consult twice")
+    con = panel._board()
+    first = tasks.start_consultation(con, card, generation=1, lock=LOCK, pid=pid, identity=owner)
+    tasks.end_consultation(con, first["id"], LOCK, "done")
+    # A reused window retains the environment from its first launch.
+    monkeypatch.setenv("MISAKA_USAGE_TASK_ID", card)
+    monkeypatch.setenv("MISAKA_USAGE_GENERATION", "1")
+    monkeypatch.setenv(worker.CONSULT_RUN_ENV, first["id"])
+    monkeypatch.setenv(worker.CONSULT_LOCK_ENV, LOCK)
+    second = tasks.start_consultation(con, card, generation=1, lock="consult:second", pid=pid, identity=owner)
+    part = TodoPart(card, "10032")
+    part._con = con
+    return part, second
+
+
+async def test_reused_consultation_through_venv_finishes(panel, home, monkeypatch):  # noqa: F811
+    import psutil
+
+    from misaka.core.platform import processes
+    from misaka.core.subagent.child import PROCESS_GROUP_IDENTITY
+
+    parent = os.getppid()
+    recorded = processes.identity(parent)
+    part, run = _reused_consultation(panel, home, monkeypatch, parent, PROCESS_GROUP_IDENTITY + recorded)
+    # In a Windows venv, sys.executable is the launcher, which waits for the actual interpreter.
+    monkeypatch.setattr(psutil.Process, "exe", lambda proc: sys.executable if proc.pid == parent else str(home / "base.exe"))
+    monkeypatch.setattr(psutil.Process, "cmdline", lambda proc: ["python", "-m", "misaka", "card-shell", part.task_id])
+    await part.agent_start()
+    assert part._consultation == (run["id"], "consult:second")
+    await part.agent_end({"messages": [{"role": "assistant", "content": "Answered", "stopReason": "stop"}]})
+    await part.agent_settled()
+    assert tasks.get_run(part.con(), run["id"])["status"] == "done"
+    assert tasks.live_consultation(part.con(), part.task_id) is None
+    assert tasks.get(part.con(), part.task_id)["status"] == "done"
+
+
+@pytest.mark.parametrize("case", ["unknown", "reused", "unrelated", "same_interpreter", "other_command"])
+def test_reused_consultation_requires_this_launcher(panel, home, monkeypatch, case):  # noqa: F811
+    import psutil
+
+    from misaka.core.platform import processes
+    from misaka.core.subagent.child import PROCESS_GROUP_IDENTITY
+
+    parent = os.getppid()
+    recorded = processes.identity(parent)
+    if case == "reused":
+        recorded = recorded.rsplit(":", 1)[0] + ":1.000000"
+    part, run = _reused_consultation(panel, home, monkeypatch, parent,
+                                    None if case == "unknown" else PROCESS_GROUP_IDENTITY + recorded)
+    def program(proc):
+        if proc.pid == parent:
+            return str(home / "another.exe") if case == "unrelated" else sys.executable
+        return sys.executable if case == "same_interpreter" else str(home / "base.exe")
+
+    monkeypatch.setattr(psutil.Process, "exe", program)
+    monkeypatch.setattr(psutil.Process, "cmdline", lambda proc: [
+        "python", "-m", "misaka", "card-shell",
+        "another" if case == "other_command" and proc.pid == parent else part.task_id])
+    part._begin_consultation()
+    assert part._consultation is None
+    assert tasks.get_run(part.con(), run["id"])["status"] == "running"
+
+
+def test_current_interpreter_settles_a_second_question_from_its_actual_launcher(panel, home):  # noqa: F811
+    import subprocess
+    from pathlib import Path
+
+    from misaka.core.network import worker
+    from misaka.core.platform import processes
+    from misaka.core.subagent.child import PROCESS_GROUP_IDENTITY
+
+    con = panel._board()
+    card, _ = _card(panel, home, title="Reused card shell")
+    first = tasks.start_consultation(con, card, generation=1, lock=LOCK)
+    tasks.end_consultation(con, first["id"], LOCK, "done")
+    env = dict(os.environ, MISAKA_USAGE_DB=str(home / "board.db"), MISAKA_USAGE_TASK_ID=card,
+               MISAKA_USAGE_GENERATION="1", PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    env[worker.CONSULT_RUN_ENV] = first["id"]
+    env[worker.CONSULT_LOCK_ENV] = LOCK
+    program = """
+import asyncio, os
+from misaka.core.network.todo import TodoPart
+async def answer():
+    part = TodoPart(os.environ["MISAKA_USAGE_TASK_ID"], "10032")
+    input()
+    await part.agent_start()
+    assert part._consultation is not None
+    await part.agent_end({"messages":[{"role":"assistant", "content":"Reply", "stopReason":"stop"}]})
+    await part.agent_settled()
+    print(os.getpid())
+asyncio.run(answer())
+"""
+    with subprocess.Popen([sys.executable, "-B", "-c", program], env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        identity = processes.identity(proc.pid)
+        assert identity is not None
+        second = tasks.start_consultation(con, card, generation=1, lock="consult:again",
+                                          pid=proc.pid, identity=PROCESS_GROUP_IDENTITY + identity)
+        stdout, stderr = proc.communicate("go\n", timeout=60)
+        assert proc.returncode == 0, stderr
+        assert tasks.get_run(con, second["id"])["status"] == "done"
+        assert tasks.get(con, card)["generation"] == 1
+        assert tasks.live_consultation(con, card) is None
+        print(f"recorded={proc.pid}, interpreter={stdout.strip().splitlines()[-1]}")
+
+
+def test_consultation_bound_by_another_window_cannot_be_taken(panel, home, monkeypatch):  # noqa: F811
+    part, run = _reused_consultation(panel, home, monkeypatch, None, None)
+    original = tasks.bind_consultation
+    competing = os.getpid() + 1000
+
+    def race(con, run_id, lock, pid, identity=None):
+        assert original(con, run_id, lock, competing, "other-process")
+        return original(con, run_id, lock, pid, identity)
+
+    monkeypatch.setattr(tasks, "bind_consultation", race)
+    part._begin_consultation()
+    assert part._consultation is None
+    assert tasks.get_run(part.con(), run["id"])["pid"] == competing

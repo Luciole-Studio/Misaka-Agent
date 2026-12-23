@@ -100,3 +100,71 @@ async def test_a_halted_run_stops_what_its_finished_cards_are_answering(lab, mon
 
     assert calls == [("card.stop", {"task_id": ea, "consultation": consultation["id"],
                                     "reason": "the research run was stopped"})]
+
+
+def test_consultation_rechecks_existing_submission_without_replacing_accepted_work(lab):  # noqa: F811
+    con, run = lab.con, lab.run
+    tid = _linked(lab, "Price")
+    rel = _deliver(lab, tid)
+
+    def result_ids():
+        return [tuple(row) for row in con.execute(
+            "SELECT id FROM research_findings WHERE task_id=? UNION ALL "
+            "SELECT id FROM events WHERE task_id=? AND kind='research_v2_settled'", (tid, tid))]
+
+    accepted = result_ids()
+    assert len(accepted) == 2
+    for status in ("done", "stopped"):
+        consult = tasks.start_consultation(con, tid, generation=1, lock=LOCK)
+        tasks.end_consultation(con, consult["id"], LOCK, status)
+        workflow.settle_done_tasks(con, run_id=run["id"])
+        assert result_ids() == accepted
+        assert workflow._settled_current(con, tid, 1)
+
+    consult = tasks.start_consultation(con, tid, generation=1, lock=LOCK)
+    (Path(tasks.get(con, tid)["workspace"]) / rel).write_text("an unfinished edit", encoding="utf-8")
+    tasks.end_consultation(con, consult["id"], LOCK, "stopped")
+    workflow.settle_done_tasks(con, run_id=run["id"])
+    assert tasks.get(con, tid)["generation"] == 2
+    assert not con.execute("SELECT id FROM research_findings WHERE task_id=?", (tid,)).fetchall()
+
+
+def test_another_branch_cannot_settle_while_this_writer_is_consulting(lab):  # noqa: F811
+    from test_research_artifact_drift import _accept
+
+    con, run, root = lab.con, lab.run, lab.root
+    tid, files = _accept(con, run, root, "writer", {"shocks.md": "original"})
+    consult = tasks.start_consultation(con, tid, generation=1, lock=LOCK)
+    path = next(iter(files.values()))
+    path.write_text("mid-write", encoding="utf-8")
+    workflow.settle_done_tasks(con, run_id=run["id"])
+    assert tasks.get(con, tid)["generation"] == 1
+    assert tasks.latest_payload(con, tid, "research_artifact_drift") is None
+    assert tasks.latest_payload(con, tid, "research_v2_settled") is None
+    path.write_text("original", encoding="utf-8")
+    tasks.end_consultation(con, consult["id"], LOCK, "done")
+    workflow.settle_done_tasks(con, run_id=run["id"])
+    assert workflow._settled_current(con, tid, 1)
+
+
+def test_halt_and_original_bytes_restored_rebuilds_findings_without_charging_again(lab):  # noqa: F811
+    con, run = lab.con, lab.run
+    tid = _linked(lab, "Saved")
+    rel = _deliver(lab, tid)
+    path = Path(tasks.get(con, tid)["workspace"]) / rel
+    original = path.read_bytes()
+    consultation = tasks.start_consultation(con, tid, generation=1, lock=LOCK)
+    path.write_bytes(b"interrupted")
+    tasks.end_consultation(con, consultation["id"], LOCK, "stopped")
+    workflow.settle_done_tasks(con, run_id=run["id"], reopen_drift=False)
+    assert not workflow._settled_current(con, tid, 1)
+    assert runs._drift_after_declaration(con, tid, 1)
+    assert not con.execute("SELECT id FROM research_findings WHERE task_id=?", (tid,)).fetchall()
+    path.write_bytes(original)
+    workflow.settle_done_tasks(con, run_id=run["id"])
+    assert [r["text"] for r in con.execute("SELECT text FROM research_findings WHERE task_id=?", (tid,))] == [
+        "Finding one"]
+    assert workflow._settled_current(con, tid, 1)
+    assert not runs._drift_after_declaration(con, tid, 1)
+    assert con.execute("SELECT count(*) FROM events WHERE task_id=? AND kind='research_v2_settled'",
+                       (tid,)).fetchone()[0] == 1

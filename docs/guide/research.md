@@ -1,12 +1,16 @@
 # Research runs
 
-A research run answers one question by exploring the different ways it could be answered. Your
-question is the first **node**. Last Order plans it with you, the Sisters research it, and she
-writes a conclusion. A red-team Sister then challenges that conclusion and brings out the
-possibilities it passed over. Errors and gaps are fixed inside the node; a real alternative,
-resting on different premises, opens as a new node with its own Last Order, Sisters and red team.
-The run grows this way, one level at a time, into a **research graph**, and ends with a report
-written as a research article.
+New runs use **standard research** unless you choose **deep research**. In standard mode Last
+Order starts with one question, assigns one to three cards and can request one focused follow-up.
+She prepares a candidate directly from the findings. The runtime checks evidence and calculations.
+A material risk, such as an uncertain scan, conflicting source versions or a complex statistical
+claim, calls for one independent review. If no independent reviewer is available, the report
+discloses that limitation.
+
+Deep research explores competing answers. Each **node** has its own Last Order and Sisters.
+A red team challenges its conclusion. Alternative explanations can open further nodes, building
+a **research graph**. The root Last Order brings those findings together for a separate final review.
+The sections on node reviews, divergence, reconciliation and branch surveys describe this mode.
 
 This page covers starting a run, what happens inside each node, how the graph grows, following
 and steering a run, and what it leaves in your project. For a first run, see
@@ -19,14 +23,15 @@ one can review the other's work.
 
 ### From chat
 
-In Last Order's window, type `/research`. A picker asks nine questions, then takes your next
-message as the question. Enter accepts the suggestion, "Other" takes a value of your own (such
+In Last Order's window, type `/research`. Choose Standard or Deep. Both ask about approval,
+compaction and output length. Deep also asks about the first six controls below. Your next
+message supplies the research question. Enter accepts the suggestion, "Other" takes a value of your own (such
 as `0.6` or `60%` for compaction, `48k` for the output limit), and "Chat about this" lets you
 talk the options over with Last Order first.
 
 | Question | Choices | What it changes |
 |---|---|---|
-| Research depth | 2, 5, 10 | how many levels of alternatives may open below your question. 2 is a quick pass, 10 is exhaustive and costly. |
+| Research depth | 3, 5, 10 | How many levels of alternatives may open below your question. Deep runs default to 3. |
 | LO parallelism | 4, 1, 8 | how many nodes run at the same time |
 | Sister cards per LO | 4, 1, 8 | how many Sister cards one node runs at the same time |
 | Follow-ups | 2, 0, 4 | how many extra rounds of cards a node may send out after the first |
@@ -41,21 +46,65 @@ The last two apply to this run only.
 To skip the picker, put the question and any options on one line:
 
 ```text
+/research Compare the counts and definitions in both reports.
+/research --mode deep Compare the competing explanations for the trend.
 /research --depth 2 --max-nodes 12 How did the 1918 influenza change public health law in Japan?
 ```
 
-Options you leave out take the defaults: depth 3, 4 nodes and 4 cards at once, 2 follow-ups,
-2 revisions, 30 nodes. `/research 3` on its own sets the depth and waits for the question.
+Deep mode defaults to depth 3, 4 nodes and 4 cards per node at once, 2 follow-ups, 2 revisions
+and 30 nodes. Standard mode has one node, up to 3 concurrent cards and one follow-up. `/research 3` on its own sets the depth and waits for the question.
 
 ### From the shell
 
 ```sh
+misaka research "QUESTION"
+misaka research --mode standard "QUESTION"
+misaka research --mode deep "QUESTION"
 misaka research --depth 3 --max-nodes 30 "QUESTION"
 ```
 
 It takes the same options. Depth runs from 0 (your question only) to 12, follow-ups and
 revisions from 0 to 6, nodes from 1 to 500. The other nodes run in the background; see
 [Runs started from the shell](#runs-started-from-the-shell) to talk to them.
+
+### Defaults and existing runs
+
+Choose the default in `misaka setup research` or set `research.mode` in `settings.json` to
+`"standard"` or `"deep"`. An explicit `--mode` overrides the default. Older commands that specify
+`--depth`, `--parallel`, `--max-nodes`, `--followups` or `--revisions` retain the deep workflow.
+An explicit standard mode rejects values that would expand it. `--sister-parallel` alone changes
+concurrency, leaving the mode intact. Saved runs retain their mode and approval policy across
+restarts. Runs saved before this setting retain the deep workflow.
+
+For a finished study, use `misaka research --from-run RUN_ID "Follow-up question"` or
+`/research --from-run RUN_ID Follow-up question` in the original project. Omit the question to
+revisit the original one. This starts a new deep run with its own approval policy and token budget.
+The plan receives a reference to the original sealed report, including its file digest. Check its
+underlying sources again. The report stays in place, and previous approvals apply only to the old run.
+
+### Deciding whether to go deeper
+
+A conflict can change the main answer and still resist the evidence checks and calculations.
+If it requires an independent line of research, standard mode pauses once before publication.
+Read the disputed claims, proposed extra work and remaining budget. An estimate for the new
+cards appears when at least two completed research cards have measured usage and duration.
+The estimate excludes the additional coordination, reviews and possible follow-ups.
+
+Use the run ID and request ID shown by the original window or `misaka usage --run RUN_ID`.
+Choose one action. In chat, use `/research choose RUN_ID REQUEST_ID deep` or
+`/research choose RUN_ID REQUEST_ID finish`. From the shell:
+
+```sh
+misaka research --resume RUN_ID --request-id REQUEST_ID --choice deep
+misaka research --resume RUN_ID --request-id REQUEST_ID --choice finish
+```
+
+Choosing deep retains the run, prior work and budget. New plans still follow your saved approval
+policy. Choosing finish keeps the dispute in a limited report. Simply resuming a pending decision
+shows the same choice. If the plan, a source or a submission has changed, check its version before
+continuing. Stopping or closing the run invalidates the displayed request ID. To resume intentionally,
+read the current ID from the original run's status or usage screen. You cannot change the run
+limits while a decision is pending.
 
 ## Approving plans
 
@@ -174,6 +223,32 @@ quotation if there is one. The red team and Last Order weigh these later.
 
 When the cards are back, Last Order either concludes or sends the Sisters out for another round,
 up to the follow-up limit. On the last round she concludes and names what remains unsupported.
+
+#### Long reports and measurement tables
+
+An ordinary native research card can save its named text file in sections. Last Order can do
+the same for a node conclusion, a survey section, the report draft and the final report.
+For example, the agent sends two calls to `misaka_research_report` for this table.
+
+```json
+{"base_version":0,"markdown":"| Sample | N |\n|---|---:|\n| A | 325 |\n","final":false}
+```
+
+```json
+{"base_version":1,"markdown":"| B | 410 |\n","final":true}
+```
+
+Include the line breaks between sections. After `/research resume RUN_ID` the agent can call the
+tool with `{}` to check the saved version and tail, or `{"read_version":1}` to read the first
+piece. A text-only reply cut at the output limit may leave a provisional draft. Check it before
+continuing. To restart the text, send `replace:true` with the current base version. A stale version
+is refused and retrying the same last piece is safe. The final piece writes the card file.
+If the Sister edits that file before submission, the version check catches the change.
+After reading and checking the file, she can send its current SHA-256 as
+<code>adopt_file_sha256</code> together with <code>base_version</code> to the report tool.
+This records the reviewed bytes as a new version and retains the old text. A further edit
+invalidates the confirmation. The Sister still declares findings and calls `misaka_card_complete` once. Local-work cards keep
+their original file and tool restrictions.
 
 ### 3. The conclusion
 
@@ -402,15 +477,24 @@ explains the tabs, panes and keys.
 | say something to a running node's Last Order (the root's by default) | `/research tell [RUN_ID] [--to NODE_ID] MESSAGE` | `misaka research --tell RUN_ID [--to NODE_ID] "MESSAGE"` |
 | change a running run's limits | `/research limits [RUN_ID] --sister-parallel 2 …` | `misaka research --limits RUN_ID --sister-parallel 2 …` |
 
-A stopped or failed run keeps the research rules standing in the conversation that started it,
-so its Last Order does not answer the unfinished question in the run's place. `/research close`
-lifts them; `/research resume` takes the run up again. A run whose window closed before its stop
-had finished settles the next time that conversation opens.
+A stopped or failed run keeps the research rules in the conversation that started it.
+Use `/research close` to leave research mode and silence its recovery reminders. Its saved
+plans and artifacts remain available through `/research resume RUN_ID`. A stop interrupted
+by a window closing finishes the next time that conversation opens.
 
-Resume a run in the Last Order conversation that started it; from any other window,
-`/research resume` names the conversation to open (the sidebar lists it under sessions).
-`--here` resumes in the current window, whose Last Order starts without the run's earlier
-conversation.
+Clicking a saved Last Order root in Sessions can continue an interrupted run automatically.
+This only happens when a single unfinished run belongs to that conversation, the driver is
+confirmed gone, current plans have recorded approval, no card or review is contested and
+the remaining token cap covers the projected request. The meter checks each actual request
+again. With no token cap, Last Order asks once per interruption. Enter
+`/research resume RUN_ID` to confirm. Program startup, layout restoration, focusing a pane
+and opening history leave the run alone.
+
+If a child asks for clarification, an idle pane with no draft releases its session. If it
+stays open, finish your draft and close that pane before answering in the root window with
+`/research resume RUN_ID YOUR_ANSWER`. From another window, `/research resume` names the
+original conversation to open. Use `--here` to move the run into the current window,
+whose Last Order starts without the run's earlier conversation.
 
 If a node is waiting for approval, select its conversation in Sessions to reach its Last
 Order. If the run stopped or was interrupted, the saved conversation and `/research status RUN_ID`
@@ -468,20 +552,25 @@ about each.
 
 ## Cost and parallelism
 
-A run makes many model calls: every node plans, runs its Sisters, concludes and is reviewed, and
-the depth and node limits decide how far it spreads. For a cheaper run, lower the depth, the node
-limit, the follow-ups and the revisions.
+For focused work, start in standard mode. For a deep run, set limits on depth, node count,
+follow-ups and revisions. The per-run `research.token_cap` applies in both modes and after
+an upgrade. Set it to 0 to allow uncapped research.
 
-`--parallel` (default 4) sets how many nodes run at once, and `--sister-parallel` (default 4) how
+In deep mode `--parallel` (default 4) sets how many nodes run at once, and `--sister-parallel` (default 4) how
 many cards each node runs at once. Your machine adds a ceiling of its own based on free memory
 (`network.max_concurrent_sisters`).
 
-Every limit can be changed while the run goes on, with `/research limits` and the same options.
+Change limits within the selected mode with `/research limits` and the same options.
 Each is read where it is used: the cards per node at once, the nodes at once from the next level
 of nodes, the depth and the node limit at the next reconciliation, follow-ups and revisions at
 each node's next decision. A limit is never set below what the graph already holds.
 
-`misaka usage --run RUN_ID` shows what a run spent, in tokens and money, by conversation (the
+`misaka usage --run RUN_ID` compares each stage's card estimates with ledger charges, including
+retries and expired reservations. Estimates are fixed at dispatch using completed cards in the same
+stage. Cards with unknown estimates stay outside the paired comparison. Remaining estimates cover
+current cards only.
+
+The command also shows what a run spent, in tokens and money, by conversation (the
 root's Last Order, each node, each card with its retries) and by model; `misaka usage` lists the
 recent runs, and `/research status` gives the total. Money is what the model catalogue prices
 each call at; a call to a model with no price there is counted apart.

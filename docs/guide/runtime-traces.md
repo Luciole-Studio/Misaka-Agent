@@ -24,6 +24,25 @@ For a card using local files and a restricted tool set, a successful completion 
 
 ## Read usage and retries
 
+With diagnostics enabled, `misaka trace show ID --json` includes `context_requests` for the observed Chat Completions path. Each row connects preparation, context-engine preflight, any committed checkpoint, the final SDK parameter shape, SDK submissions, observable HTTP attempts and the provider receipt by request ID. A preparation may end before any SDK or HTTP attempt. A committed checkpoint remains visible if a later notification fails.
+
+Parameter changes are compared locally against the referenced request from the same session lineage, route and purpose. The counts describe zero-based positions in the ordered messages, system messages and tool declarations. A normal tail append preserves the preceding messages. The tool counts distinguish a reordering of declarations, a change to their contents and an object-key spelling/order difference. A fresh process starts a new baseline. Navigation within a session marks the next comparison as a branch change. Only positions, counts and classifications are persisted. Use the provider receipt to determine reported cache reads.
+
+The changes list distinguishes a new objective, cleanup, a summary update, a branch or
+model change and a mutation by a payload callback. The objective entry ID points to the
+turn that supplied the task. A preparation-only record has zero submissions. A partial
+record can have an unknown submission count. Full parameter comparison currently covers
+OpenAI-compatible Chat Completions. The other adapters retain their own transport coverage.
+
+Each recorded LCM attempt includes the selected route, a total deadline and, where applicable,
+a streaming idle deadline. First-content latency starts with the call and ends on the first
+text, reasoning or tool delta. HTTP headers alone do not count. An attempt can time out after
+useful output arrives. The result describes the fallback level or deterministic truncation.
+These diagnostic events share the original request identities and do not add charges.
+For summaries produced outside a model request, look under the context_events key.
+
+The `usage.provider_confirmed` section totals complete, consistent provider receipts once per logical request. Independent LCM summaries have their own IDs, with the parent request when initiated during its preflight. Its per-request receipts support reconciling a research run with `misaka usage --run RUN_ID`, including role and purpose breakdowns. Estimated amounts are in USD using the configured model rates. The report lists the unpriced count, conflicting or missing receipts, and older session totals whose overlap cannot be verified.
+
 The OpenAI-compatible adapter and Codex SSE transport record HTTP client attempts. An attempt can fail before reaching the service. An observed count of zero is distinct from an unavailable transport count, such as a request completed over the Codex WebSocket. The usage summary counts complete reports, partial reports, missing reports, conflicting fields and refused requests separately. `reported_tokens` includes validated entries. Inspect the individual usage event for the provider fields, normalized numbers and validation issues. Reasoning tokens are a component of output.
 
 Research's budget summary is a snapshot of usage charged against the cap and current reservations. The expired-reservation figure is a portion of the charged total. `misaka usage --run RUN_ID` totals normalized session records. Use `misaka trace show RUN_ID` for validated Provider usage and counts of missing, partial or conflicting reports. New usage entries record their run when saved, including in a panel shared with ordinary chat. Older panel entries can be matched by request ID in the trace. The report labels any time-based estimate included in the total and shows entries with unresolved ownership separately. Native forks identify copied entries by their recorded seed boundary or legacy fork evidence. A separate unverified amount is shown when older fork records lack sufficient evidence.
@@ -51,8 +70,8 @@ the known HTTP status when the error body is unreadable. An HTTP 401 can trigger
 session's credential recovery even when the body gives no reason.
 
 For Codex over WebSocket, a mapped event, including `codex.rate_limits`, or an
-untyped event delivered to the raw-event hook stops SSE fallback within the same
-request. A `codex.rate_limits` notice can precede a cached response rejection. If the
+untyped event delivered to a raw-event listener stops SSE fallback for that WebSocket
+attempt. A `codex.rate_limits` notice can precede a cached response rejection. If the
 provider rejects a cached response ID before any other event has been delivered,
 Misaka can resend the complete input once without that ID.
 

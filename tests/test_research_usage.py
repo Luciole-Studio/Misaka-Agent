@@ -691,6 +691,41 @@ def test_usage_cli_distinguishes_transcript_totals_from_validated_provider_usage
         assert summary["reported_tokens"]["total"] == 50 and summary["conflicting"] == 1
 
 
+def test_run_reconciles_summary_receipts_without_charging_anonymous_checkpoint_again(spent_run):
+    con, run, _node, _card = spent_run
+    stamp = run["created_at"] * 1000 + 1500
+    session = Path(sessions.sessions_root()) / "research" / f"{run['id']}--root-lo" / "reconcile.jsonl"
+    main = _call("fixture", 650, 0, stamp)
+    main["message"]["requestId"] = "main"
+    _session(session, main, {"type": "compaction", "timestamp": "2026-01-01T00:00:00Z",
+                             "usage": _call("summary", 1000, 0, stamp)["message"]["usage"]})
+    def receipt(request, tokens, **fields):
+        normalized = {"input": tokens // 2, "output": tokens - tokens // 2, "cache_read": 0, "cache_write": 0,
+                      "total": tokens}
+        scope_event("provider_usage", request_id=request, status="reported", normalized=normalized, **fields)
+
+    with trace_scope(run["id"], True):
+        receipt("main", 650, purpose="main")
+        receipt("summary", 1000, purpose="lcm_summary", parent_request_id="main", estimated_cost_usd=0.002)
+        receipt("summary", 1000, purpose="lcm_summary", parent_request_id="main", estimated_cost_usd=0.002)
+        scope_event("model_started", request_id="aborted", auxiliary=True)
+        scope_event("http_attempt", request_id="aborted", attempt=1)
+        # This older request ID was accidentally shared by two different completions.
+        receipt("collision", 1000)
+        receipt("collision", 650)
+    with trace_scope("different-run", True):
+        receipt("foreign", 9999)
+    spent = usage.run_usage(con, run, include_provider=True)
+    result = spent["provider_confirmed"]
+    assert (result["requests"], result["tokens"], result["missing"], result["conflicting"]) == (2, 1650, 1, 1)
+    assert (result["priced_requests"], result["unpriced_requests"], result["estimated_cost_usd"]) == (1, 1, 0.002)
+    assert {role: info["tokens"] for role, info in result["by_purpose"].items()} == {"main": 650, "lcm_summary": 1000}
+    assert result["session_match"] == {"matched": 1, "different": 0, "confirmed_only": 1, "session_only": 0}
+    assert spent["session_without_request_id"]["summary_tokens"] == 1000
+    text = usage.report(con, run)
+    assert "2 requests, 1,650 tokens" in text and "1 summaries, 1,000 tokens" in text
+
+
 @pytest.mark.parametrize("unreadable", [False, True])
 def test_missing_prior_window_leaves_a_subtotal_and_separate_budget(spent_run, monkeypatch, unreadable):
     con, run, _child, _tid = spent_run
@@ -1075,3 +1110,16 @@ def test_root_lo_and_panel_window_merge_under_single_root_last_order_row(tmp_pat
     assert [row[-3:] for row in root_rows] == [["150", "tokens", "$0.01"]]
     for prefix in ("total", "p/big"):
         assert next(line for line in report if line.strip().startswith(prefix)).split()[-3:] == ["151", "tokens", "$0.01"]
+
+
+def test_research_contact_sessions_are_counted_without_private_history(spent_run):
+    con, run, _, _ = spent_run
+    before = usage.run_usage(con, run)["total"]
+    root = Path(sessions.sessions_root())
+    for folder, tokens in [(root / "research" / f"{run['id']}--contact-10032" / "acct", 42),
+                           (root / "10032" / "dm", 385),
+                           (root / "research" / "other--contact-10032" / "acct", 100)]:
+        _session(folder / "turn.jsonl", _call("small", tokens, 0.02, int(time.time() * 1000)))
+    after = usage.run_usage(con, run)["total"]
+    assert after["calls"] == before["calls"] + 1
+    assert after["tokens"] == before["tokens"] + 42

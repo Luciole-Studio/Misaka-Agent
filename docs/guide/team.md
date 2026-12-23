@@ -116,6 +116,24 @@ description and up to 10,000 characters of the current body; when the result car
 `next_offset`, pass that value back as the `offset` argument to read the next page.
 Put instructions for how the Sister herself should behave in `SOUL.md`.
 
+### Shared Sister cards
+
+Last Order and the other Sisters see a short routing card derived from `DESCRIBE.md`.
+By default, the card uses local extraction or a matching, previously verified cache.
+Choose a provider and model under `misaka setup model` to enable automatic refresh.
+Only `summary.model` selects this provider. A missing model keeps refresh local.
+
+In `misaka setup sisters`, decline adding another Sister and choose card management.
+Select an ID, choose whether its shared card may also use `SOUL.md`, and optionally
+refresh the card immediately. The setup screen shows the source files and provider.
+This permission is stored in the home's `summary.include_soul_for` list, empty by default.
+An allowed model receives the selected profile text. A direct request to view an individual
+profile can still read its current files. Active research keeps its phase's card stable
+while honoring revocation, removing a role, or loss of access immediately.
+
+On Windows, converting a GB18030 profile to UTF-8 keeps the displaced original in the
+same folder as `.<filename>.pre-utf8-<id>.bak`. The backup can contain private profile text.
+
 MCP servers are set in `mcp.json` files, in the `mcpServers` shape other MCP clients use. The home's
 `~/.misaka/mcp.json` holds the global servers, which every role connects. Each role also has her own
 in her folder -- Last Order's in `profiles/last_order/mcp.json`, a Sister's in

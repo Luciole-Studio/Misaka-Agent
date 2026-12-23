@@ -49,7 +49,7 @@ def test_old_run_defaults_without_rewriting_saved_limits(board, tmp_path):
 def test_slash_parser_preserves_question_and_both_caps(option):
     spec = research.parse_command(f"start 2 --parallel 1 {option} --followups 0 What's changed --parallel 9?")
     assert spec == {"action": "activate", "explicit": True, "question": "What's changed --parallel 9?",
-                    "limits": {"max_depth": 2, "parallel": 1, "sister_parallel": 8, "max_followups": 0,
+                    "limits": {"mode": "deep", "max_depth": 2, "parallel": 1, "sister_parallel": 8, "max_followups": 0,
                                "max_revisions": 2, "max_nodes": 30}}
 
 
@@ -84,7 +84,7 @@ async def test_chat_saves_and_displays_sister_limit(board, tmp_path, monkeypatch
     async def custom(factory):
         component = factory(None, None, None, lambda result: None)
         questions.extend(component.questions)
-        return {"answers": {research._DEPTH_QUESTION: "2", research._PARALLEL_QUESTION: "1",
+        return {"answers": {research._MODE_QUESTION: "Deep", research._DEPTH_QUESTION: "2", research._PARALLEL_QUESTION: "1",
                             research._SISTER_PARALLEL_QUESTION: "8", research._ROUNDS_QUESTION: "0"}}
 
     monkeypatch.setattr(workflow, "run", drive)
@@ -115,10 +115,11 @@ async def test_chat_saves_and_displays_sister_limit(board, tmp_path, monkeypatch
         await asyncio.sleep(0)
         assert len(driven) == 1
         assert runs.limits(driven[0]) == {"max_depth": 2, "parallel": 1, "sister_parallel": 8, "max_followups": 0,
-                                         "max_revisions": 2, "max_nodes": 30, "plan_approval": True}
+                                         "max_revisions": 2, "max_nodes": 30, "plan_approval": True, "mode": "deep"}
         assert "LO parallelism 1 | Sister cards per LO 8" in research._status(board, driven[0]["id"], str(tmp_path))
         if entry == "picker":
-            assert len(questions) == 9
+            assert len(questions) == 10
+            assert questions[0]["question"] == research._MODE_QUESTION
             question = next(q for q in questions if q["question"] == research._SISTER_PARALLEL_QUESTION)
             assert [o["label"] for o in question["options"]] == ["4", "1", "8"]
     finally:
@@ -240,8 +241,8 @@ async def test_sister_width_keeps_global_admission_and_dependencies(board, tmp_p
 
 
 @pytest.mark.parametrize("text,depth,question", [
-    ("1968 student movements in Japan", research.runs.DEFAULT_LIMITS["max_depth"], "1968 student movements in Japan"),
-    ("3 main causes of the Meiji Restoration", research.runs.DEFAULT_LIMITS["max_depth"],
+    ("1968 student movements in Japan", 0, "1968 student movements in Japan"),
+    ("3 main causes of the Meiji Restoration", 0,
      "3 main causes of the Meiji Restoration"),
     ("2", 2, ""),
     ("4 --parallel 2 Why did it fail?", 4, "Why did it fail?"),

@@ -441,6 +441,20 @@ async def test_a_run_that_ends_in_an_error_fails_the_attempt_instead_of_holding_
     assert "Not a MISAKA LCM cache" in (tasks.latest_payload(con, tid, "failed") or "")
 
 
+async def test_terminated_truncated_calls_do_not_trigger_new_prompts_or_dispatch(tmp_path, monkeypatch, request):
+    con, tid, _out = _board(tmp_path, request)
+    part = _part(monkeypatch, con, tid)
+    await part.agent_end({"type": "agent_end", "toolBatchTerminated": True, "messages": [
+        {"role": "assistant", "stopReason": "length", "content": [
+            {"type": "toolCall", "id": "cut", "name": "misaka_card_complete", "arguments": {}}]},
+        {"role": "toolResult", "toolCallId": "cut", "isError": True}]})
+    await part.agent_settled()
+    assert not [m for m, _ in part.session.moments.sent if m["customType"] == "submission-incomplete"]
+    assert tasks.get(con, tid)["status"] == "failed"
+    assert "repeated_truncation" in tasks.latest_payload(con, tid, "gave_up")
+    assert not tasks.latest_payload(con, tid, "retry_scheduled")
+
+
 async def test_a_cut_reply_gets_one_more_turn_and_a_second_cut_fails_the_attempt(tmp_path, monkeypatch, request):
     con, tid, _out = _board(tmp_path, request)
     part = _part(monkeypatch, con, tid)
@@ -579,3 +593,59 @@ async def test_a_background_agent_still_out_keeps_the_card_running(tmp_path, mon
         await asyncio.sleep(0)
     assert not part._idle_watch.done() and tasks.get(con, tid)["status"] == "running"
     await part.session_shutdown()
+
+
+def test_card_evidence_preserves_line_ranges_when_resolving_a_collected_output(tmp_path, request):
+    import hashlib
+    from pathlib import Path
+
+    from misaka.core.network import worker
+    from misaka.core.research import runs
+
+    con, tid, _ = _board(tmp_path, request)
+    run = runs.create(con, workspace=str(tmp_path), question="Compare the years.")
+    runs.link_task(con, run["id"], tid, kind="research", node=runs.root(con, run["id"]), local_id="comparison")
+    output = Path(tasks.get(con, tid)["output_dir"])
+    output.mkdir(parents=True, exist_ok=True)
+    article = output / "two-period-comparison.md"
+    article.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    raw = tmp_path / "sources" / "data.txt"
+    raw.parent.mkdir(exist_ok=True)
+    raw.write_text("Input", encoding="utf-8")
+    claims = ["two-period-comparison.md#L1,L3", "sources/data.txt#L1", "../other.md#L1"]
+    tasks.add_event(con, tid, "card_evidence", {"findings":[{"text":"count","source_file":s} for s in claims]},
+                    generation=1, claim_lock="lock1")
+    result = worker.build_submission(con, tasks.get(con, tid), "Ready")
+    ref = article.relative_to(tmp_path).as_posix()
+    assert [f["source_file"] for f in result["findings"]] == [ref+"#L1,L3", *claims[1:]]
+    assert result["evidence_digests"][ref+"#L1,L3"] == hashlib.sha256(article.read_bytes()).hexdigest()
+    assert result["evidence_digests"]["sources/data.txt#L1"] == hashlib.sha256(raw.read_bytes()).hexdigest()
+    assert result["evidence_digests"]["../other.md#L1"] == ""
+    assert result["artifacts"].count(ref) == 1
+    assert not any("#L" in item or item == "sources/data.txt" for item in result["artifacts"])
+
+
+async def test_compacted_research_card_remembers_completed_work_without_triggering_another_turn(
+    tmp_path, request, monkeypatch
+):
+    from misaka.core.research.progress import Progress
+
+    con, tid, _ = _board(tmp_path, request)
+    part = _part(monkeypatch, con, tid)
+    old, _ = todo.add(con, tid, "Saved original")
+    todo.mark(con, tid, old, "done")
+    pending, _ = todo.add(con, tid, "Check its date")
+    await part.session_compact({})
+    assert part.session.moments.sent == []
+    part._progress = Progress()
+    await part.session_compact({"willRetry":True})
+    assert part.session.moments.sent == []
+    await part.session_compact({"willRetry":False})
+    await part.session_compact({"willRetry":False})
+    [(note,opts)] = part.session.moments.sent
+    assert old in note["content"] and pending in note["content"] and "misaka_todo_list" in note["content"]
+    assert len(note["content"]) < 1150 and opts == {"deliverAs":"steer","triggerTurn":False}
+    todo.add(con,tid,"One new question")
+    con.execute("UPDATE tasks SET claim_lock='different' WHERE id=?", (tid,))
+    await part.session_compact({})
+    assert len(part.session.moments.sent)==1

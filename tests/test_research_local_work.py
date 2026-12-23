@@ -327,3 +327,37 @@ def test_project_file_blocks_git_inside_symlinked_workspace(directory_alias):
 
     assert doc_workspace.project_file(str(link_ws / ".git" / "config"), str(link_ws)) is None
     assert doc_workspace.project_file(str(link_ws / "notes.txt"), str(link_ws)) == str(real_ws / "notes.txt")
+
+
+async def test_bounded_read_only_renders_the_declared_pdf_text_layer(tmp_path, monkeypatch):
+    from misaka.core.documents import index
+    from misaka.core.tools.read import createReadToolDefinition
+
+    pdf = tmp_path / "访谈.pdf"
+    pdf.write_bytes(b"%PDF-1.4\ncompressed")
+    neighbour = pdf.with_suffix(".txt")
+    neighbour.write_text("Do not read a sidecar", encoding="utf8")
+    scope = worker.CardFileScope((str(pdf.resolve()),), str(tmp_path / "out.md"), ("read", "write"))
+    guard = home_guard.HomeGuard("card", str(tmp_path), guard_paths=True, card_file_scope=scope)
+    calls = []
+
+    def pages(path):
+        calls.append(path)
+        return ["Interview on page one", "Second speaker"] if len(calls) == 1 else []
+
+    monkeypatch.setattr(index, "_pdf_text_layer", pages)
+    options = {}
+    guard.configure_tool_options(options)
+    read = createReadToolDefinition(str(tmp_path), options["read"])
+    result = await read.execute("read", {"path":str(pdf)})
+    assert "[PDF page 1]" in result.content[0].text and "Second speaker" in result.content[0].text
+    assert "compressed" not in result.content[0].text
+    assert "sidecar" not in result.content[0].text
+    again = await read.execute("next", {"path":str(pdf),"offset":3,"limit":2})
+    assert "[PDF page 2]" in again.content[0].text and len(calls) == 1
+    with pytest.raises(ValueError, match="declared"):
+        await read.execute("side", {"path":str(neighbour)})
+    pdf.write_bytes(b"%PDF-1.4\nchanged")
+    with pytest.raises(ValueError, match="text layer"):
+        await read.execute("changed", {"path":str(pdf)})
+    assert len(calls) == 2

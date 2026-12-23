@@ -78,7 +78,7 @@ async def chat(board, tmp_path, monkeypatch):
 
     async def custom(factory):
         component = factory(None, None, None, lambda result: None)
-        state.questions[:] = component.questions
+        state.questions.extend(component.questions)
         return state.result
 
     monkeypatch.setattr(cards, "init_project", init_project)
@@ -111,9 +111,7 @@ async def test_chat_mode_survives_pending_and_startup_retry(chat, board, tmp_pat
     await chat.command(raw, chat.ctx)
     if entry not in {"pending", "direct"}:
         assert [q["question"] for q in chat.questions] == [
-            research._DEPTH_QUESTION, research._PARALLEL_QUESTION,
-            research._SISTER_PARALLEL_QUESTION, research._ROUNDS_QUESTION, research._REVISIONS_QUESTION,
-            research._NODES_QUESTION, research._APPROVAL_QUESTION, research._THRESHOLD_QUESTION,
+            research._MODE_QUESTION, research._APPROVAL_QUESTION, research._THRESHOLD_QUESTION,
             research._OUTPUT_QUESTION]
         expected_labels = ["Require approval", "Automatic"] if default else ["Automatic", "Require approval"]
         approval = next(q for q in chat.questions if q["question"] == research._APPROVAL_QUESTION)

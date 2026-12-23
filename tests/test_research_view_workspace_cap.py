@@ -43,5 +43,6 @@ async def test_a_huge_index_is_cut_at_the_cap_with_a_narrowing_note(view, monkey
 async def test_a_small_index_passes_through_untouched(view, monkeypatch):
     monkeypatch.setattr(workspace_index, "render", lambda tree: "PROJECT.md\n  cards/t_1.md\n")
     text, details = await view.call(view="workspace", run_id=view.run["id"])
-    assert details == {"truncated": False, "total_lines": 2}
+    assert details["truncated"] is False and details["total_lines"] == 2
+    assert details["version"] and details["next_cursor"] is None
     assert "PROJECT.md\n  cards/t_1.md" in text and "limit reached" not in text

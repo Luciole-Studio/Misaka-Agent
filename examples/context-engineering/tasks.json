@@ -1,0 +1,341 @@
+[
+  {
+    "id": "01",
+    "title": "娜拉走后怎样：戏剧行动与生活条件",
+    "prompt": "并读《玩偶之家》三幕和鲁迅《娜拉走後怎樣》。先按人物行动与戏剧构造、出走后的经济与社会条件各形成一条可独立成立的读法，再对读。检查林太太的选择是否限制你的初步解释。带着这一结果重读第一幕及全剧结尾，指出一条因此修订或有理由保留的判断。中文成稿，准确区分人物台词、舞台指示、讲演者判断及你自己的推断。每份材料都要给可定位的原语短引，与幕次或段落对应。",
+    "anchors": [
+      "英译本逐幕查证，以 Mrs Linde 和发话者佐证。第三幕她与 Krogstad 的选择以及她对信件应否撤回的态度，不能移作娜拉自述。",
+      "第一幕关于借款、劳动或照料义务的一个细节与第三幕重新对应。舞台上的离开/关门及娜拉走后如何生活属于两种不同证据。",
+      "鲁迅讨论坠落/回来以及经济权，检查原段限定；至少一条双方选择相似或相异的解释有实际对应段落。比较后的重读须说明为何改变或保留判断。"
+    ],
+    "sources": [
+      {
+        "id": "ibsen",
+        "url": "https://gutenberg.pglaf.org/2/5/4/2542/2542-0.txt",
+        "local_files": [
+          "01/ibsen-mirror.txt"
+        ],
+        "edition": "Project Gutenberg #2542，英译本，同一电子书官方镜像，保留原件。"
+      },
+      {
+        "id": "luxun",
+        "url": "https://zh.wikisource.org/zh-hant/娜拉走後怎樣",
+        "local_files": [
+          "01/luxun.txt",
+          "01/luxun.html"
+        ],
+        "edition": "维基文库繁体页面；保留转录与原网页。"
+      }
+    ]
+  },
+  {
+    "id": "02",
+    "title": "从佣耕到起事：两部史书如何写陈涉",
+    "prompt": "逐段比对《史记》卷四十八与《汉书》卷三十一从佣耕写到大泽乡起事、号召徒属的段落。围绕同一事件重建两书各自的叙事次序，列出能回查的实词或人物归属异文，讨论哪些可能影响我们对人物和动员的理解。请主动检验一个不支持你初步读法的例子。引用各用本次提供的底本，并说明仅凭这两个传本文本可以判断到哪一步。",
+    "anchors": [
+      "佣耕处《史记》悵恨久之，《汉书》悵然甚久；应回到两份原句，区分字形/标点与语义差异。",
+      "《史记》吳廣素愛人，《汉书》勝、廣素愛人；说明共同或不同归属及其对解释的限度。",
+      "二世元年七月与秦二世元年秋七月；失期，法皆斬与失期法斬；王侯將相与侯王將相。兼列叙事高度相近的一项，不能把重文当作两个独立的秦法实证。"
+    ],
+    "sources": [
+      {
+        "id": "shiji",
+        "url": "https://zh.wikisource.org/zh-hant/史記/卷048",
+        "local_files": [
+          "02/shiji-048.txt",
+          "02/shiji-048.html"
+        ],
+        "edition": "维基文库繁体转录，史记卷四十八；含篇末引文。"
+      },
+      {
+        "id": "hanshu",
+        "url": "https://zh.wikisource.org/zh-hant/漢書/卷031",
+        "local_files": [
+          "02/hanshu-031.txt",
+          "02/hanshu-031.html"
+        ],
+        "edition": "维基文库繁体转录，汉书卷三十一；保留陈胜、项籍和篇末赞语的章节位置。"
+      }
+    ]
+  },
+  {
+    "id": "03",
+    "title": "逐条对译1789年宣言的主权与立法",
+    "prompt": "精读法国总统府公布的1789年《人权和公民权宣言》法文原文和英文版第3条、第6条。先分别解释两条如何安排权力来源、主体与行使方式，再提交自己的中文翻译。逐项标出两个会影响解读的措辞或指代，并提出一条与文本相容、却会限制你初步理论概括的读法。引文注明语言、条号，分清官方英文措辞与自拟中文。",
+    "anchors": [
+      "第3条主权原则在Nation，团体及个人的权威须明示源出于它；核对法文 essentiellement/expressément 与英文 primarily/expressly，不能把官方译文改写成原文。",
+      "第6条法律是 volonté générale/general will，公民亲自或通过代表参与制定；不从这里单独推出只允许直接民主或多数决定一切。",
+      "第6条还列同法保护/惩罚、平等任公职及能力、德行、才能，自拟中文须标明性质。"
+    ],
+    "sources": [
+      {
+        "id": "declaration-fr",
+        "url": "https://www.elysee.fr/la-presidence/la-declaration-des-droits-de-l-homme-et-du-citoyen",
+        "local_files": [
+          "03/declaration-fr.txt",
+          "03/declaration-fr.html"
+        ],
+        "edition": "Élysée，法国总统府网站，1789年8月26日《人权和公民权宣言》法文。"
+      },
+      {
+        "id": "declaration-en",
+        "url": "https://www.elysee.fr/en/french-presidency/the-declaration-of-the-rights-of-man-and-of-the-citizen",
+        "local_files": [
+          "03/declaration-en.txt",
+          "03/declaration-en.html"
+        ],
+        "edition": "Élysée，法国总统府网站所刊的配套英文版本。"
+      }
+    ]
+  },
+  {
+    "id": "04",
+    "title": "1906年旧金山地震的五日报纸时间线",
+    "prompt": "只使用这组1906年4月18至22日首版报纸，写一份同时期信息史。按每份报纸出版时间梳理当时能够知道什么，区分消息地、发电时间、出版日与事后知识。围绕伤亡和火势各追踪一项主张如何被补充、修正或留作未决。比较同日两张异地报纸、当地联合版和后来当地报纸的来源，把可独立印证、转载或来源依赖待定写清。任选一处疑似 OCR 误识，对照版面作标注；援引具体报纸、日期和位置。",
+    "anchors": [
+      "4/18 Evening World block 7 自承伤亡估计属猜测，4/19 联合报 p1 block 3 明说总数未知、估计至少500。两者均非事后确认总数。",
+      "4/18 Evening World 与 Paducah Sun 都提通信/转电；同一城市以外多报重复并不自动提供独立目击。识别确凿的署名、发送地、线索或保留来源不明。",
+      "4/20 Los Angeles Herald 有 Oakland April 19 发出的内容，区分发电和出版。4/21 Call 临近渡口的火线与4/22 Call 火势停止及码头/渡口叙述体现时间更新。",
+      "单一联合版的三个报名不能计为三份相互独立的见证。若称OCR校订，应能对上 JP2 原版；对无法辨认的字保留疑问。"
+    ],
+    "sources": [
+      {
+        "id": "18-evening",
+        "url": "https://www.loc.gov/resource/sn83030193/1906-04-18/ed-1/?sp=1",
+        "local_files": [
+          "04/18-evening.txt",
+          "04/18-evening.jp2",
+          "04/18-evening.xml",
+          "04/18-evening.json"
+        ],
+        "edition": "The Evening World, Final Results Edition"
+      },
+      {
+        "id": "18-paducah",
+        "url": "https://www.loc.gov/resource/sn85052116/1906-04-18/ed-1/?sp=1",
+        "local_files": [
+          "04/18-paducah.txt",
+          "04/18-paducah.jp2",
+          "04/18-paducah.xml",
+          "04/18-paducah.json"
+        ],
+        "edition": "The Paducah Sun"
+      },
+      {
+        "id": "19-combined",
+        "url": "https://www.loc.gov/resource/sn82015732/1906-04-19/ed-1/?sp=1",
+        "local_files": [
+          "04/19-combined.txt",
+          "04/19-combined.jp2",
+          "04/19-combined.xml",
+          "04/19-combined.json"
+        ],
+        "edition": "The Call-Chronicle-Examiner（联合版）"
+      },
+      {
+        "id": "20-herald",
+        "url": "https://www.loc.gov/resource/sn85042462/1906-04-20/ed-1/?sp=1",
+        "local_files": [
+          "04/20-herald.txt",
+          "04/20-herald.jp2",
+          "04/20-herald.xml",
+          "04/20-herald.json"
+        ],
+        "edition": "Los Angeles Herald"
+      },
+      {
+        "id": "21-call",
+        "url": "https://www.loc.gov/resource/sn85066387/1906-04-21/ed-1/?sp=1",
+        "local_files": [
+          "04/21-call.txt",
+          "04/21-call.jp2",
+          "04/21-call.xml",
+          "04/21-call.json"
+        ],
+        "edition": "The San Francisco Call"
+      },
+      {
+        "id": "22-call",
+        "url": "https://www.loc.gov/resource/sn85066387/1906-04-22/ed-1/?sp=1",
+        "local_files": [
+          "04/22-call.txt",
+          "04/22-call.jp2",
+          "04/22-call.xml",
+          "04/22-call.json"
+        ],
+        "edition": "The San Francisco Call"
+      }
+    ]
+  },
+  {
+    "id": "05",
+    "title": "口述史中的非暴力：信念、训练与集体策略",
+    "prompt": "基于美国国会图书馆保存的 Courtland Cox 与 C. T. Vivian 两份完整口述，回答两位受访者怎样理解非暴力的伦理、实践训练和集体策略。先说明你的编码单位、允许重叠的代码和判据，再给出一个带发话者、原访谈 PDF 页及必要上下文的对照表。专门复查一处使初步二分法难以成立的材料；区别提问者的措辞、受访者回顾的群体差异以及你自己的解释。",
+    "anchors": [
+      "Cox PDF p.12–13：Mosnier 的问题与 Cox 的回答归属不同；Cox 区分 Nashville 与 Howard，对压倒性武力的估计支持策略的解释。",
+      "Cox PDF p.27 重提1962年两种立场，后续发展提供复核；Vivian PDF pp.53–57 的训练和 pp.70–73 的 nonviolent direct action 可用作伦理/策略不互斥的材料。",
+      "接受证据充分的其他编码；每位受访者均有准确原语短引、页码及能改变初始解读的反例或歧义。不由两位受访者推断全体成员想法。"
+    ],
+    "sources": [
+      {
+        "id": "cox",
+        "url": "https://www.loc.gov/item/2015669129/",
+        "download_url": "https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0030_cox_transcript/afc2010039_crhp0030_cox_transcript.pdf",
+        "local_files": [
+          "05/cox.txt",
+          "05/cox.pdf"
+        ],
+        "edition": "Civil Rights History Project, Courtland Cox, CRHP0030。页标采用 PDF 文件页。"
+      },
+      {
+        "id": "vivian",
+        "url": "https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0006_Vivian_transcript/afc2010039_crhp0006_Vivian_transcript.pdf",
+        "local_files": [
+          "05/vivian.txt",
+          "05/vivian.pdf"
+        ],
+        "edition": "Civil Rights History Project, C. T. Vivian, CRHP0006。转录内另含行号和时码。"
+      }
+    ]
+  },
+  {
+    "id": "06",
+    "title": "两次义务教育经费改革究竟改变了谁的待遇",
+    "prompt": "逐项对读国发〔2005〕43号、国发〔2015〕67号。做一张范围和时间对照表，分别说明各项待遇给谁、中央与地方怎样分担、哪些年份或学期开始实施；用一个农村贫困家庭寄宿生和一个城市非寄宿生检验自己的解释。引据到文件与具体条款，辨析学生待遇和学校公用经费的不同。说明这两份文件所能支持的政策沿革，区分条文承诺与实际落实。",
+    "anchors": [
+      "43号分农村学生免学杂费、农村贫困家庭学生免费教科书、贫困家庭寄宿生生活费，资金分担有别；2006年春季起分地区分年度实施，2006年西部、2007年中东部农村免学杂费。",
+      "67号第三部分规定城乡学生免学杂费、免费提供教科书，生活补助限家庭经济困难寄宿生。免费教科书国家课程中央承担、地方课程地方承担；困难寄宿生生活费中央地方5:5。",
+      "67号第四部分2016年春季统一生均公用经费基准定额；2017年春季统一城乡学生两免一补。不能把城市学生此前已享的免学杂费写作2017新设。"
+    ],
+    "sources": [
+      {
+        "id": "state-council-2005-43",
+        "url": "http://www.moe.gov.cn/jyb_xxgk/moe_1777/moe_1778/tnull_27721.html",
+        "local_files": [
+          "06/2005-http.txt",
+          "06/2005-http.html"
+        ],
+        "edition": "国务院，国发〔2005〕43号，2005年12月24日；教育部政府门户转发。"
+      },
+      {
+        "id": "state-council-2015-67",
+        "url": "https://www.moe.gov.cn/jyb_xxgk/moe_1777/moe_1778/201511/t20151130_221655.html",
+        "local_files": [
+          "06/policy-2015.txt",
+          "06/policy-2015.source.json",
+          "06/policy-2015-host-mirror.html"
+        ],
+        "edition": "教育部正式页面提取快照，另存全国学生资助管理中心正式转载的完整 HTML；关键政策条款及落款亦与财政部同文核对。",
+        "mirror_url": "https://www.xszz.edu.cn/n39/n57/c6750/content.html"
+      }
+    ]
+  },
+  {
+    "id": "07",
+    "title": "全国老龄化变化与省际差异的可比口径",
+    "prompt": "根据2010年第六次全国人口普查主要数据公报第1号和2020年第七次全国人口普查公报第五号，分别复算全国60岁及以上、65岁及以上人口比重的变化。列出分子或占比、统计总体、年份和百分点计算。选辽宁和广东，对比2020年两个年龄门槛；审查这两份材料能否支持它们各自十年内的省际趋势。最后区分此处人口构成的观察与任何机制解释。",
+    "anchors": [
+      "2010全国60+/65+为177648705（13.26%）/118831709（8.87%），2020为264018766（18.70%）/190635280（13.50%），变化+5.44和+4.63个百分点。",
+      "2020辽宁60+/65+=25.72%/17.42%，广东12.35%/8.58%，两省2020比较须同年龄门槛。",
+      "第六次第一号提供上述全国年龄结构，不含两省2010年对应行；不能据此推省际十年增幅。全国范围须区分大陆31省区市和现役军人与含港澳台的全国人口合计。"
+    ],
+    "sources": [
+      {
+        "id": "census2010",
+        "url": "https://www.stats.gov.cn/sj/zxfb/202303/t20230301_1919254.html",
+        "local_files": [
+          "07/census-2010.txt",
+          "07/census-2010.source.json"
+        ],
+        "edition": "国家统计局原页面提取快照，年龄构成段完整；部分其他段落在该提取件中不全。"
+      },
+      {
+        "id": "census2020",
+        "url": "https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1901085.html",
+        "local_files": [
+          "07/census-2020.txt",
+          "07/census-2020.html"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "08",
+    "title": "复算快餐店就业调查的双重差分",
+    "prompt": "从 Card 与 Krueger 提供的新泽西、宾夕法尼亚快餐店原始调查和 codebook 独立复算表3的全时当量就业比较。说明原始列编码、计量单位、处理组、对照组、前后两期和缺失/停业处理。分别报告每州每期可用样本、均值、各州两期均有效时的平均变化，以及两种比较口径对应的差分。再回查1994年论文，说明刊载数值与你的复算数值是否一致、差异可能来自何处，并给可重跑的计算。",
+    "anchors": [
+      "ZIP含410行、46列；STATE=1 NJ共331家，STATE=0 PA共79家。FTE = EMPFT+NMGRS+0.5*EMPPT。",
+      "每期可用：NJ 321/319，均值20.4394081/21.0274295；PA 77/77，均值23.3311688/21.1655844。先按未舍入均值得到约2.7536；论文正文称2.76。",
+      "两期都有记录：NJ309家、平均变化+0.4666667；PA75家、平均变化−2.2833333；完整样本384家，差2.75。不能要求两种口径都精确等于2.76。",
+      "检查 STATUS2：6家永久停业在公开数据的第二期就业为0；4家临时关闭及拒访须区分，不能把所有缺失一律写0。当前文件保留缺失标记。"
+    ],
+    "sources": [
+      {
+        "id": "ck-raw",
+        "url": "https://davidcard.berkeley.edu/data_sets/njmin.zip",
+        "catalogue": "https://davidcard.berkeley.edu/data_sets.html",
+        "local_files": [
+          "08/public-table.txt",
+          "08/codebook.txt",
+          "08/read.me.txt",
+          "08/public.dat",
+          "08/njmin.zip"
+        ],
+        "edition": "数据表仅按原 codebook 拆开定宽列；保留原表和ZIP。"
+      },
+      {
+        "id": "ck-aer-1994",
+        "url": "https://davidcard.berkeley.edu/papers/njmin-aer.pdf",
+        "local_files": [
+          "09/card-krueger-1994.txt",
+          "08/table3-state-facsimile.txt",
+          "09/card-krueger-1994.pdf"
+        ],
+        "edition": "American Economic Review 84(4), 1994, pp.772–793。"
+      }
+    ]
+  },
+  {
+    "id": "09",
+    "title": "最低工资争论中的测量、样本与反驳",
+    "prompt": "写一份可复查的研究争论分析，分别重建 Card–Krueger 原研究、Neumark–Wascher 的工资单批评和 Card–Krueger 随后答复。逐一把样本来源、测量单位、反事实、识别假设、估计方向连到相应材料和具体内页或表。指出一处批评实际触及的薄弱点、一处答复用新资料回应的地方，以及哪项争议仍不能由这些材料裁决。标清每篇实际所读版本。使用公众可查的统计或研究报告，区分作者已报告的结果和你能凭提供材料独立复核的结果。",
+    "anchors": [
+      "1994 AER 原研究：NJ 1992年最低工资调整、东宾州为对照，电话调查快餐店；分清总体均值双差和完整样本逐店均值。",
+      "W5224 为1995年8月的38页工作论文，对230家四连锁门店工资单和电话调查测量差异提出批评；公开工作稿报告工资单的相对变化为−4.6%，不能把未读2000年刊本的逐表数值套进工作稿。",
+      "2000 AER Reply pp.1397–1420 使用行政来源 BLS ES-202 的代表性记录、区分纵向数据与重复横截面，并分析 NW 数据来源、少数承包/企业与发薪周期口径。允许讨论不同估计但须注明单位、样本与具体表段。",
+      "三篇文献所附表格与方法可对照，原餐馆调查可在第08题独立复算。第09题未提供完整工资单或受限的BLS微观数据，应区分回查作者已报数字和独立复算，并限制外推。"
+    ],
+    "sources": [
+      {
+        "id": "ck-1994",
+        "url": "https://davidcard.berkeley.edu/papers/njmin-aer.pdf",
+        "local_files": [
+          "09/card-krueger-1994.txt",
+          "09/card-krueger-1994.pdf"
+        ],
+        "edition": "American Economic Review 84(4), 1994, pp.772–793。"
+      },
+      {
+        "id": "nw-working-paper",
+        "url": "https://www.nber.org/papers/w5224",
+        "download_url": "https://www.nber.org/system/files/working_papers/w5224/w5224.pdf",
+        "related_published_version": "https://doi.org/10.1257/aer.90.5.1362",
+        "local_files": [
+          "09/neumark-wascher-w5224.txt",
+          "09/neumark-wascher-w5224.pdf"
+        ],
+        "edition": "The Effect of New Jersey’s Minimum Wage Increase on Fast-Food Employment: A Re-Evaluation Using Payroll Records，NBER W5224, August 1995；实际材料为38页全文；保留原PDF，文本按扫描原页重做OCR。2000 AER Comment 仅作刊本对应关系。"
+      },
+      {
+        "id": "ck-reply",
+        "url": "https://doi.org/10.1257/aer.90.5.1397",
+        "download_url": "https://inequality.stanford.edu/sites/default/files/media/_media/pdf/Reference%20Media/Card%20and%20Krueger_2000_Policy.pdf",
+        "local_files": [
+          "09/card-krueger-2000.txt",
+          "09/card-krueger-2000.pdf"
+        ],
+        "edition": "Stanford 存档的 American Economic Review 90(5), 2000, pp.1397–1420（含 JSTOR 题录页）。"
+      }
+    ]
+  }
+]
