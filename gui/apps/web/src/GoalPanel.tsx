@@ -95,6 +95,7 @@ export function GoalPanel({
   goalCloseout = false,
   command,
   initialId,
+  initialSourceIds,
 }: {
   w: string
   docs: Material[]
@@ -108,6 +109,7 @@ export function GoalPanel({
   goalCloseout?: boolean
   command?: string
   initialId?: string
+  initialSourceIds?: string[]
 }) {
   const { STATUS_LABELS, ACTION_LABELS, ACTION_CONFIRM_DESCRIPTIONS } = labels()
   const endpoint = '/goals?workspaceId=' + url(w)
@@ -402,6 +404,137 @@ export function GoalPanel({
       await list.refetch()
     } catch (e) {
       classifyMutationError(e)
+    } finally {
+      submittingRef.current = false
+      setBusy(false)
+    }
+  }
+
+  const quickStartSelections = useMemo<Record<string, PageSelection>>(() => {
+    const blockedSet = new Set(blocked)
+    const eligible = docs.filter((d) => !blockedSet.has(d.id) && !!d.sourceVersion?.trim())
+    const preferred = initialSourceIds?.length
+      ? eligible.filter((d) => initialSourceIds.includes(d.id))
+      : eligible
+    const chosen = preferred.length ? preferred : eligible
+    const out: Record<string, PageSelection> = {}
+    for (const d of docs) {
+      const selected = chosen.some((item) => item.id === d.id)
+      const total = Math.max(1, d.pages || 1)
+      out[d.id] = {
+        selected,
+        sourceVersion: d.sourceVersion?.trim() || '',
+        first: '1',
+        last: String(total),
+      }
+    }
+    return out
+  }, [docs, blocked, initialSourceIds])
+
+  const quickStartScope = useMemo(
+    () =>
+      validateAndBuildGoalScope({
+        docs,
+        blocked,
+        selections: quickStartSelections,
+        mode: 'standard',
+        allowSupplement: true,
+        setup,
+        members: [],
+        engine: '',
+        memberFirstSourceIds: [],
+      }),
+    [docs, blocked, quickStartSelections, setup],
+  )
+
+  const quickStartBudget = useMemo(
+    () => validateGoalBudget(budgetCapText, reserveText, 0),
+    [budgetCapText, reserveText],
+  )
+
+  const quickStartMaterialCount = useMemo(
+    () => Object.values(quickStartSelections).filter((s) => s.selected).length,
+    [quickStartSelections],
+  )
+
+  const canQuickStart =
+    !!quickStartScope.scope &&
+    quickStartBudget.issues.length === 0 &&
+    quickStartBudget.budgetCap > quickStartBudget.closeoutReserve &&
+    !busy &&
+    online &&
+    !unknownOutcome &&
+    objective.trim().length > 0
+
+  async function submitCreateAndStart() {
+    if (submittingRef.current || busy || unknownOutcome) return
+    const trimmedObjective = objective.trim()
+    const acceptance = parseAcceptanceLines(acceptanceText)
+    const requiredAnswers = parseAcceptanceLines(requiredText)
+    if (credentialInDraft(trimmedObjective) || acceptance.some((line) => credentialInDraft(line))) {
+      setErrorText(tr('目标文本不能包含密钥或令牌。'))
+      return
+    }
+    if (!trimmedObjective) {
+      setErrorText(tr('请填写目标内容。'))
+      return
+    }
+    if (quickStartBudget.issues.length) {
+      setErrorText(quickStartBudget.issues.map((m) => tr(m)).join(' '))
+      return
+    }
+    if (!quickStartScope.scope) {
+      setErrorText(quickStartScope.issues.map((m) => tr(m)).join(' '))
+      return
+    }
+    submittingRef.current = true
+    setBusy(true)
+    setErrorText('')
+    setStatusText('')
+    let created: Goal | null = null
+    try {
+      created = await api.post<Goal>('/goals', {
+        workspaceId: w,
+        requestId: id(),
+        objective: trimmedObjective,
+        acceptance,
+        ...(requiredAnswers.length ? { requiredAnswers } : {}),
+        budgetCap: quickStartBudget.budgetCap,
+        closeoutReserve: quickStartBudget.closeoutReserve,
+      })
+      setSelectedId(created.id)
+      const fingerprints =
+        bindRecipients && setup.modelCapabilities
+          ? Object.fromEntries(
+              quickStartScope.scope.models
+                .map((ref) => [ref, setup.modelCapabilities?.[ref]?.fingerprint ?? ''])
+                .filter((entry): entry is [string, string] => entry[1].length === 64),
+            )
+          : undefined
+      await api.post<Goal>('/goals/' + url(created.id) + '/commands', {
+        action: 'confirm',
+        requestId: id(),
+        expectedVersion: created.version,
+        expectedAuthVersion: created.authVersion,
+        authScope: {
+          ...quickStartScope.scope,
+          ...(fingerprints && Object.keys(fingerprints).length === quickStartScope.scope.models.length
+            ? { modelFingerprints: fingerprints }
+            : {}),
+          allowSupplement: true,
+        },
+        budgetCap: quickStartBudget.budgetCap,
+        closeoutReserve: quickStartBudget.closeoutReserve,
+      })
+      setMode('view')
+      setStatusText(tr('已确认授权并更新目标状态。'))
+      await list.refetch()
+    } catch (e) {
+      if (created) {
+        openConfirm(created)
+      }
+      classifyMutationError(e)
+      await list.refetch()
     } finally {
       submittingRef.current = false
       setBusy(false)
@@ -781,13 +914,31 @@ export function GoalPanel({
                 />
               </label>
             </details>
+            {quickStartScope.scope && (
+              <p className="hint">
+                {tr('将自动使用当前项目 {count} 份可用材料，并在授权范围内自动推进（仅改题、扩材、加预算或外发时询问）。').replace(
+                  '{count}',
+                  String(quickStartMaterialCount),
+                )}
+              </p>
+            )}
             <div className="foot">
               <button type="button" className="secondary" onClick={() => setMode('view')}>
                 {tr('取消')}
               </button>
-              <button type="submit" className="primary">
+              <button type="submit" className={quickStartScope.scope ? 'secondary' : 'primary'}>
                 {busy ? tr('处理中…') : tr('创建目标')}
               </button>
+              {quickStartScope.scope && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!canQuickStart}
+                  onClick={() => void submitCreateAndStart()}
+                >
+                  {busy ? tr('处理中…') : tr('确认并开始')}
+                </button>
+              )}
             </div>
           </fieldset>
         </form>

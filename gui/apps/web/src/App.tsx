@@ -1670,6 +1670,12 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           )}
         </Menu>
         <Menu label={tr('研究')}>
+          {caps('goals') && (
+            <button onClick={() => show('goals')}>
+              <Target />
+              {tr('持续目标')}
+            </button>
+          )}
           {supportsDesk && (
             <button onClick={() => openDesk()}>
               <BookOpen />
@@ -2348,6 +2354,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           bindRecipients={caps('goalModelBinding')}
           goalCloseout={caps('goalCloseout')}
           blocked={desk.data && !desk.error ? (desk.data.localOnly ?? []) : docs.map((d) => d.id)}
+          initialSourceIds={picked}
           close={close}
           openRun={async (id) => {
             const latest = await desk.refetch()
