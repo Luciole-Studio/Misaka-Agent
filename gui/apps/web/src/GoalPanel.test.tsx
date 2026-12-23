@@ -832,3 +832,55 @@ it('hides research graph and approval status when native Study response mismatch
   expect(screen.queryByLabelText('原生研究审批状态')).toBeNull()
   expect(screen.queryByRole('button', { name: '打开研究图' })).toBeNull()
 })
+
+it('creates and confirms a goal in one click using available project materials', async () => {
+  const created = makeGoal({
+    id: 'goal-quick',
+    objective: '一键核对水灾记载',
+    status: 'waiting_decision',
+    authorizationActive: false,
+    version: 1,
+    authVersion: 1,
+    budgetCap: 10,
+    closeoutReserve: 2,
+    budgetRemaining: 10,
+  })
+  const running = makeGoal({
+    ...created,
+    status: 'running',
+    authorizationActive: true,
+    version: 2,
+    authVersion: 2,
+  })
+  let currentList: Goal[] = []
+  vi.spyOn(api, 'get').mockImplementation(async () => ({ currentId: currentList[0]?.id ?? null, goals: currentList }))
+  const postSpy = vi.spyOn(api, 'post').mockImplementation(async (path: string) => {
+    if (path === '/goals') {
+      currentList = [created]
+      return created
+    }
+    if (path === '/goals/goal-quick/commands') {
+      currentList = [running]
+      return running
+    }
+    throw new Error('unexpected POST ' + path)
+  })
+
+  mount()
+  await screen.findByText(/当前项目暂无持续目标/)
+  fireEvent.click(screen.getByRole('button', { name: '新建目标' }))
+  fireEvent.change(screen.getByLabelText('目标内容'), { target: { value: '一键核对水灾记载' } })
+  fireEvent.click(screen.getByRole('button', { name: '确认并开始' }))
+
+  await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(2))
+  expect(postSpy.mock.calls[0][0]).toBe('/goals')
+  expect(postSpy.mock.calls[1][0]).toBe('/goals/goal-quick/commands')
+  expect(postSpy.mock.calls[1][1]).toMatchObject({
+    action: 'confirm',
+    expectedVersion: 1,
+    expectedAuthVersion: 1,
+    budgetCap: 10,
+    closeoutReserve: 2,
+  })
+  expect(await screen.findByText('已确认授权并更新目标状态。')).toBeTruthy()
+})

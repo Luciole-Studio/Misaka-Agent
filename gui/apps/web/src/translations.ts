@@ -5206,4 +5206,13 @@ export const dictionary: Record<string, [string, string]> = {
     'Study status is unavailable or does not match the current goal.',
     '調査状態を取得できないか、現在の目標と一致しません。',
   ],
+  确认并开始: ['Confirm and start', '確認して開始'],
+  '目标文本不能包含密钥或令牌。': [
+    'Goal text cannot contain keys or tokens.',
+    '目標テキストにキーやトークンを含めることはできません。',
+  ],
+  '将自动使用当前项目 {count} 份可用材料，并在授权范围内自动推进（仅改题、扩材、加预算或外发时询问）。': [
+    'Uses {count} available project material(s) and runs automatically within scope (asks only before reframing, adding sources, raising budget, or external sends).',
+    '現在のプロジェクトで利用可能な {count} 件の資料を自動選択し、許可範囲内で自動進行します（問いの変更・資料追加・予算増額・外部送信時のみ確認します）。',
+  ],
 }

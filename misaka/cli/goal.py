@@ -275,8 +275,20 @@ def _default_port() -> int | None:
     return port if 0 < port <= 65535 else None
 
 
+def _wants_paired_mode(argv: list[str]) -> bool:
+    paired_flags = {"--port", "--workspace", "--interactive", "--grant", "--request-id"}
+    for token in argv:
+        if token in paired_flags or any(token.startswith(f + "=") for f in paired_flags):
+            return True
+    return _default_port() is not None
+
+
 def run(argv):
-    p = argparse.ArgumentParser(prog="misaka goal",description="连接已运行的本机工作台。配对码只从标准输入读取。")
+    if not _wants_paired_mode(argv) and "-h" not in argv and "--help" not in argv:
+        from misaka.cli import goal_local
+
+        return goal_local.run(argv)
+    p = argparse.ArgumentParser(prog="misaka goal",description="连接已运行的本机工作台（不传 --port 时默认在当前项目本地直跑，无需配对码）。配对码只从标准输入读取。")
     p.add_argument("--port",type=int,default=_default_port(),help="本机工作台端口（也可通过环境变量 MISAKA_DESK_PORT 指定）。")
     p.add_argument("--workspace", help="项目编号。交互模式中可从列表选择或新建。")
     p.add_argument("--interactive", action="store_true", help="一次配对，连续管理项目、材料、目标及稿件。")
@@ -345,6 +357,12 @@ def slash(client=None):
                 words = raw.split(maxsplit=1)
             else:
                 words = shlex.split(raw)
+            if words[:1] == ["local"]:
+                from misaka.cli import goal_local
+
+                summary = await asyncio.to_thread(goal_local.execute_slash, " ".join(words[1:]))
+                ctx.ui.notify(summary, "info")
+                return
             if client is None or words[:1] == ["connect"]:
                 port = await ctx.ui.input("本机工作台端口")
                 if not port:
