@@ -1,0 +1,1106 @@
+{
+  "$defs": {
+    "Change": {
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "objectId": {
+          "title": "Objectid",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 0,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "serverInstanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Serverinstanceid",
+          "type": "string"
+        },
+        "workspaceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "serverInstanceId",
+        "workspaceId",
+        "sequence",
+        "kind",
+        "objectId"
+      ],
+      "title": "Change",
+      "type": "object"
+    },
+    "CostSpec": {
+      "properties": {
+        "billing": {
+          "enum": [
+            "none",
+            "local",
+            "provider",
+            "subscription"
+          ],
+          "title": "Billing",
+          "type": "string"
+        },
+        "confirmation": {
+          "title": "Confirmation",
+          "type": "boolean"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "billing",
+        "confirmation"
+      ],
+      "title": "CostSpec",
+      "type": "object"
+    },
+    "CoverageSpec": {
+      "properties": {
+        "read": {
+          "minimum": 0,
+          "title": "Read",
+          "type": "integer"
+        },
+        "restricted": {
+          "minimum": 0,
+          "title": "Restricted",
+          "type": "integer"
+        },
+        "supported": {
+          "minimum": 0,
+          "title": "Supported",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "write": {
+          "minimum": 0,
+          "title": "Write",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "supported",
+        "restricted",
+        "read",
+        "write"
+      ],
+      "title": "CoverageSpec",
+      "type": "object"
+    },
+    "Hello": {
+      "properties": {
+        "agentVersion": {
+          "title": "Agentversion",
+          "type": "string"
+        },
+        "apiMajors": {
+          "items": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Apimajors",
+          "type": "array"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "serverInstanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Serverinstanceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiMajors",
+        "serverInstanceId",
+        "agentVersion",
+        "capabilities"
+      ],
+      "title": "Hello",
+      "type": "object"
+    },
+    "Interaction": {
+      "properties": {
+        "expiresAt": {
+          "title": "Expiresat",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "question",
+            "projectTrust"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "ownerInstanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Ownerinstanceid",
+          "type": "string"
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "title": "Questions",
+          "type": "array"
+        },
+        "revision": {
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "workspaceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "workspaceId",
+        "ownerInstanceId",
+        "revision",
+        "kind",
+        "questions",
+        "expiresAt"
+      ],
+      "title": "Interaction",
+      "type": "object"
+    },
+    "LCMOperation": {
+      "properties": {
+        "backup": {
+          "title": "Backup",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "read",
+            "write"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "executable": {
+          "title": "Executable",
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "modelCalls": {
+          "enum": [
+            "none",
+            "on-execute"
+          ],
+          "title": "Modelcalls",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "title": "Parameters",
+          "type": "object"
+        },
+        "permission": {
+          "title": "Permission",
+          "type": "string"
+        },
+        "requiresConfirmation": {
+          "title": "Requiresconfirmation",
+          "type": "boolean"
+        },
+        "requiresSession": {
+          "title": "Requiressession",
+          "type": "boolean"
+        },
+        "restore": {
+          "title": "Restore",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "effect",
+        "permission",
+        "requiresConfirmation",
+        "requiresSession",
+        "executable",
+        "modelCalls",
+        "backup",
+        "restore",
+        "parameters"
+      ],
+      "title": "LCMOperation",
+      "type": "object"
+    },
+    "LCMPlan": {
+      "properties": {
+        "backup": {
+          "title": "Backup",
+          "type": "string"
+        },
+        "calls": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Calls"
+        },
+        "confirmation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmation"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "executable": {
+          "title": "Executable",
+          "type": "boolean"
+        },
+        "impact": {
+          "title": "Impact",
+          "type": "string"
+        },
+        "modelCalls": {
+          "enum": [
+            "none",
+            "on-execute"
+          ],
+          "title": "Modelcalls",
+          "type": "string"
+        },
+        "operation": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Operation",
+          "type": "string"
+        },
+        "permission": {
+          "title": "Permission",
+          "type": "string"
+        },
+        "planDigest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plandigest"
+        },
+        "readOnly": {
+          "title": "Readonly",
+          "type": "boolean"
+        },
+        "requestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Requestid",
+          "type": "string"
+        },
+        "requiresConfirmation": {
+          "title": "Requiresconfirmation",
+          "type": "boolean"
+        },
+        "restore": {
+          "title": "Restore",
+          "type": "string"
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sessionid"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "preview"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "workspaceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "operation",
+        "workspaceId",
+        "status",
+        "readOnly",
+        "executable",
+        "permission",
+        "requiresConfirmation",
+        "modelCalls",
+        "calls",
+        "target",
+        "impact",
+        "backup",
+        "restore",
+        "data"
+      ],
+      "title": "LCMPlan",
+      "type": "object"
+    },
+    "LCMReceipt": {
+      "properties": {
+        "backupPath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backuppath"
+        },
+        "calls": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Calls"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "modelCalls": {
+          "enum": [
+            "none",
+            "on-execute"
+          ],
+          "title": "Modelcalls",
+          "type": "string"
+        },
+        "operation": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Operation",
+          "type": "string"
+        },
+        "planDigest": {
+          "title": "Plandigest",
+          "type": "string"
+        },
+        "readOnly": {
+          "title": "Readonly",
+          "type": "boolean"
+        },
+        "requestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Requestid",
+          "type": "string"
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sessionid"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "rejected",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "workspaceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "operation",
+        "workspaceId",
+        "status",
+        "readOnly",
+        "planDigest",
+        "target",
+        "modelCalls",
+        "calls",
+        "data"
+      ],
+      "title": "LCMReceipt",
+      "type": "object"
+    },
+    "LCMUsage": {
+      "properties": {
+        "contextRequests": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Contextrequests",
+          "type": "array"
+        },
+        "contextUsage": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contextusage"
+        },
+        "recording": {
+          "enum": [
+            "present",
+            "incomplete",
+            "unavailable"
+          ],
+          "title": "Recording",
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "usage": {
+          "additionalProperties": true,
+          "title": "Usage",
+          "type": "object"
+        },
+        "usageTrace": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usagetrace"
+        },
+        "workspaceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "workspaceId",
+        "recording",
+        "usage",
+        "contextRequests"
+      ],
+      "title": "LCMUsage",
+      "type": "object"
+    },
+    "Message": {
+      "properties": {
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "sourceIds": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Sourceids",
+          "type": "array"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "title": "Message",
+      "type": "object"
+    },
+    "OperationSpec": {
+      "properties": {
+        "cost": {
+          "$ref": "#/$defs/CostSpec"
+        },
+        "executionMode": {
+          "enum": [
+            "read",
+            "preview-confirm",
+            "confirmed-receipt",
+            "oauth",
+            "interactive",
+            "restricted"
+          ],
+          "title": "Executionmode",
+          "type": "string"
+        },
+        "guiPath": {
+          "title": "Guipath",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "$ref": "#/$defs/ParameterSpec"
+          },
+          "title": "Parameters",
+          "type": "array"
+        },
+        "permission": {
+          "enum": [
+            "local-read",
+            "local-write",
+            "external-read",
+            "external-write",
+            "oauth",
+            "restricted"
+          ],
+          "title": "Permission",
+          "type": "string"
+        },
+        "recipients": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Recipients",
+          "type": "array"
+        },
+        "recovery": {
+          "title": "Recovery",
+          "type": "string"
+        },
+        "service": {
+          "enum": [
+            "web",
+            "mcp"
+          ],
+          "title": "Service",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "restricted"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "service",
+        "parameters",
+        "permission",
+        "cost",
+        "recipients",
+        "guiPath",
+        "executionMode",
+        "recovery",
+        "status"
+      ],
+      "title": "OperationSpec",
+      "type": "object"
+    },
+    "Option": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "title": "Option",
+      "type": "object"
+    },
+    "ParameterSpec": {
+      "properties": {
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Choices",
+          "type": "array"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "secret": {
+          "default": false,
+          "title": "Secret",
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean",
+            "object",
+            "array"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "ParameterSpec",
+      "type": "object"
+    },
+    "ProviderCapability": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Accounts",
+          "type": "array"
+        },
+        "credentialStorage": {
+          "enum": [
+            "system-vault",
+            "local-reference",
+            "none"
+          ],
+          "title": "Credentialstorage",
+          "type": "string"
+        },
+        "defaultAccess": {
+          "const": "read-only",
+          "title": "Defaultaccess",
+          "type": "string"
+        },
+        "id": {
+          "enum": [
+            "github",
+            "notion",
+            "obsidian",
+            "zotero",
+            "folder",
+            "generic"
+          ],
+          "title": "Id",
+          "type": "string"
+        },
+        "offline": {
+          "enum": [
+            "local-only",
+            "unavailable"
+          ],
+          "title": "Offline",
+          "type": "string"
+        },
+        "recovery": {
+          "title": "Recovery",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "writeApproval": {
+          "title": "Writeapproval",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "accounts",
+        "tools",
+        "defaultAccess",
+        "writeApproval",
+        "offline",
+        "credentialStorage",
+        "recovery"
+      ],
+      "title": "ProviderCapability",
+      "type": "object"
+    },
+    "Question": {
+      "properties": {
+        "header": {
+          "title": "Header",
+          "type": "string"
+        },
+        "multiSelect": {
+          "title": "Multiselect",
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/Option"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "header",
+        "question",
+        "options",
+        "multiSelect"
+      ],
+      "title": "Question",
+      "type": "object"
+    },
+    "Receipt": {
+      "properties": {
+        "requestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Requestid",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "completed",
+            "rejected",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
+    "ServiceCatalog": {
+      "properties": {
+        "coverage": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CoverageSpec"
+          },
+          "title": "Coverage",
+          "type": "object"
+        },
+        "defaultAccess": {
+          "const": "read-only",
+          "title": "Defaultaccess",
+          "type": "string"
+        },
+        "mcp": {
+          "items": {
+            "$ref": "#/$defs/OperationSpec"
+          },
+          "title": "Mcp",
+          "type": "array"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/ProviderCapability"
+          },
+          "title": "Providers",
+          "type": "array"
+        },
+        "unknownResultPolicy": {
+          "title": "Unknownresultpolicy",
+          "type": "string"
+        },
+        "web": {
+          "items": {
+            "$ref": "#/$defs/OperationSpec"
+          },
+          "title": "Web",
+          "type": "array"
+        },
+        "writeFlow": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Writeflow",
+          "type": "array"
+        }
+      },
+      "required": [
+        "web",
+        "mcp",
+        "providers",
+        "coverage",
+        "defaultAccess",
+        "writeFlow",
+        "unknownResultPolicy"
+      ],
+      "title": "ServiceCatalog",
+      "type": "object"
+    },
+    "Snapshot": {
+      "properties": {
+        "allowedActions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedactions",
+          "type": "array"
+        },
+        "error": {
+          "default": "",
+          "title": "Error",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "ownerInstanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Ownerinstanceid",
+          "type": "string"
+        },
+        "preview": {
+          "default": "",
+          "title": "Preview",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "idle",
+            "working",
+            "error",
+            "paused"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "workspaceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "ownerInstanceId",
+        "revision",
+        "title",
+        "state",
+        "allowedActions",
+        "messages"
+      ],
+      "title": "Snapshot",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "change": {
+      "$ref": "#/$defs/Change"
+    },
+    "hello": {
+      "$ref": "#/$defs/Hello"
+    },
+    "interaction": {
+      "$ref": "#/$defs/Interaction"
+    },
+    "lcmOperation": {
+      "$ref": "#/$defs/LCMOperation"
+    },
+    "lcmPlan": {
+      "$ref": "#/$defs/LCMPlan"
+    },
+    "lcmReceipt": {
+      "$ref": "#/$defs/LCMReceipt"
+    },
+    "lcmUsage": {
+      "$ref": "#/$defs/LCMUsage"
+    },
+    "receipt": {
+      "$ref": "#/$defs/Receipt"
+    },
+    "serviceCatalog": {
+      "$ref": "#/$defs/ServiceCatalog"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/Snapshot"
+    }
+  },
+  "required": [
+    "hello",
+    "snapshot",
+    "receipt",
+    "interaction",
+    "change",
+    "lcmOperation",
+    "lcmPlan",
+    "lcmReceipt",
+    "lcmUsage",
+    "serviceCatalog"
+  ],
+  "title": "GuiContract",
+  "type": "object"
+}
