@@ -133,12 +133,12 @@ async def test_new_review_observes_final_model_usage_and_owner(monkeypatch):
         return [target]
 
     monkeypatch.setattr(research.store, "lookup", lambda *_: ({"desk_digest": None}, state.copy()))
-    monkeypatch.setattr(research.store, "graph", lambda _c, _b, run: {"budget": run["used"]})
+    monkeypatch.setattr(research.store, "graph", lambda _c, _b, run: {"budget": {"used": run["used"]}})
     monkeypatch.setattr(research.approvals, "proposals", owner_reply)
     monkeypatch.setattr(research.exports, "report_text", lambda *_: "")
     monkeypatch.setattr(research.store, "revision", lambda *_: 1)
     current, *_ = await research.Research.snapshot(service, rid)
-    assert current["budget"] == 1 and current["reviews"] == [{"round": 1}]
+    assert current["budget"]["used"] == 1 and current["reviews"] == [{"round": 1}]
     replaced, *_ = await research.Research.snapshot(service, rid)
     assert replaced["reviews"] == []
     assert "approve" not in replaced["allowedActions"]

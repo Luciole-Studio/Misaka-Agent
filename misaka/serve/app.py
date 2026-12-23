@@ -242,7 +242,6 @@ def create_app(config: ServeConfig) -> Starlette:
         github_access,
         goal_service,
         goals,
-        lcm,
         market,
         model_presets,
         native_reading,
@@ -259,7 +258,11 @@ def create_app(config: ServeConfig) -> Starlette:
         workspaces,
     )
 
-    modules = (model_presets, team_actions, project_search, chatgpt_login, feedback, github_access, goals, lcm, project_links, native_reading, actions, setup, skills, web_service, workspaces, sessions, research, desk, notebook, market, desk_bindings, reading_layers)
+    modules = (model_presets, team_actions, project_search, chatgpt_login, feedback, github_access, goals, project_links, native_reading, actions, setup, skills, web_service, workspaces, sessions, research, desk, notebook, market, desk_bindings, reading_layers)
+    archive = extensions.desktop_api("context_archive")
+    if archive is not None:
+        from misaka.serve import lcm
+        modules = (*modules, lcm)
     modules = (*modules, goal_service)
     routes = [
         Route("/api/pair", _pair, methods=["POST"]),
@@ -320,7 +323,7 @@ def create_app(config: ServeConfig) -> Starlette:
         "modelCapabilities",
         "generationSettings",
         "contextUsage",
-        "lcm",
+        *([archive.capability] if archive is not None else []),
         "githubSkills",
         "toolBindings",
         "toolOperations",

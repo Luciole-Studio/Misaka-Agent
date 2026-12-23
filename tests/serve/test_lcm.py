@@ -478,3 +478,22 @@ def test_settings_preview_detaches_environment_conflict(client, monkeypatch):
     ))
     assert response.status_code == 409
     assert not settings.path().exists()
+
+
+def test_recall_settings_preview_preserves_current_values(client, monkeypatch):
+    for spec in settings._FIELDS.values():
+        monkeypatch.delenv(spec.env_key, raising=False)
+    old = {"proactive_recall_enabled": False, "embeddings_enabled": False,
+           "embedding_provider": "fastembed", "embedding_model": "old-model"}
+    target = settings.path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(old), encoding="utf8")
+    body = command(workspace(client), "lcm.recall.configure",
+                   parameters={"enabled": True, "provider": "fastembed", "model": "new-model"})
+    response = client.post("/api/v1/lcm/preview", json=body)
+    assert response.status_code == 200, response.text
+    preview = response.json()["data"]
+    assert preview["current"] == preview["saved_before"] == old
+    assert preview["effective"] == preview["saved_after"] == {
+        **old, "proactive_recall_enabled": True, "embeddings_enabled": True, "embedding_model": "new-model"}
+    assert settings.read() == old

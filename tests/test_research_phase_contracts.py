@@ -422,9 +422,11 @@ def test_the_red_team_is_pointed_at_what_each_card_actually_read():
     assert "`SOURCES.md` lists what that card actually" in planner.RED_TEAM_CONTRACT
 
 
-def test_the_prompts_describe_the_note_the_tool_takes():
+def test_the_prompts_offer_direct_submission_and_optional_notes():
     for text in (planner.RESEARCH_SISTER_DISCIPLINE, planner.task_body(TASK)):
-        assert "`findings`" in text and "`uncertain`" in text
+        assert "misaka_card_complete(text=" in text and "misaka_card_note" in text
+    assert "optional" in planner.RESEARCH_SISTER_DISCIPLINE
+    assert "Zero findings" in planner.task_body(TASK)
 
 
 def test_the_system_prompt_describes_the_phase_tools_that_exist():

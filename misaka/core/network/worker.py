@@ -539,7 +539,8 @@ def card_prompt(task, *, file_scope=None):
             f"`misaka_card_complete` {finish}. A session that ends without that call "
             "counts as another failure regardless of what it did."
         )
-    if (task.get("_owner_context") or {}).get("kind") == "research" and not task.get("beast") and not file_scope:
+    owner = owners.named(task.get("_owner"))
+    if owner and owner.inline_submission(task.get("_owner_context") or {}) and not task.get("beast") and not file_scope:
         return body + ("\n\n## Completion\nSubmit your cited prose directly with misaka_card_complete(text=...). "
                        "If you already wrote the file, pass summary instead. Call it alone.")
     if file_scope:

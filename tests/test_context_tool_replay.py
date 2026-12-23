@@ -364,3 +364,23 @@ def test_t12_checkpoint_db_uri_handles_fragment_and_percent_signs(tmp_path):
         conn.execute("CREATE TABLE valid (id INTEGER)")
     assert _readable(db)
     assert list(tmp_path.iterdir()) == [folder]
+
+
+@pytest.mark.parametrize("received", [False, True])
+async def test_replay_receipt_requires_response_evidence_on_error(received):
+    from misaka.ai.types import ErrorEvent, StartEvent, TextDeltaEvent
+    from misaka.ai.utils.diagnostics import recordProviderRetryEvent, trackProviderRequest
+    from misaka.ai.utils.event_stream import AssistantMessageEventStream
+
+    stream = AssistantMessageEventStream()
+    message = batch("B").model_copy(update={"stopReason": "error", "content": []})
+    with trackProviderRequest("fixture"):
+        replay([batch("A")])
+        recordProviderRetryEvent(attempt=True)
+        stream.push(StartEvent(partial=message))
+        if received:
+            stream.push(TextDeltaEvent(contentIndex=0, delta="partial", partial=message))
+        stream.push(ErrorEvent(reason="error", error=message))
+    terminal = await stream.result()
+    notes = [d for d in terminal.diagnostics or [] if d.type == "tool_replay_submitted"]
+    assert len(notes) == int(received)

@@ -79,6 +79,7 @@ def test_windows_repair_rejects_paths_outside_misaka_home(tmp_path, monkeypatch)
 
 
 async def test_windows_repair_tool_requires_confirmation_and_supports_uac_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: False)
     home_dir = tmp_path / "home"
     sisters_dir = home_dir / "profiles" / "sisters"
     (sisters_dir / "Katie").mkdir(parents=True)
@@ -190,6 +191,7 @@ def test_permission_repair_does_not_elevate_for_readonly_attribute(tmp_path, mon
 
 
 def test_permission_repair_does_not_repeat_grant_when_access_still_denied(tmp_path, monkeypatch):
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: False)
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     monkeypatch.setattr(windows_repair.sys, "platform", "win32")
     healed = []
@@ -207,6 +209,7 @@ def test_permission_repair_does_not_repeat_grant_when_access_still_denied(tmp_pa
 
 
 def test_permission_repair_uac_targets_one_blocked_file_and_rechecks_scope(tmp_path, monkeypatch):
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: False)
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path))
     files = [tmp_path / "DESCRIBE.md", tmp_path / "SOUL.md"]
     for path in files:
@@ -393,6 +396,13 @@ def test_repair_target_sid_accepts_the_token_when_no_console_session_exists(monk
     assert windows_security.repair_target_sid() == ("S-1-5-21-1000-1001", "")
 
 
+def _restrict_new_fixture(acl, path, sid, rights):
+    # A runner can add explicit grants in addition to inheritance on new test objects.
+    # Keep READ_CONTROL/WRITE_DAC so the test account can repair and restore this fixture.
+    acl(path, "/inheritance:r", "/grant:r", f"*{sid}:({rights},RC,WDAC)")
+    acl(path, "/remove:g", "*S-1-5-32-544", "*S-1-3-4")  # Administrators and OWNER RIGHTS
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Requires a native NTFS ACL and junction")
 @pytest.mark.parametrize("blocked", ["profile_directory", "profile_file"])
 def test_native_doctor_restores_access_without_granting_through_junction(tmp_path, monkeypatch, blocked):
@@ -418,11 +428,11 @@ def test_native_doctor_restores_access_without_granting_through_junction(tmp_pat
         acl(sentinel, "/inheritance:r", "/grant:r", f"*{sid}:R")
         original_acl = acl(sentinel)
         if blocked == "profile_directory":
-            acl(profile, "/inheritance:r", "/remove", f"*{sid}")
+            _restrict_new_fixture(acl, profile, sid, "RA")
             with pytest.raises(PermissionError):
                 list(profile.iterdir())
         else:
-            acl(describe, "/inheritance:r", "/grant:r", f"*{sid}:R")
+            _restrict_new_fixture(acl, describe, sid, "R")
             with pytest.raises(PermissionError), describe.open("r+b"):
                 pytest.fail("Expected read-only access to profile file")
         result = subprocess.run(
@@ -455,8 +465,10 @@ def test_native_doctor_checks_permissions_for_atomic_profile_save(tmp_path, monk
         return subprocess.check_output([executable, str(path), *args], stderr=subprocess.STDOUT, timeout=20)
 
     try:
-        acl(describe, "/inheritance:r", "/grant:r", f"*{sid}:(R,W)")
-        if access != "delete_from_parent":
+        _restrict_new_fixture(acl, describe, sid, "R,W")
+        if access == "delete_from_parent":
+            acl(profile, "/grant", f"*{sid}:(DC)")
+        else:
             acl(profile, "/deny", f"*{sid}:(DC)")
         if access == "explicit_deny":
             acl(describe, "/deny", f"*{sid}:(DE)")
@@ -466,7 +478,15 @@ def test_native_doctor_checks_permissions_for_atomic_profile_save(tmp_path, monk
 
         replacement = profile / "new-profile.tmp"
         replacement.write_bytes(b"Saved from the editor")
-        if access != "delete_from_parent":
+        if access == "delete_from_parent":
+            # Normal repair must accept DELETE_CHILD without changing either ACL.
+            with monkeypatch.context() as normal:
+                normal.setattr(windows_repair, "is_windows_elevated", lambda: False)
+                result = windows_repair.repair_profile_permissions(describe, allow_uac=False)
+                assert result["ok"] and result["method"] == "direct"
+                assert acl(describe) == file_acl and acl(profile) == parent_acl
+            entries_before = _native_acl_entries(describe, sid)
+        else:
             with pytest.raises(PermissionError):
                 os.replace(replacement, describe)
 
@@ -486,7 +506,12 @@ def test_native_doctor_checks_permissions_for_atomic_profile_save(tmp_path, monk
         else:
             assert result.returncode == 0, result
             if access == "delete_from_parent":
-                assert acl(describe) == file_acl
+                if windows_security.is_windows_elevated():
+                    # Elevated doctor explicitly grants Modify to this account even when
+                    # the administrator token can already replace the profile.
+                    assert _native_acl_entries(describe, sid) == [*entries_before, (0, 0, 0x001301BF, True)]
+                else:
+                    assert acl(describe) == file_acl
             os.replace(replacement, describe)
             assert describe.read_bytes() == b"Saved from the editor"
     finally:
@@ -498,6 +523,7 @@ def test_native_doctor_checks_permissions_for_atomic_profile_save(tmp_path, monk
 @pytest.mark.skipif(os.name != "nt", reason="Requires native Windows file sharing")
 @pytest.mark.parametrize("share_mode", [0x3, 0x5, 0x7], ids=["blocks-delete", "blocks-write", "shared"])
 def test_native_profile_save_sharing_never_triggers_acl_repair(tmp_path, monkeypatch, share_mode):
+    monkeypatch.setattr(windows_repair, "is_windows_elevated", lambda: False)
     import ctypes
     from ctypes import wintypes
 
@@ -699,11 +725,51 @@ def test_handle_bound_grant_refuses_an_object_that_resolves_outside_home(tmp_pat
         assert os.path.normcase(str(outside)) in os.path.normcase(message)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Requires Windows handle security APIs")
-def test_handle_bound_grant_keeps_the_new_entry_explicit_and_never_duplicates_it(tmp_path):
+def _native_acl_entries(target, sid):
     import ctypes
     from ctypes import wintypes
 
+    from misaka.utils import windows_acl_apply
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    get = advapi32.GetNamedSecurityInfoW
+    get.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID), ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID), ctypes.POINTER(wintypes.LPVOID),
+    ]
+    get.restype = wintypes.DWORD
+    convert = advapi32.ConvertStringSidToSidW
+    convert.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID)]
+    convert.restype = wintypes.BOOL
+    equal = advapi32.EqualSid
+    equal.argtypes = [wintypes.LPVOID, wintypes.LPVOID]
+    equal.restype = wintypes.BOOL
+    get_ace = advapi32.GetAce
+    get_ace.argtypes = [wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID)]
+    get_ace.restype = wintypes.BOOL
+
+    dacl, descriptor, sid_pointer = wintypes.LPVOID(), wintypes.LPVOID(), wintypes.LPVOID()
+    assert get(str(target), 1, 0x4, None, None, ctypes.byref(dacl), None, ctypes.byref(descriptor)) == 0
+    assert convert(sid, ctypes.byref(sid_pointer))
+    try:
+        header = windows_acl_apply._AclHeader.from_address(dacl.value)
+        rows = []
+        for index in range(header.ace_count):
+            entry = wintypes.LPVOID()
+            assert get_ace(dacl, index, ctypes.byref(entry))
+            ace = windows_acl_apply._AceHeader.from_address(entry.value)
+            mine = bool(equal(ctypes.c_void_p(entry.value + ctypes.sizeof(windows_acl_apply._AceHeader)), sid_pointer))
+            rows.append((ace.type, ace.flags, ace.mask, mine))
+        return rows
+    finally:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.LocalFree(descriptor)
+        kernel32.LocalFree(sid_pointer)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows handle security APIs")
+def test_handle_bound_grant_keeps_the_new_entry_explicit_and_never_duplicates_it(tmp_path):
     from misaka.utils import windows_acl_apply
 
     home_dir = tmp_path / "home"
@@ -713,51 +779,14 @@ def test_handle_bound_grant_keeps_the_new_entry_explicit_and_never_duplicates_it
     sid = windows_security.current_windows_user_sid()
     assert sid
 
-    def entries():
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-        get = advapi32.GetNamedSecurityInfoW
-        get.argtypes = [
-            wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID),
-            ctypes.POINTER(wintypes.LPVOID), ctypes.POINTER(wintypes.LPVOID),
-            ctypes.POINTER(wintypes.LPVOID), ctypes.POINTER(wintypes.LPVOID),
-        ]
-        get.restype = wintypes.DWORD
-        convert = advapi32.ConvertStringSidToSidW
-        convert.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID)]
-        convert.restype = wintypes.BOOL
-        equal = advapi32.EqualSid
-        equal.argtypes = [wintypes.LPVOID, wintypes.LPVOID]
-        equal.restype = wintypes.BOOL
-        get_ace = advapi32.GetAce
-        get_ace.argtypes = [wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID)]
-        get_ace.restype = wintypes.BOOL
-
-        dacl, descriptor, sid_pointer = wintypes.LPVOID(), wintypes.LPVOID(), wintypes.LPVOID()
-        assert get(str(target), 1, 0x4, None, None, ctypes.byref(dacl), None, ctypes.byref(descriptor)) == 0
-        assert convert(sid, ctypes.byref(sid_pointer))
-        try:
-            header = windows_acl_apply._AclHeader.from_address(dacl.value)
-            rows = []
-            for index in range(header.ace_count):
-                entry = wintypes.LPVOID()
-                assert get_ace(dacl, index, ctypes.byref(entry))
-                ace = windows_acl_apply._AceHeader.from_address(entry.value)
-                mine = bool(equal(ctypes.c_void_p(entry.value + ctypes.sizeof(windows_acl_apply._AceHeader)), sid_pointer))
-                rows.append((ace.type, ace.flags, ace.mask, mine))
-            return rows
-        finally:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.LocalFree(descriptor)
-            kernel32.LocalFree(sid_pointer)
-
     assert windows_acl_apply.apply_grant(str(target), sid, str(home_dir), directory=True) == (
         windows_acl_apply.EXIT_OK, "",
     )
-    first = entries()
+    first = _native_acl_entries(target, sid)
     assert windows_acl_apply.apply_grant(str(target), sid, str(home_dir), directory=True) == (
         windows_acl_apply.EXIT_OK, "",
     )
-    assert entries() == first, "a repeated repair must not add another entry"
+    assert _native_acl_entries(target, sid) == first, "a repeated repair must not add another entry"
 
     granted = [index for index, (kind, flags, mask, mine) in enumerate(first)
                if mine and kind == 0 and not flags & 0x10 and mask & 0x001301BF == 0x001301BF]

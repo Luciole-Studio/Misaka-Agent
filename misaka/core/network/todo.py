@@ -272,7 +272,7 @@ class TodoPart:
         self._held_generation = None
         self._turn_clean = False
         self._bounded_card = bounded_card
-        self._research_card = workflow_card
+        self._workflow_card = workflow_card
         self._last_prose = None
         self._terminal_call_id = None
         self._terminal_end = False
@@ -383,7 +383,8 @@ class TodoPart:
 
             def record(kind, payload):
                 generation, claim_lock = self._ownership()
-                if kind == "research_objection" and generation is not None and claim_lock is None:
+                if (card_owner is owner and kind in owner.consultation_events
+                        and generation is not None and claim_lock is None):
                     # A generation alone is not proof that a consultation is still active.
                     _, run_id, lock = worker.consult_env(task_id)
                     with bdb.write_txn(c):
@@ -514,7 +515,7 @@ class TodoPart:
             "directory and the work is done; then end the turn with a short summary."
         )
         if inline:
-            complete_instruction = ("For ordinary research call misaka_card_complete(text=...) alone to save "
+            complete_instruction = ("Call misaka_card_complete(text=...) alone to save "
                                     "and submit. For a long answer save sections with more=true, then continue at the returned base_version. For an existing file pass summary instead.")
         self.tools = [
             ToolDefinition(
@@ -770,7 +771,7 @@ class TodoPart:
         self._turn_clean = reason == "stop" or (self._bounded_card and terminal_batch)
         self._failure = _turn_failure(event)
         self._last_prose = None
-        if self._research_card and reason == "stop" and text and self._consultation is None:
+        if self._workflow_card and reason == "stop" and text and self._consultation is None:
             last = next((msg for msg in reversed(_field(event, "messages", []) or [])
                          if _field(msg, "role") == "assistant"), None)
             parts = _field(last, "content", []) or []
@@ -940,7 +941,7 @@ class TodoPart:
             detail = "the turn ended without a successful standalone `misaka_card_complete` call"
         call = "Call `misaka_card_complete` on its own" if self._bounded_card else "Call `misaka_card_complete`"
         if missing and self._last_prose:
-            self._hold("If the preceding reply is the complete research result, submit it directly with "
+            self._hold("If the preceding reply is the complete deliverable, submit it directly with "
                        "misaka_card_complete(use_last_reply=true). Include any formal objections in that call. "
                        "If further work is needed, continue and submit the revised text instead.")
             return
@@ -1085,7 +1086,7 @@ class TodoPart:
             elif name == "web_extract" or name.startswith("browser_"):
                 for path in _field(details, "saved_paths", []) or []:
                     self._record_artifact(path)
-        if self._research_card or name in ("misaka_todo", "misaka_todo_list"):
+        if self._workflow_card or name in ("misaka_todo", "misaka_todo_list"):
             self._since_write = 0
             return
         self._results += 1

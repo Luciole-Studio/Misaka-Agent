@@ -260,3 +260,30 @@ def test_cli_key_replacement_preserves_provider_environment(monkeypatch):
     assert json.loads(auth.read_text(encoding="utf-8"))["deepseek"] == {
         "type": "api_key", "key": KEY, "env": {"REGION": "test"}
     }
+
+
+async def test_cancelled_default_flush_restores_model_and_preserves_old_key(monkeypatch):
+    import asyncio
+
+    original = {"defaultProvider": "openai", "defaultModel": "gpt-4o", "unrelated": 2}
+    auth = {"deepseek": {"type": "api_key", "key": "secret-old"}}
+    seed("settings", original)
+    seed("auth", auth)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    flush = setup_actions.SettingsManager.flush
+
+    async def suspend(manager):
+        if manager.writeQueue is not None:
+            entered.set()
+            await resume.wait()
+        await flush(manager)
+
+    monkeypatch.setattr(setup_actions.SettingsManager, "flush", suspend)
+    saving = asyncio.create_task(setup_actions.apply_setup(setup_actions.SetupChange(**CHANGE, apiKey=KEY)))
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    saving.cancel()
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(saving, timeout=10)
+    assert json.loads(home.path("settings").read_text(encoding="utf8")) == original
+    assert json.loads(home.path("auth").read_text(encoding="utf8")) == auth

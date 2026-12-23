@@ -514,7 +514,9 @@ def test_optional_reader_can_be_absent_without_breaking_the_service(tmp_path, mo
         code = app.state.auth.issue_code(desktop=True)
         token = client.post("/api/pair", json={"code": code}).json()["token"]
         client.headers["Authorization"] = "Bearer " + token
-        assert "reading" not in client.get("/api/hello").json()["capabilities"]
+        capabilities = client.get("/api/hello").json()["capabilities"]
+        assert "reading" not in capabilities and "lcm" not in capabilities
+        assert client.get("/api/v1/lcm/operations").status_code == 404
         wid = create(client)
         assert upload(client, wid, "a.md", b"test").status_code == 503
         assert client.get(WORKSPACES).is_success

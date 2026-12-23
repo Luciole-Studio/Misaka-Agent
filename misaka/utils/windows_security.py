@@ -511,9 +511,20 @@ def rewrite_profile_file(path: str | os.PathLike[str], expected: bytes, text: st
             if not os.path.samestat(original, backup.lstat()):
                 # A competing save won just before ReplaceFileW. Roll it back
                 # only if this conversion is still the current file.
-                if os.path.samestat(saved, target.lstat()) and _replace_profile(kernel32, target, backup, staged):
-                    return False, "changed"
-                return False, f"检测到并发保存，请检查 {backup.name}。"
+                if not os.path.samestat(saved, target.lstat()):
+                    return False, f"检测到并发保存，请检查 {backup.name}。"
+                # Another editor can win the race *again* during rollback. Never send
+                # the displaced file to the temporary path that the context manager owns.
+                recovery = target.with_name(f".{target.name}.rollback-{uuid.uuid4().hex}.bak")
+                if not _replace_profile(kernel32, target, backup, recovery):
+                    return False, f"并发保存后回滚失败，请检查 {backup.name} 和 {recovery.name}。"
+                try:
+                    with recovery.open("rb") as displaced:
+                        if os.path.samestat(saved, os.fstat(displaced.fileno())) and displaced.read(len(data) + 1) == data:
+                            return False, "changed"
+                except OSError:
+                    return False, f"无法复核回滚时保留的文件，请检查 {recovery.name}。"
+                return False, f"回滚时再次发生并发保存，另一份修改已保留在 {recovery.name}。"
             if not os.path.samestat(saved, target.lstat()) or target.read_bytes() != data:
                 return False, f"替换后文件变动，请检查 {backup.name}。"
     return True, ""

@@ -111,6 +111,17 @@ class ResearchOwner(owners.CardOwner):
     token_cap_setting = "research.token_cap"
     resume_command = "/research resume"
     rate_limit_max_attempts = 5
+    consultation_events = frozenset({"research_objection"})
+
+    def inline_submission(self, context):
+        return context.get("kind") == "research"
+
+    def request_guard(self):
+        import os
+
+        from misaka.core.research.scope import SCOPE_ENV, StudyCall
+
+        return StudyCall if os.environ.get(SCOPE_ENV) else None
 
     def card(self, con, task_id):
         context = runs.task_context(con, task_id)

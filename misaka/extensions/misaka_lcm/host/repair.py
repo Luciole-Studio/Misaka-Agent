@@ -12,12 +12,14 @@ import hashlib
 import json
 import secrets
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 from misaka.config import home
 from misaka.config.sessions import sessions_root
 from misaka.core import session_catalog
+from misaka.core.session_write_lock import SessionWriteConflictError, SessionWriteLock
 from misaka.utils import atomic
 
 from .ingest import _text_of
@@ -176,35 +178,44 @@ def apply_plan(plan: RepairPlan, *, say=print) -> int:
     if not plan.files:
         say("Named the summaries of 0 checkpoints in 0 session files.")
         return 0
-    ready = []
-    for item in plan.files:
-        path = Path(item["path"])
-        # Validate every target before the first write, so a stale plan cannot leave a partial repair.
-        if not path.resolve().is_relative_to(plan.root) or path.is_symlink():
-            raise ValueError("Session repair target changed after preview")
-        from misaka.core.session_history import read_bytes
-        if hashlib.sha256(read_bytes(path)).hexdigest() != item["sha256"]:
-            raise ValueError("Session repair target changed after preview")
-        header = json.loads(item["lines"][0])
-        if session_catalog.live_session(str(header.get("id") or "")) is not None:
-            continue
-        ready.append(item)
-    if not ready:
-        say(f"Named the summaries of 0 checkpoints in 0 session files; {len(plan.files)} in use, left alone.")
-        return 0
+    from misaka.core.session_history import read_bytes
 
-    backup = home.home() / "state" / f"lcm-repair-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
-    for item in ready:
-        path = Path(item["path"])
-        target = backup / path.relative_to(plan.root)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic.write_bytes(target, b"".join(item["lines"]), mode=0o600)
-    changed_entries = 0
-    for item in ready:
-        path = Path(item["path"])
-        atomic.write_bytes(path, b"".join(item["fixed"].get(index, line)
-                                         for index, line in enumerate(item["lines"])), mode=0o600)
-        changed_entries += len(item["fixed"])
+    # Reserve the same stable locks as ordinary session writers. Hold all of them
+    # until every original is backed up and the last replacement has finished.
+    with ExitStack() as locks:
+        ready = []
+        for item in plan.files:
+            path = Path(item["path"])
+            if not path.resolve().is_relative_to(plan.root) or path.is_symlink():
+                raise ValueError("Session repair target changed after preview")
+            try:
+                writer = locks.enter_context(SessionWriteLock.acquire(str(path)))
+            except SessionWriteConflictError as exc:
+                if exc.__cause__ is not None:
+                    raise
+                continue
+            header = json.loads(item["lines"][0])
+            if session_catalog.live_session(str(header.get("id") or "")) is not None:
+                continue
+            if not writer.holds(str(path)) or hashlib.sha256(read_bytes(path)).hexdigest() != item["sha256"]:
+                raise ValueError("Session repair target changed after preview")
+            ready.append(item)
+        if not ready:
+            say(f"Named the summaries of 0 checkpoints in 0 session files; {len(plan.files)} in use, left alone.")
+            return 0
+
+        backup = home.home() / "state" / f"lcm-repair-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+        for item in ready:
+            path = Path(item["path"])
+            target = backup / path.relative_to(plan.root)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic.write_bytes(target, b"".join(item["lines"]), mode=0o600)
+        changed_entries = 0
+        for item in ready:
+            path = Path(item["path"])
+            atomic.write_bytes(path, b"".join(item["fixed"].get(index, line)
+                                             for index, line in enumerate(item["lines"])), mode=0o600)
+            changed_entries += len(item["fixed"])
     skipped = len(plan.files) - len(ready)
     say(f"Named the summaries of {changed_entries} checkpoints in {len(ready)} session files"
         + (f"; {skipped} in use, left alone" if skipped else "") + ".")
