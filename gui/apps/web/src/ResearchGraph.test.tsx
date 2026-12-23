@@ -133,7 +133,7 @@ const i18nPreview = {
   excerpt: 'Original excerpt',
   digest: 'digest',
   maxCalls: 3,
-  limits: { plan_approval: true },
+  limits: { plan_approval: false },
 }
 
 beforeEach(() => {
@@ -229,7 +229,7 @@ it.each([
     fireEvent.click(screen.getByRole('button', { name: previewLabel }))
     expect(await screen.findByText(startLabel)).toBeTruthy()
     expect(document.body.textContent).toContain(calls)
-    expect(document.body.textContent).toContain(manualLabel)
+    expect(document.body.textContent).toContain(autoLabel)
     expect(screen.getByText('Original excerpt')).toBeTruthy()
     expect(screen.getByText(/p\/lead/)).toBeTruthy()
     expect(screen.getByText('reader · p/reader')).toBeTruthy()
@@ -249,20 +249,18 @@ it.each([
     expect(post.mock.calls[1][1]).toMatchObject({
       expectedModels: i18nPreview.models,
       previewDigest: 'digest',
-      planApproval: true,
+      planApproval: false,
     })
   },
 )
 
-it('allows selecting automatic approval and sends the same planApproval to preview and launch', async () => {
+it('defaults to automatic approval and sends the same planApproval to preview and launch', async () => {
   const post = vi.spyOn(api, 'post').mockImplementation(async (path, body) => {
     if (path === '/research/runs/preview') return previewResponse(body) as never
     return { id: 'run-auto' } as never
   })
   const open = mount()
   const select = screen.getByLabelText('审批策略') as HTMLSelectElement
-  expect(select.value).toBe('manual')
-  fireEvent.change(select, { target: { value: 'auto' } })
   expect(select.value).toBe('auto')
   fireEvent.click(screen.getByRole('button', { name: '预览实际摘录' }))
   await screen.findByText('授权摘录')
@@ -283,6 +281,9 @@ it('allows manual launch only when preview confirms plan_approval is true', asyn
     return { id: 'run-manual' } as never
   })
   const open = mount()
+  const select = screen.getByLabelText('审批策略') as HTMLSelectElement
+  fireEvent.change(select, { target: { value: 'manual' } })
+  expect(select.value).toBe('manual')
   fireEvent.click(screen.getByRole('button', { name: '预览实际摘录' }))
   await screen.findByText('授权摘录')
   expect(document.body.textContent).toContain('每步手动审批')
