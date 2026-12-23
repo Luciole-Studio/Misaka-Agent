@@ -33,10 +33,11 @@ function Invoke-DesktopProbe([string]$Program, [string]$Argument) {
 }
 function Test-InstalledCli([string]$SlotPath) {
     if (-not (Test-Path -LiteralPath $cliLink -PathType Leaf)) { throw 'CLI shortcut missing.' }
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($cliLink)
+    $shell = New-Object -ComObject Shell.Application
+    $linkTarget = $shell.Namespace((Split-Path -Parent $cliLink)).ParseName((Split-Path -Leaf $cliLink)).GetLink.Path
     $expected = [IO.Path]::GetFullPath((Join-Path $SlotPath 'resources\agent\bin\misaka.exe'))
-    if ([IO.Path]::GetFullPath($link.TargetPath) -ne $expected) {
-        throw "CLI shortcut points outside the installed slot: $($link.TargetPath) != $expected"
+    if ([IO.Path]::GetFullPath($linkTarget) -ne $expected) {
+        throw "CLI shortcut points outside the installed slot: $linkTarget != $expected"
     }
     $env:MISAKA_HOME = Join-Path $env:RUNNER_TEMP 'cli-probe'
     $env:MISAKA_OFFLINE = '1'
