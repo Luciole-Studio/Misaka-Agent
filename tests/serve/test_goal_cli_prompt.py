@@ -76,7 +76,9 @@ async def test_confirm_only_selected_pages_then_open_current_draft(desk, fake_mo
     created = client.execute(["哪些人登记了？"])
     # Select the sample, one continuous range, one send plus one held back.
     ui = Prompt("1", desk.id, "code", 0, "2-3", "2", "1", True)
-    await goal.slash()("confirm", SimpleNamespace(ui=ui))
+    cmd = goal.slash()
+    await cmd("connect", SimpleNamespace(ui=ui))
+    await cmd("confirm", SimpleNamespace(ui=ui))
     assert ui.notifications[-1][1] == "info", ui.notifications
     assert all(s in ui.summary for s in ("哪些人登记了？", "2-3", "local/test", "预留"))
     item = wait(desk, created["id"])
@@ -125,7 +127,9 @@ async def test_confirmation_cannot_approve_unseen_goal_or_range(desk, fake_model
 
     ui = Prompt("1", desk.id, "code", 0, "2-9" if change == "invalid" else "2-3",
                 "2", "1", change != "cancel", before_confirm=alter)
-    await goal.slash()("confirm", SimpleNamespace(ui=ui))
+    cmd = goal.slash()
+    await cmd("connect", SimpleNamespace(ui=ui))
+    await cmd("confirm", SimpleNamespace(ui=ui))
     assert not any(row["authorizationActive"] for row in client.execute(["list"])["goals"])
     assert not fake_model[0]
     if change != "cancel":
@@ -142,7 +146,9 @@ async def test_same_model_name_cannot_redirect_approved_pages(desk, fake_model, 
         client.capabilities["local/test"].update(endpoint="http://other", fingerprint="b" * 64)
 
     ui = Prompt("1", desk.id, "code", 0, "2-3", "2", "1", True, before_confirm=redirect)
-    await goal.slash()("confirm", SimpleNamespace(ui=ui))
+    cmd = goal.slash()
+    await cmd("connect", SimpleNamespace(ui=ui))
+    await cmd("confirm", SimpleNamespace(ui=ui))
     item = wait(desk, created["id"])
     if change == "missing":
         assert ui.summary is None and not item["authorizationActive"]
@@ -164,7 +170,9 @@ async def test_author_can_choose_whether_to_use_the_reserve(desk, fake_model, mo
     client = paired(desk, monkeypatch)
     created = client.execute(["核对登记范围"])
     ui = Prompt("1", desk.id, "code", 0, "2-3", "2", "1", True)
-    await goal.slash()("confirm " + mode, SimpleNamespace(ui=ui))
+    cmd = goal.slash()
+    await cmd("connect", SimpleNamespace(ui=ui))
+    await cmd("confirm " + mode, SimpleNamespace(ui=ui))
     item = wait(desk, created["id"])
     assert item["authScope"].get("allowCloseout", False) is approved
     assert ("断点续写" in ui.summary) is approved
@@ -176,7 +184,9 @@ async def test_choose_project_and_keep_natural_question(desk, monkeypatch):
     client = paired(desk, monkeypatch)
     ui = Prompt("1", "", "code", 0)
     question = "How does Nora's view change?\nCompare the two acts."
-    await goal.slash()(question, SimpleNamespace(ui=ui))
+    cmd = goal.slash()
+    await cmd("connect", SimpleNamespace(ui=ui))
+    await cmd(question, SimpleNamespace(ui=ui))
     assert ui.notifications[-1][1] == "info"
     assert client.execute(["show"])["objective"] == question
 

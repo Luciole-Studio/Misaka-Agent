@@ -889,12 +889,124 @@ class ResearchPart:
             except (ValueError, RuntimeError) as error:
                 ctx.ui.notify(str(error), "error")
 
+        async def local_goal_handler(raw, ctx):
+            from pathlib import Path
+            from misaka.cli import goal_local
+            from misaka.core import goal as goal_core
+            from misaka.core.research.actions import ResearchSpec, start_research
+
+            workspace = _workspace(ctx)
+            root = Path(workspace).resolve()
+            text = str(raw or "").strip()
+            parts = text.split()
+            wid = goal_local._workspace_id(root)
+            gcon = goal_local.connect(root)
+            try:
+                if not parts or parts[0] == "list":
+                    summary = goal_local._describe_local(goal_core.list_goals(gcon, wid, root=root))
+                    ctx.ui.notify(summary, "info")
+                    return
+                cmd = parts[0]
+                if cmd in {"show", "status"}:
+                    gid = parts[1] if len(parts) > 1 else None
+                    target = goal_local._resolve_target(gcon, root, wid, gid)
+                    lines = [goal_local._describe_local(target)]
+                    run_ids = target.get("runIds") or []
+                    if run_ids:
+                        run_status = await asyncio.to_thread(_status, con, run_ids[-1], workspace)
+                        if run_status:
+                            lines.append(run_status)
+                    ctx.ui.notify("\n".join(lines), "info")
+                    return
+                if cmd in {"pause", "stop"}:
+                    gid = parts[1] if len(parts) > 1 else None
+                    target = goal_local._resolve_target(gcon, root, wid, gid)
+                    updated = (
+                        goal_core.pause_goal(gcon, target["id"], root=root, reason="user_paused")
+                        if cmd == "pause"
+                        else goal_core.stop_goal(gcon, target["id"], root=root, reason="user_stopped")
+                    )
+                    run_ids = updated.get("runIds") or []
+                    if run_ids:
+                        active_run = _find_run(con, run_ids[-1], workspace, active=True)
+                        if active_run and active_run["status"] in runs.ACTIVE:
+                            runs.request_stop(con, active_run["id"])
+                            if runs.driverless(active_run):
+                                launch(active_run["id"], ctx, settling=True)
+                    ctx.ui.notify(goal_local._describe_local(updated), "info")
+                    return
+                if cmd == "resume":
+                    gid = parts[1] if len(parts) > 1 else None
+                    target = goal_local._resolve_target(gcon, root, wid, gid)
+                    updated = goal_core.resume_goal(gcon, target["id"], root=root)
+                    run_ids = updated.get("runIds") or []
+                    if run_ids:
+                        rid, task = resume_driver(
+                            {"action": "resume", "run_id": run_ids[-1]},
+                            ctx,
+                            acknowledge=lambda r: ctx.ui.notify(f"已接管持续目标研究 {r}。", "info"),
+                        )
+                        if task is None:
+                            ctx.ui.notify(f"持续目标 {updated['id']}（研究 {rid}）已在当前会话运行中。", "info")
+                        else:
+                            ctx.ui.notify(f"已恢复持续目标 {updated['id']}，正在继续推进研究 {rid}。", "info")
+                        return
+                    ctx.ui.notify(goal_local._describe_local(updated), "info")
+                    return
+
+                if not ctx.isIdle():
+                    ctx.ui.notify("当前对话仍在输出，请等待本轮结束后再输入 /goal。", "error")
+                    return
+                if starts or drivers:
+                    ctx.ui.notify("当前窗口已有进行中的研究，请先用 /goal pause 或 /goal stop 暂停/停止。", "info")
+                    return
+
+                confirmed = goal_local.create_and_confirm_local_goal(
+                    gcon,
+                    root,
+                    text,
+                    mode="standard",
+                    budget_cap=goal_local.DEFAULT_BUDGET,
+                    closeout_reserve=goal_local.DEFAULT_RESERVE,
+                )
+                cfg = _cfg()
+                limits = modes.for_start(
+                    {"mode": "standard", "plan_approval": False, "max_calls": goal_local.DEFAULT_BUDGET},
+                    cfg,
+                )
+                run = await start_research(ResearchSpec(
+                    con=con,
+                    workspace=workspace,
+                    question=text,
+                    limits={**limits, "plan_approval": False},
+                    origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
+                ))
+                goal_local._bind_run_safely(gcon, confirmed["id"], str(run["id"]), root, confirmed)
+                self.session.moments.send_message(
+                    {"customType": "research-discipline", "display": True,
+                     "content": f"持续目标 {confirmed['id']} 已启动（研究 {run['id']}），当前按范围内自动执行推进。",
+                     "details": {"run_id": run["id"], "goal_id": confirmed["id"]}},
+                    {"deliverAs": "followUp", "triggerTurn": False},
+                )
+                launch(run["id"], ctx)
+                ctx.ui.notify(
+                    f"已启动持续目标 {confirmed['id']}（研究 {run['id']}）· 范围内自动执行。"
+                    "随时可用 /goal status 查看进度，/goal pause 暂停，/goal stop 停止。",
+                    "info",
+                )
+            finally:
+                gcon.close()
+
         self.commands.append(CoreCommand(
             "research", "Start a persistent Research Workflow run, or check, stop, close, or resume one.", command,
             request_handler=resume_request,
         ))
         from misaka.cli.goal import slash
-        self.commands.append(CoreCommand("goal", "Manage a continuing goal on the paired local workbench.", slash()))
+        self.commands.append(CoreCommand(
+            "goal",
+            "Start or manage a persistent local research goal: /goal <objective> | status | pause | resume | stop | connect.",
+            slash(local_handler=local_goal_handler),
+        ))
 
         async def cleanup(_event, _ctx):
             startup_tasks = list(starts)

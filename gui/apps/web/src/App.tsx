@@ -3,6 +3,12 @@ import { version as desktopVersion } from '../../../package.json'
 import { GlobalSearch } from './GlobalSearch'
 import { ResearchGraph } from './ResearchGraph'
 import { GoalPanel } from './GoalPanel'
+import {
+  parseGoalCommand,
+  validateAndBuildGoalScope,
+  type Goal,
+  type PageSelection,
+} from './goalHelpers'
 import { Feedback, FeedbackButton } from './Feedback'
 import { ActionCard } from './ActionCard'
 import type { Item } from './CommandMenu'
@@ -1074,7 +1080,84 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         notice(tr('当前服务没有开放这项功能。'), true)
         return
       }
-      setGoalCommand(text.trim().slice(5).trim())
+      const rawGoal = text.trim().slice(5).trim()
+      const parsed = parseGoalCommand(rawGoal)
+      if (parsed.kind === 'create' && w && setup.configured && !setupIssue) {
+        const blocked =
+          desk.data && !desk.error ? (desk.data.localOnly ?? []) : docs.map((d) => d.id)
+        const blockedSet = new Set(blocked)
+        const eligible = docs.filter((d) => !blockedSet.has(d.id) && (d.sourceVersion?.trim() || ''))
+        const preferred = picked.length
+          ? eligible.filter((d) => picked.includes(d.id))
+          : []
+        const chosen = preferred.length ? preferred : eligible
+        const quickSelections: Record<string, PageSelection> = {}
+        for (const d of docs) {
+          quickSelections[d.id] = {
+            selected: chosen.some((item) => item.id === d.id),
+            sourceVersion: d.sourceVersion?.trim() || '',
+            first: '1',
+            last: String(Math.max(1, d.pages || 1)),
+          }
+        }
+        const scopeResult = validateAndBuildGoalScope({
+          docs,
+          blocked,
+          selections: quickSelections,
+          mode: 'standard',
+          allowSupplement: true,
+          setup,
+          members: [],
+          engine: '',
+          memberFirstSourceIds: [],
+        })
+        if (scopeResult.scope) {
+          lock.current = true
+          try {
+            const created = await api.post<Goal>('/goals', {
+              workspaceId: w,
+              requestId: id(),
+              objective: parsed.objective,
+              acceptance: [],
+              budgetCap: 10,
+              closeoutReserve: 2,
+            })
+            const bindRecipients = caps('goalModelBinding')
+            const fingerprints =
+              bindRecipients && setup.modelCapabilities
+                ? Object.fromEntries(
+                    scopeResult.scope.models
+                      .map((ref) => [ref, setup.modelCapabilities?.[ref]?.fingerprint ?? ''])
+                      .filter((entry): entry is [string, string] => entry[1].length === 64),
+                  )
+                : undefined
+            await api.post<Goal>('/goals/' + url(created.id) + '/commands', {
+              action: 'confirm',
+              requestId: id(),
+              expectedVersion: created.version,
+              expectedAuthVersion: created.authVersion,
+              authScope: {
+                ...scopeResult.scope,
+                ...(fingerprints &&
+                Object.keys(fingerprints).length === scopeResult.scope.models.length
+                  ? { modelFingerprints: fingerprints }
+                  : {}),
+                allowSupplement: true,
+              },
+              budgetCap: 10,
+              closeoutReserve: 2,
+            })
+            setText('')
+            notice(tr('持续目标已启动，正在范围内自动推进。'))
+            return
+          } catch {
+            // Fall back to GoalPanel so the user can review or retry cleanly.
+          } finally {
+            lock.current = false
+          }
+        }
+      }
+      setGoalCommand(rawGoal)
       await accessProject('goals')
       return
     }
