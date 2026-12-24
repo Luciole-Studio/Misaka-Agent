@@ -1,6 +1,6 @@
 [project]
 name = "misaka"
-version = "0.19.36"
+version = "0.19.37"
 description = "A research team of AI agents for the humanities and social sciences"
 readme = "README.md"
 requires-python = ">=3.12"

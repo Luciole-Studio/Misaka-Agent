@@ -10,8 +10,8 @@
 <p align="center"><em>比在场更重要的是缺席！御坂御坂敲了敲你的脑袋。</em></p>
 
 <p align="center">
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.1"><img alt="Desktop GUI v0.7.1 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.7.1_Pilot-cb3862?style=flat-square"></a>
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.36" src="https://img.shields.io/badge/CLI_Release-v0.19.36-3b2e35?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.2"><img alt="Desktop GUI v0.7.2 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.7.2_Pilot-cb3862?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.37" src="https://img.shields.io/badge/CLI_Release-v0.19.37-3b2e35?style=flat-square"></a>
   <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>
@@ -19,7 +19,7 @@
 
 <p align="center"><a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a></p>
 
-**桌面应用公开试用（Windows / Linux / macOS）**　[下载 Misaka Desktop 0.7.1](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.1) · [图形界面入门](docs/desktop/quickstart.md) · [安装、数据与排错](docs/desktop/troubleshooting.md) · [构建与验收](docs/desktop/release.md)
+**桌面应用公开试用（Windows / Linux / macOS）**　[下载 Misaka Desktop 0.7.2](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.2) · [图形界面入门](docs/desktop/quickstart.md) · [安装、数据与排错](docs/desktop/troubleshooting.md) · [构建与验收](docs/desktop/release.md)
 
 欢迎试用新版图形界面工作台：安装包覆盖 Windows x64（`Setup.exe`）、Linux x64（`.deb` / `.AppImage`）和 macOS Apple Silicon（`.dmg`），内置网页工作台、随包 `misaka` CLI 和完整 Python 运行环境，使用独立资料目录，不影响已有 CLI 数据。当前为公开试用预发布（Pilot），Windows 与 macOS 暂未签名，首次打开请按系统提示放行；欢迎在 [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues) 反馈体验。
 
@@ -51,7 +51,7 @@
 
 ### <img src="assets/icons/desktop.svg" width="18" height="18" align="absmiddle" alt=""> 方式一：下载桌面应用（GUI，推荐）
 
-前往 [Misaka Desktop 0.7.1 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.1) 下载对应平台的安装包（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）。安装包已自带桌面工作台、随包 `misaka` CLI 与运行环境，装完即可开始研究。更多说明见 [图形界面入门](docs/desktop/quickstart.md) 与 [桌面安装包与命令行](docs/desktop/release.md)。
+前往 [Misaka Desktop 0.7.2 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.2) 下载对应平台的安装包（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）。安装包已自带桌面工作台、随包 `misaka` CLI 与运行环境，装完即可开始研究。更多说明见 [图形界面入门](docs/desktop/quickstart.md) 与 [桌面安装包与命令行](docs/desktop/release.md)。
 
 ### <img src="assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> 方式二：安装独立 CLI
 
