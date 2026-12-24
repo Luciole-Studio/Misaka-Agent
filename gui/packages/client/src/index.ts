@@ -95,6 +95,19 @@ export interface MemberObjection {
   correction?: string
   reason?: string
 }
+export interface PrefixAttributionItem {
+  kind: string
+  section: string
+  index: number | null
+  preserved: number
+  total: number
+}
+export interface PrefixAttribution {
+  total: number
+  appendOnly: number
+  changed: number
+  recent: PrefixAttributionItem[]
+}
 export interface StudyUsage {
   confirmed: number
   total: number | null
@@ -107,6 +120,7 @@ export interface StudyUsage {
   held: number | null
   inFlight: number
   incomplete: boolean
+  prefixAttribution?: PrefixAttribution | null
 }
 export interface Study {
   needsReview?: boolean

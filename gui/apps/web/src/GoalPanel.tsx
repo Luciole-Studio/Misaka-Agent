@@ -1027,20 +1027,6 @@ export function GoalPanel({
                   onChange={(e) => setBudgetCapText(e.target.value)}
                 />
               </label>
-              <label>
-                {tr('收尾预留')}
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={reserveText}
-                  onChange={(e) => {
-                    setReserveText(e.target.value)
-                    if (!Number.isSafeInteger(e.target.valueAsNumber) || e.target.valueAsNumber <= 0)
-                      setAllowCloseout(false)
-                  }}
-                />
-              </label>
               <span className="hint">
                 {tr('已用预算')} {activeGoal.budgetSpent}
               </span>
@@ -1154,62 +1140,81 @@ export function GoalPanel({
               )}
             </div>
 
-            {(supportsNative || engine === 'native' || nativeDowngradeBlocked) && (
-              <div className="explain">
+            <details className="explain" open={engine === 'native' || nativeDowngradeBlocked}>
+              <summary>{tr('高级选项')}</summary>
+              <div className="row" style={{ gap: 12, marginTop: 8 }}>
                 <label>
-                  {tr('调度引擎')}
-                  <select
-                    aria-label={tr('调度引擎')}
-                    value={engine}
-                    disabled={nativeDowngradeBlocked}
+                  {tr('收尾预留')}
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={reserveText}
                     onChange={(e) => {
-                      const next = e.target.value === 'native' ? 'native' : ''
-                      setEngine(next)
-                      if (next === 'native') setAllowCloseout(false)
-                      if (next !== 'native') setMemberFirstIds([])
+                      setReserveText(e.target.value)
+                      if (!Number.isSafeInteger(e.target.valueAsNumber) || e.target.valueAsNumber <= 0)
+                        setAllowCloseout(false)
                     }}
-                  >
-                    <option value="">{tr('研究台默认调度')}</option>
-                    <option value="native" disabled={!supportsNative}>
-                      {tr('原生调度')}
-                    </option>
-                  </select>
+                  />
                 </label>
-                {engine === 'native' && (
-                  <>
-                    <p className="hint">
-                      {tr('原生调度需勾选全部已配置协作者并开启定向补证，且最多支持 3 名协作者。')}
-                    </p>
-                    <p className="hint">
-                      {tr('总管先看其余材料拟定计划，附录由成员先查阅。汇合时总管可查阅全部材料。')}
-                    </p>
-                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      {!supplement && (
-                        <label className="row" style={{ gap: 6 }}>
-                          <input
-                            type="checkbox"
-                            checked={supplement}
-                            onChange={(e) => setSupplement(e.target.checked)}
-                          />
-                          {tr('开启定向补证以启用原生调度')}
-                        </label>
-                      )}
-                      {setup.sisters.length <= 3 &&
-                        setup.sisters.length >= nativeMinMembers &&
-                        nativeMissingMembers && (
-                          <button
-                            type="button"
-                            className="text-btn"
-                            onClick={() => setMembers([...setup.sisters])}
-                          >
-                            {tr('勾选全部已配置协作者')}
-                          </button>
-                        )}
-                    </div>
-                  </>
-                )}
               </div>
-            )}
+              {(supportsNative || engine === 'native' || nativeDowngradeBlocked) && (
+                <div style={{ marginTop: 8 }}>
+                  <label>
+                    {tr('调度引擎')}
+                    <select
+                      aria-label={tr('调度引擎')}
+                      value={engine}
+                      disabled={nativeDowngradeBlocked}
+                      onChange={(e) => {
+                        const next = e.target.value === 'native' ? 'native' : ''
+                        setEngine(next)
+                        if (next === 'native') setAllowCloseout(false)
+                        if (next !== 'native') setMemberFirstIds([])
+                      }}
+                    >
+                      <option value="">{tr('研究台默认调度')}</option>
+                      <option value="native" disabled={!supportsNative}>
+                        {tr('原生调度')}
+                      </option>
+                    </select>
+                  </label>
+                  {engine === 'native' && (
+                    <>
+                      <p className="hint">
+                        {tr('原生调度需勾选全部已配置协作者并开启定向补证，且最多支持 3 名协作者。')}
+                      </p>
+                      <p className="hint">
+                        {tr('总管先看其余材料拟定计划，附录由成员先查阅。汇合时总管可查阅全部材料。')}
+                      </p>
+                      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        {!supplement && (
+                          <label className="row" style={{ gap: 6 }}>
+                            <input
+                              type="checkbox"
+                              checked={supplement}
+                              onChange={(e) => setSupplement(e.target.checked)}
+                            />
+                            {tr('开启定向补证以启用原生调度')}
+                          </label>
+                        )}
+                        {setup.sisters.length <= 3 &&
+                          setup.sisters.length >= nativeMinMembers &&
+                          nativeMissingMembers && (
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => setMembers([...setup.sisters])}
+                            >
+                              {tr('勾选全部已配置协作者')}
+                            </button>
+                          )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </details>
 
             <label>
               {tr('研究模式')}
@@ -1427,9 +1432,7 @@ export function GoalPanel({
 
           {activeGoal.authScope?.materials?.length || activeGoal.authScope?.engine === 'native' ? (
             <details>
-              <summary>
-                {tr('授权范围核对')} · {tr('授权版本')} {activeGoal.authVersion}
-              </summary>
+              <summary>{tr('授权范围核对')}</summary>
               <p>
                 {tr('调度引擎')}：
                 {activeGoal.authScope.engine === 'native' ? tr('原生调度') : tr('研究台默认调度')}
@@ -1496,15 +1499,12 @@ export function GoalPanel({
           <div className="explain">
             <p>
               {tr('调用次数')}：{activeGoal.budgetSpent} / {activeGoal.budgetCap} ·{' '}
-              {tr('剩余预算')}：{activeGoal.budgetRemaining} · {tr('收尾预留')}：{activeGoal.closeoutReserve}
+              {tr('剩余预算')}：{activeGoal.budgetRemaining}
             </p>
             {activeGoal.lastProgressAt ? (
               <p>
                 {tr('最近进展')}：{formatUnixTime(activeGoal.lastProgressAt)}
                 {activeGoal.lastProgressKind ? ` (${goalEventLabel(activeGoal.lastProgressKind)})` : ''}
-                {typeof activeGoal.stalledRounds === 'number'
-                  ? ` · ${tr('停滞轮数')}：${activeGoal.stalledRounds}`
-                  : ''}
               </p>
             ) : null}
             {activeGoal.blocker && (
@@ -1562,7 +1562,11 @@ export function GoalPanel({
             <details>
               <summary>{tr('运行详情')}</summary>
               <p>
-                {tr('目标版本')}：v{activeGoal.version} · {tr('授权版本')}：{activeGoal.authVersion}
+                {tr('目标版本')}：v{activeGoal.version} · {tr('授权版本')}：{activeGoal.authVersion} ·{' '}
+                {tr('收尾预留')}：{activeGoal.closeoutReserve}
+                {typeof activeGoal.stalledRounds === 'number'
+                  ? ` · ${tr('停滞轮数')}：${activeGoal.stalledRounds}`
+                  : ''}
                 {activeGoal.ownerInstanceId ? ` · ${tr('实例')}：${activeGoal.ownerInstanceId}` : ''}
               </p>
             {activeGoal.taskIds?.length > 0 && (

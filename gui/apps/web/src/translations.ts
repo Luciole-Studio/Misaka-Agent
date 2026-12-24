@@ -1,4 +1,45 @@
 export const dictionary: Record<string, [string, string]> = {
+  首次请求: ['First request', '初回リクエスト'],
+  前缀复用: ['Prefix reused', 'プレフィックス再利用'],
+  切换模型: ['Model changed', 'モデル変更'],
+  系统提示变更: ['System prompt changed', 'システムプロンプト変更'],
+  工具列表变更: ['Tool list changed', 'ツール一覧変更'],
+  历史消息变更: ['History mutated', '履歴メッセージ変更'],
+  缓存窗口过期: ['Cache TTL expired', 'キャッシュ有効期限切れ'],
+  '前缀归因：共 {total} 次请求（前缀复用 {reused} 次，变动 {changed} 次）': [
+    'Prefix attribution: {total} requests ({reused} reused, {changed} changed)',
+    'プレフィックス帰属：{total} 件のリクエスト（再利用 {reused} 件、変更 {changed} 件）',
+  ],
+  '最近变动：': ['Recent changes: ', '最近の変更：'],
+  '模型接口触发频率限制（429），请稍等片刻后重试，或切换备用模型。': [
+    'Model API rate-limited (429). Wait a moment and retry, or switch to a backup model.',
+    'モデル API がレート制限（429）に達しました。少し待って再試行するか、別のモデルに切り替えてください。',
+  ],
+  '模型或密钥未配置有效凭据，请打开模型设置检查。': [
+    'No valid model or API credential is configured. Open Model Settings to check.',
+    '有効なモデルまたは API 認証情報が未設定です。モデル設定を開いて確認してください。',
+  ],
+  '该 PDF 缺少可提取文本层，请先在材料库执行文字识别（OCR）后再引用。': [
+    'This PDF has no extractable text layer. Run OCR in the Library before citing it.',
+    'この PDF には抽出可能なテキスト層がありません。資料ライブラリで OCR を実行してから引用してください。',
+  ],
+  '持续目标已触及预算上限或收尾预留，请前往持续目标面板核对并调整预算。': [
+    'The goal reached its budget cap or closeout reserve. Open Goals to review and adjust the budget.',
+    '継続目標が予算上限または仕上げ予約に達しました。継続目標パネルで予算を確認・調整してください。',
+  ],
+  '已导入 {count} 份材料，已自动选中前 12 份，其余已存入材料库': [
+    'Imported {count} materials. Auto-selected the first 12; the rest are saved in the Library.',
+    '{count} 件の資料を取り込みました。先頭 12 件を自動選択し、残りは資料ライブラリに保存しました。',
+  ],
+  '已导入 {count} 份材料，受限材料未自动选中，可在材料库查看': [
+    'Imported {count} materials. Restricted items were not auto-selected and remain in the Library.',
+    '{count} 件の資料を取り込みました。制限付き資料は自動選択せず、資料ライブラリに保存しました。',
+  ],
+  打开模型设置: ['Open model settings', 'モデル設定を開く'],
+  查看持续目标: ['View goals', '継続目標を見る'],
+  打开材料库: ['Open library', '資料ライブラリを開く'],
+  扫描件需要文字识别: ['Scanned PDFs need OCR', 'スキャン PDF には OCR が必要です'],
+  高级选项: ['Advanced options', '詳細オプション'],
   运行详情: ['Run details', '実行の詳細'],
   收起: ['Collapse', '折りたたむ'],
   '工作稿预览': ['Draft preview', '作業中の原稿'],

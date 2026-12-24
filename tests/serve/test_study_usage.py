@@ -52,3 +52,33 @@ def test_cli_reads_authorized_preview_and_keeps_author_choice_distinct():
     ])
     assert client.manuscript(item, "r")["manuscript"]["body"] == "作者采用"
     assert client.manuscript(item, "r", edition=2)["manuscript"]["body"] == "新版本"
+
+
+def test_native_usage_projects_prefix_attribution_without_plaintext(monkeypatch):
+    rows = [
+        {"event": "provider_usage", "request_id": "r1", "status": "reported", "normalized": {
+            "input": 100, "output": 20, "cache_read": 80, "cache_write": 0, "total": 120, "reasoning": 0,
+        }},
+        {"event": "context_prefix_diff", "status": "first_request", "reason": "none",
+         "counts": {"preserved_prefix_messages": 0, "total_messages": 2}},
+        {"event": "context_prefix_diff", "status": "append_only", "reason": "none",
+         "counts": {"preserved_prefix_messages": 2, "total_messages": 4}},
+        {"event": "context_prefix_diff", "status": "system_changed", "reason": "system",
+         "counts": {"preserved_prefix_messages": 0, "total_messages": 5, "first_changed_index": 0},
+         "secret_prompt": "SHOULD_NOT_LEAK"},
+    ]
+    monkeypatch.setattr(study_usage, "read_trace", lambda *args, **kwargs: (rows, False))
+    result = study_usage.native_usage("r_prefix", {"used": 120, "calls": {"confirmed": 1, "unknown": 0, "inFlight": 0}})
+    prefix = result["prefixAttribution"]
+    assert prefix["total"] == 3
+    assert prefix["appendOnly"] == 1
+    assert prefix["changed"] == 1
+    assert len(prefix["recent"]) == 3
+    assert prefix["recent"][-1] == {
+        "kind": "system_changed",
+        "section": "system",
+        "index": 0,
+        "preserved": 0,
+        "total": 5,
+    }
+    assert "SHOULD_NOT_LEAK" not in str(prefix)
