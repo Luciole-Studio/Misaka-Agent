@@ -360,7 +360,7 @@ def test_declined_demonstrated_error_still_blocked_at_final_gate(lab):  # noqa: 
     assert workflow._unfinished_reason(con, run["id"]) is not None
 
 
-def test_followup_requires_matching_finished_card(lab):
+def test_followup_requires_matching_finished_card(lab):  # noqa: F811
     con, run, root = lab.con, lab.run, lab.root
     tid = _link_research_card(lab)
     _deliver_card(lab, tid, objections=[_sample_objection()])
@@ -376,7 +376,7 @@ def test_followup_requires_matching_finished_card(lab):
     assert not runs.member_objection_blockers(con, run["id"])
 
 
-def test_unchanged_wrong_manuscript_is_withdrawn_after_two_repairs(lab, monkeypatch):
+def test_unchanged_wrong_manuscript_is_withdrawn_after_two_repairs(lab, monkeypatch):  # noqa: F811
     con, run = lab.con, lab.run
     tid = _link_research_card(lab)
     _deliver_card(lab, tid, objections=[_sample_objection(claim="水灾发生在七月", demonstrated_error=True)])
@@ -399,7 +399,7 @@ def test_unchanged_wrong_manuscript_is_withdrawn_after_two_repairs(lab, monkeypa
     assert "member_correction_missing" in {item["code"] for item in details["errors"]}
 
 
-def test_same_claim_new_evidence_reopens_new_batch(lab, monkeypatch):
+def test_same_claim_new_evidence_reopens_new_batch(lab, monkeypatch):  # noqa: F811
     con, run, node = lab.con, lab.run, lab.root
     tid = _link_research_card(lab)
     _deliver_card(lab, tid, objections=[_sample_objection()])

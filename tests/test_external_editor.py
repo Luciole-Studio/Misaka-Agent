@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,8 +31,7 @@ async def runExternalEditor(fixtureFlag: str | None = None) -> tuple[Any, dict[s
                 "content": "original",
             }
         )
-        with open(capturePath, encoding="utf-8") as file:
-            capture = json.load(file)
+        capture = json.loads(Path(capturePath).read_text(encoding="utf-8"))
         return result, capture
     finally:
         shutil.rmtree(testDirectory, ignore_errors=True)

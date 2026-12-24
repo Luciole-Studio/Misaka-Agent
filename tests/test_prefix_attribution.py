@@ -4,7 +4,11 @@ from __future__ import annotations
 from misaka.ai.types import Context, SystemMessage, Tool, UserMessage
 from misaka.ai.utils.transcript import declarationsEqual, getToolStateChanges
 from misaka.cli import trace as trace_cli
-from misaka.core.prefix_attribution import PrefixTracker, compare_fingerprints, fingerprint_context
+from misaka.core.prefix_attribution import (
+    PrefixTracker,
+    compare_fingerprints,
+    fingerprint_context,
+)
 from misaka.core.runtime_trace import SessionTrace, read_trace, trace_scope
 
 

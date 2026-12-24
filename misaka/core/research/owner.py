@@ -197,7 +197,6 @@ class ResearchOwner(owners.CardOwner):
 
     async def check_findings(self, con, row, findings):
         import asyncio
-
         import os
 
         from misaka.core.research import locators, scope, verification

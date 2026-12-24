@@ -52,8 +52,7 @@ async def test_keeps_concurrent_session_exports_isolated(monkeypatch: pytest.Mon
             pass
 
     async def spawn(*args: Any, **_kwargs: Any) -> _Process:
-        with open(args[-1], encoding="utf-8") as file:
-            uploads.append(file.read())
+        uploads.append(Path(args[-1]).read_text(encoding="utf-8"))
         return _Process(f"https://gist.github.com/test/{len(uploads)}\n")
 
     monkeypatch.setattr(session_share.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
@@ -67,8 +66,7 @@ async def test_keeps_concurrent_session_exports_isolated(monkeypatch: pytest.Mon
 
     def context(name: str) -> SessionShareContext:
         async def exportToHtml(filePath: str, _options: Any = None) -> None:
-            with open(filePath, "w", encoding="utf-8") as file:
-                file.write(name)
+            Path(filePath).write_text(name, encoding="utf-8")
             if name == "A":
                 aWritten.set_result(None)
                 await bWritten

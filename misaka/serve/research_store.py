@@ -71,7 +71,7 @@ def excerpt_digest(workspace):
 
 def check_desk_grant(row, workspace, *, dispatch=False, state=None, grant_db=None, receiver=None):
     """Recheck the separate Desk grant without acquiring a second SQLite write lock."""
-    if "desk_digest" not in row.keys() or row["desk_digest"] is None:
+    if "desk_digest" not in row.keys() or row["desk_digest"] is None:  # noqa: SIM118 - sqlite3.Row
         return
     from misaka.serve import desk_store
 

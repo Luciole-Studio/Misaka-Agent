@@ -110,7 +110,7 @@ def _typed(value, kind):
             return value
         for fmt in _DATE_FORMATS:
             try:
-                return _dt.datetime.strptime(str(value), fmt)
+                return _dt.datetime.strptime(str(value), fmt)  # noqa: DTZ007 - Excel/openpyxl cells require naive datetimes
             except ValueError:
                 continue
         return value

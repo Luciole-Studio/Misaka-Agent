@@ -8,7 +8,8 @@ from uuid import uuid4
 import pytest
 from starlette.exceptions import HTTPException
 
-from misaka.serve import desk, desk_model, desk_store as store, research_store
+from misaka.serve import desk, desk_model, research_store
+from misaka.serve import desk_store as store
 from misaka.serve.desk_commands import Plan
 from tests.serve.test_desk import Desk, browser
 

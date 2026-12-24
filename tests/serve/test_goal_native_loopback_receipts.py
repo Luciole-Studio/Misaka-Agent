@@ -18,13 +18,13 @@ def test_goal_tracks_one_native_study_through_author_review(client, model):
     sid = source["id"]
     _, material = desk_store.material(client.app.state.root, desk.id, sid)
     model_id = "local-fixture/local-model"
-    scope = dict(engine="native", members=members, models=[model_id], tools=["read"],
-                 mode="standard", allowSupplement=True, memberModels=dict.fromkeys(members, model_id),
-                 materials=[dict(sourceId=sid, sourceVersion=material.digest, ranges=[dict(first=1, last=1)])])
+    scope = {"engine": "native", "members": members, "models": [model_id], "tools": ["read"],
+                 "mode": "standard", "allowSupplement": True, "memberModels": dict.fromkeys(members, model_id),
+                 "materials": [{"sourceId": sid, "sourceVersion": material.digest, "ranges": [{"first": 1, "last": 1}]}]}
     goal = post(client, workspaceId=desk.id, objective="水灾发生在几月？", requiredAnswers=["月份"])
     detail = URL + "/" + goal["id"]
-    confirm = dict(action="confirm", requestId="confirm-native", expectedVersion=goal["version"],
-                   expectedAuthVersion=goal["authVersion"], authScope=scope, budgetCap=103, closeoutReserve=3)
+    confirm = {"action": "confirm", "requestId": "confirm-native", "expectedVersion": goal["version"],
+                   "expectedAuthVersion": goal["authVersion"], "authScope": scope, "budgetCap": 103, "closeoutReserve": 3}
     assert not model.requests
     assert post(client, detail + "/commands", **confirm)["status"] == "running"
     assert post(client, detail + "/commands", **confirm)["idempotentReplay"]

@@ -7,6 +7,7 @@ altering or falling back to the scoped Desk runner.
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -211,7 +212,7 @@ async def approve_and_launch(app, root: Path, wid: str, run_snapshot: dict, requ
             try:
                 runs.set_state(manager.con, rid, status="stopped", phase="launch_failed")
             except Exception:
-                pass
+                logging.getLogger(__name__).warning("Failed to mark native run %s as launch_failed", rid, exc_info=True)
         message = exc.detail if isinstance(exc, HTTPException) else "原生研究启动失败，未回退到旧引擎。"
         await asyncio.to_thread(_mark_interrupted_sync, root, wid, rid, attempt, message, native_run)
         raise

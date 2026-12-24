@@ -8,7 +8,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
-from misaka.ai.utils.transcript import _canonical_json, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration
+from misaka.ai.utils.transcript import (
+    _canonical_json,
+    getCurrentSystemPrompt,
+    getCurrentTools,
+    toToolDeclaration,
+)
 from misaka.utils.values import read_field
 
 DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000

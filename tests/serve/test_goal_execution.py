@@ -1,9 +1,11 @@
 """Drive the actual local service. Only the model boundary is replaced."""
 import time
 import uuid
+
 import pytest
+
 from misaka.serve import desk_model, desk_store
-from tests.serve.test_desk import desk, fake_model
+from tests.serve.test_desk import desk, fake_model  # noqa: F401 - pytest fixtures
 
 URL = "/api/v1/goals"
 
@@ -15,7 +17,7 @@ def post(client, path=URL, **payload):
     return r.json()
 
 
-def start(desk, *, budget=4, **options):
+def start(desk, *, budget=4, **options):  # noqa: F811
     sid = desk.state["sampleId"]
     _, src = desk_store.material(desk.client.app.state.root, desk.id, sid)
     g = post(desk.client, workspaceId=desk.id, objective="哪些人没有登记？", **options)
@@ -24,12 +26,12 @@ def start(desk, *, budget=4, **options):
     return control(desk, g, "confirm", authScope=scope, budgetCap=budget, closeoutReserve=1)
 
 
-def control(desk, g, action, **kwargs):
+def control(desk, g, action, **kwargs):  # noqa: F811
     return post(desk.client, URL+"/"+g["id"]+"/commands", action=action, expectedVersion=g["version"],
                 expectedAuthVersion=g["authVersion"], **kwargs)
 
 
-def wait(desk, gid):
+def wait(desk, gid):  # noqa: F811
     end = time.monotonic() + 15
     while time.monotonic() < end:
         current = desk.client.get(URL+"/"+gid).json()
@@ -40,7 +42,8 @@ def wait(desk, gid):
 
 
 def test_review_only_requires_complete_matched_evidence():
-    from misaka.core.research import desk as engine, desk_evidence
+    from misaka.core.research import desk as engine
+    from misaka.core.research import desk_evidence
 
     run = {"sourceId": "book", "sourceVersion": "v1", "practice": False, "receipts": [],
            "issues": [], "chosen": [], "versions": []}
@@ -63,7 +66,7 @@ def test_review_only_requires_complete_matched_evidence():
     assert not desk_evidence.needs_only_author_review(version())
 
 
-def test_goal_leaves_matched_citations_to_author_without_supplement(desk, fake_model, monkeypatch):
+def test_goal_leaves_matched_citations_to_author_without_supplement(desk, fake_model, monkeypatch):  # noqa: F811
     from misaka.cli.goal import Client, describe
 
     calls = []
@@ -83,8 +86,8 @@ def test_goal_leaves_matched_citations_to_author_without_supplement(desk, fake_m
     assert row["adopted"] is None and version["pending"]
     assert "等待作者核验" not in describe(result)
     desk.do("revise", runId=row["id"], version=1, body=version["body"],
-            checks=[dict(paragraphId=version["paragraphs"][0]["id"], page=2, quote="在册一百户",
-                         relation="support", reason="名册记载在册户。")])
+            checks=[{"paragraphId": version["paragraphs"][0]["id"], "page": 2, "quote": "在册一百户",
+                         "relation": "support", "reason": "名册记载在册户。"}])
     class LocalClient(Client):
         def __init__(self):
             self.workspace = desk.id
@@ -117,7 +120,7 @@ def counterexample(monkeypatch):
     monkeypatch.setattr(desk_evidence, "evidence", checked)
 
 
-def test_goal_revisits_gaps_preserves_boundaries_and_closes_once(desk, fake_model, monkeypatch, counterexample):
+def test_goal_revisits_gaps_preserves_boundaries_and_closes_once(desk, fake_model, monkeypatch, counterexample):  # noqa: F811
     calls = []
     async def ask(model, prompt, check):
         check()
@@ -135,7 +138,7 @@ def test_goal_revisits_gaps_preserves_boundaries_and_closes_once(desk, fake_mode
     assert len(calls)==2
 
 
-def test_new_source_enables_one_last_revision_without_spending_reserve(desk, fake_model, monkeypatch, counterexample):
+def test_new_source_enables_one_last_revision_without_spending_reserve(desk, fake_model, monkeypatch, counterexample):  # noqa: F811
     prompts = []
     async def ask(model, prompt, check):
         check()
@@ -151,7 +154,7 @@ def test_new_source_enables_one_last_revision_without_spending_reserve(desk, fak
     assert all(not run.get("adopted") for run in desk.read()["runs"])
 
 
-def test_withdrawal_of_prior_delivery_fences_an_active_revision(desk, fake_model, monkeypatch, counterexample):
+def test_withdrawal_of_prior_delivery_fences_an_active_revision(desk, fake_model, monkeypatch, counterexample):  # noqa: F811
     import asyncio
     import threading
     entered = threading.Event()
@@ -176,7 +179,7 @@ def test_withdrawal_of_prior_delivery_fences_an_active_revision(desk, fake_model
     assert "名册记载" not in runs[0].get("question", "")
 
 
-def test_pause_does_not_rearm_after_unknown_request(desk, fake_model, monkeypatch):
+def test_pause_does_not_rearm_after_unknown_request(desk, fake_model, monkeypatch):  # noqa: F811
     import asyncio
     import threading
     entered = threading.Event()
@@ -195,7 +198,7 @@ def test_pause_does_not_rearm_after_unknown_request(desk, fake_model, monkeypatc
         "expectedVersion":paused["version"],"requestId":uuid.uuid4().hex}).status_code==409
 
 
-def test_author_checks_are_bound_to_visible_edition(desk, fake_model, monkeypatch):
+def test_author_checks_are_bound_to_visible_edition(desk, fake_model, monkeypatch):  # noqa: F811
     async def ask(model, prompt, check):
         check()
         return "名册记载在册一百户 [1:2]。"
@@ -208,8 +211,8 @@ def test_author_checks_are_bound_to_visible_edition(desk, fake_model, monkeypatc
     rid = row["id"]
     part = row["versions"][0]["paragraphs"][0]
     desk.do("revise",runId=rid,version=1,body=row["versions"][0]["body"],
-            checks=[dict(paragraphId=part["id"], page=2, quote="在册一百户",
-                         relation="support", reason="第二页原文明确限定为在册户。")])
+            checks=[{"paragraphId": part["id"], "page": 2, "quote": "在册一百户",
+                         "relation": "support", "reason": "第二页原文明确限定为在册户。"}])
     assert desk.run["status"]=="done",desk.run["pending"]
     first = control(desk,current,"verify",item="限定范围",runId=rid,edition=2,reason="仅指在册户。")
     assert first["pendingItems"] == ["人数"]
@@ -218,7 +221,7 @@ def test_author_checks_are_bound_to_visible_edition(desk, fake_model, monkeypatc
     assert f"{rid}:v2" in done["manuscriptVersions"]
     assert desk.read()["runs"][0]["adopted"] is None
 
-def test_manual_verification_closes_without_erasing_source_notes(desk, fake_model, monkeypatch):
+def test_manual_verification_closes_without_erasing_source_notes(desk, fake_model, monkeypatch):  # noqa: F811
     async def ask(model, prompt, check):
         check()
         return "名册上有一百户，不能推及全县 [1:2]。"

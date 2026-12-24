@@ -70,7 +70,7 @@ async def drive(home, monkeypatch, turns, *, managed=True, drafting=False, stop=
         session.dispose()
 
 
-async def test_managed_dispatch_stops_after_two_rejected_batches(prompt_home, monkeypatch):
+async def test_managed_dispatch_stops_after_two_rejected_batches(prompt_home, monkeypatch):  # noqa: F811
     response = await drive(prompt_home, monkeypatch, [("toolUse", [ASSIGN])] * 3,
                            rejected={"c0-0", "c1-0"})
     assert "连续两次未通过提交检查" in response[1] and response[2] == 2
@@ -124,7 +124,7 @@ async def test_managed_text_cut_still_continues(prompt_home, monkeypatch):  # no
 
 
 @pytest.mark.parametrize("split", [False, True, "cut", "unsolicited"])
-async def test_last_root_call_is_plain_manuscript_even_after_a_read(prompt_home, monkeypatch, split):
+async def test_last_root_call_is_plain_manuscript_even_after_a_read(prompt_home, monkeypatch, split):  # noqa: F811
     from contextlib import closing
     from types import SimpleNamespace
 

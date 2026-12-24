@@ -32,7 +32,7 @@ def _window(tmp_path, replies, *, context_window=128000):
 
     async def send(message, _options):
         sent.append(message["content"])
-        for observer in list(observers):
+        for observer in observers.copy():
             observer({"type": "message_end", "message": queue.pop(0)})
 
     session = SimpleNamespace(

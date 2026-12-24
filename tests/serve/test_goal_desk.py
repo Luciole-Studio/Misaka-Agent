@@ -7,7 +7,6 @@ from misaka.core import goal
 from misaka.core.platform import tasks
 from misaka.serve import desk_store, research_store
 
-
 MATERIAL = {"sourceId": "s", "sourceVersion": "a"*64, "ranges": [{"first": 3, "last": 6}]}
 SCOPE = {"materials": [MATERIAL], "models": ["Q"], "mode": "standard", "tools": ["read"]}
 
@@ -41,10 +40,9 @@ def test_decision_checks_frozen_material_and_model(board):
 
 def test_control_transactions_preserve_outer_rollback_and_version(board):
     con, g = board
-    with pytest.raises(RuntimeError):
-        with tasks.write_txn(con):
-            goal.pause_goal(con, g["id"])
-            raise RuntimeError("rollback")
+    with pytest.raises(RuntimeError), tasks.write_txn(con):
+        goal.pause_goal(con, g["id"])
+        raise RuntimeError("rollback")
     assert goal.get_goal(con, g["id"])["status"] == "running"
     paused = goal.pause_goal(con, g["id"])
     assert paused["version"] > g["version"]

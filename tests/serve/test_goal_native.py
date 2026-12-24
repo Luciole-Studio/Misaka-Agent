@@ -1,8 +1,8 @@
 """Offline end-to-end tests for /goal with authScope.engine='native'."""
 from __future__ import annotations
 
-import time
 import json
+import time
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -194,7 +194,7 @@ def test_scope_validation_and_default_unchanged(goal_native_env):
 
 
 def test_native_goal_member_mismatch_and_budget_reserve_block_dispatch(goal_native_env):
-    client, root, wid, sid, models, launched, scoped_calls, _ = goal_native_env
+    client, root, wid, sid, _models, launched, scoped_calls, _ = goal_native_env
 
     # Mismatched member scope must block before launching native research.
     g1 = _post(client, workspaceId=wid, objective="哪些人没有登记？")
@@ -215,7 +215,7 @@ def test_native_goal_member_mismatch_and_budget_reserve_block_dispatch(goal_nati
 
 
 def test_native_goal_waits_without_duplicate_dispatch_and_tracks_ledger(goal_native_env):
-    client, root, wid, sid, models, launched, scoped_calls, _ = goal_native_env
+    client, root, wid, sid, _models, launched, scoped_calls, _ = goal_native_env
 
     g = _post(client, workspaceId=wid, objective="哪些人没有登记？")
     scope = _native_scope(root, wid, sid)
@@ -265,7 +265,7 @@ def test_native_goal_waits_without_duplicate_dispatch_and_tracks_ledger(goal_nat
 
 
 def test_native_goal_pause_resume_revoke(goal_native_env, monkeypatch):
-    client, root, wid, sid, models, launched, scoped_calls, _ = goal_native_env
+    client, root, wid, sid, _models, launched, scoped_calls, _ = goal_native_env
 
     g = _post(client, workspaceId=wid, objective="核对赈粮范围")
     scope = _native_scope(root, wid, sid)
@@ -324,7 +324,7 @@ def test_native_goal_pause_resume_revoke(goal_native_env, monkeypatch):
 
 
 def test_native_goal_requires_verification_for_required_answers(goal_native_env):
-    client, root, wid, sid, models, launched, scoped_calls, _ = goal_native_env
+    client, root, wid, sid, _models, launched, scoped_calls, _ = goal_native_env
 
     g = _post(
         client,
@@ -352,8 +352,8 @@ def test_native_goal_requires_verification_for_required_answers(goal_native_env)
     version = desk.run["versions"][0]
     assert version["pending"]
     desk.do("revise", runId=rid, version=1, body=version["body"], checks=[
-        dict(paragraphId=version["paragraphs"][0]["id"], page=2, quote="在册一百户",
-             relation="support", reason="第二页原文明确限定为在册户。")
+        {"paragraphId": version["paragraphs"][0]["id"], "page": 2, "quote": "在册一百户",
+             "relation": "support", "reason": "第二页原文明确限定为在册户。"}
     ])
     assert desk.run["status"] == "done", desk.run["pending"]
     first = _control(client, waiting, "verify", item="限定范围", runId=rid, edition=2, reason="仅指在册户。")
@@ -370,11 +370,10 @@ def test_native_unknown_receipt_blocks_replay_after_stop(goal_native_env):
     scope = _native_scope(root, wid, sid)
     _control(client, goal_row, "confirm", authScope=scope, budgetCap=3, closeoutReserve=1)
     rid = _wait_until(lambda: launched and launched[0]["run"]["id"])
-    with closing(research_store.connect(CFG["db"])) as con:
-        with tasks.write_txn(con):
-            con.execute("INSERT INTO desktop_research_calls VALUES (?,?,?,?,?,?,?)",
-                        (rid, 1, "task_uncertain", "local/test", 1, "id", "unknown"))
-            runs.set_state(con, rid, status="stopped", phase="stopped")
+    with closing(research_store.connect(CFG["db"])) as con, tasks.write_txn(con):
+        con.execute("INSERT INTO desktop_research_calls VALUES (?,?,?,?,?,?,?)",
+                    (rid, 1, "task_uncertain", "local/test", 1, "id", "unknown"))
+        runs.set_state(con, rid, status="stopped", phase="stopped")
     url = f"{GOALS}/{goal_row['id']}"
     blocked = _wait_until(lambda: (cur := client.get(url).json()) and cur["status"] == "blocked" and cur)
     assert blocked["blocker"] == "uncertain_in_flight"
@@ -392,9 +391,8 @@ def test_stale_active_native_worker_interrupts_without_sync_overwrite_and_resume
     rid = _wait_until(lambda: launched and launched[0]["run"]["id"])
 
     # While owner is still live (recoverable=False), goal keeps waiting without interrupting.
-    with closing(research_store.connect(CFG["db"])) as con:
-        with tasks.write_txn(con):
-            runs.set_state(con, rid, status="active", phase="running")
+    with closing(research_store.connect(CFG["db"])) as con, tasks.write_txn(con):
+        runs.set_state(con, rid, status="active", phase="running")
     _wait_until(lambda: recoverable_state["calls"] >= 1, message="should verify owner liveness")
     assert client.get(f"{GOALS}/{g['id']}").json()["status"] == "running"
 
@@ -439,9 +437,8 @@ def test_stale_active_native_worker_preserves_waiting_input_and_unknown_fence(go
     scope = _native_scope(root, wid, sid)
     _control(client, g1, "confirm", authScope=scope, budgetCap=5, closeoutReserve=1)
     rid1 = _wait_until(lambda: launched and launched[0]["run"]["id"])
-    with closing(research_store.connect(CFG["db"])) as con:
-        with tasks.write_txn(con):
-            runs.set_state(con, rid1, status="waiting_input", phase="clarify")
+    with closing(research_store.connect(CFG["db"])) as con, tasks.write_txn(con):
+        runs.set_state(con, rid1, status="waiting_input", phase="clarify")
     recoverable_state["value"] = True
     waiting = _wait_until(
         lambda: (cur := client.get(f"{GOALS}/{g1['id']}").json()) and cur["nextStep"] == "请在研究图中补充说明" and cur,
@@ -473,13 +470,12 @@ def test_stale_active_native_worker_preserves_waiting_input_and_unknown_fence(go
     g2 = _post(client, workspaceId=wid, objective="核对未决回执")
     _control(client, g2, "confirm", authScope=scope, budgetCap=5, closeoutReserve=1)
     rid2 = _wait_until(lambda: len(launched) == 2 and launched[1]["run"]["id"])
-    with closing(research_store.connect(CFG["db"])) as con:
-        with tasks.write_txn(con):
-            runs.set_state(con, rid2, status="active", phase="running")
-            con.execute(
-                "INSERT INTO desktop_research_calls VALUES (?,?,?,?,?,?,?)",
-                (rid2, 1, "task_inflight", "local/test", 1, "id_dead", "inFlight"),
-            )
+    with closing(research_store.connect(CFG["db"])) as con, tasks.write_txn(con):
+        runs.set_state(con, rid2, status="active", phase="running")
+        con.execute(
+            "INSERT INTO desktop_research_calls VALUES (?,?,?,?,?,?,?)",
+            (rid2, 1, "task_inflight", "local/test", 1, "id_dead", "inFlight"),
+        )
     recoverable_state["value"] = True
     blocked = _wait_until(
         lambda: (cur := client.get(f"{GOALS}/{g2['id']}").json()) and cur["status"] == "blocked" and cur,
@@ -491,19 +487,18 @@ def test_stale_active_native_worker_preserves_waiting_input_and_unknown_fence(go
 
 
 def test_native_failed_with_known_receipts_permits_explicit_resume_same_id(goal_native_env, monkeypatch):
-    client, root, wid, sid, _, launched, scoped_calls, recoverable_state = goal_native_env
+    client, root, wid, sid, _, launched, scoped_calls, _recoverable_state = goal_native_env
     g = _post(client, workspaceId=wid, objective="核对失败恢复")
     scope = _native_scope(root, wid, sid)
     _control(client, g, "confirm", authScope=scope, budgetCap=5, closeoutReserve=1)
     rid = _wait_until(lambda: launched and launched[0]["run"]["id"])
 
-    with closing(research_store.connect(CFG["db"])) as con:
-        with tasks.write_txn(con):
-            con.execute(
-                "INSERT INTO desktop_research_calls VALUES (?,?,?,?,?,?,?)",
-                (rid, 1, "task_ok", "local/test", 1, "id1", "confirmed"),
-            )
-            runs.set_state(con, rid, status="failed", phase="failed")
+    with closing(research_store.connect(CFG["db"])) as con, tasks.write_txn(con):
+        con.execute(
+            "INSERT INTO desktop_research_calls VALUES (?,?,?,?,?,?,?)",
+            (rid, 1, "task_ok", "local/test", 1, "id1", "confirmed"),
+        )
+        runs.set_state(con, rid, status="failed", phase="failed")
 
     blocked = _wait_until(
         lambda: (cur := client.get(f"{GOALS}/{g['id']}").json()) and cur["status"] == "blocked" and cur,

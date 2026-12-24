@@ -903,7 +903,7 @@ def validate_assignment(run, value, roster, *, round, forks=False, root=False):
     # A managed deep study has already authorized a roster. Never infer an
     # external reviewer or override a named one. Flag a shared author in report.
     if (round == 1 and not modes.is_standard(run) and value.get("status") == "ready"
-            and not value.get("red_team") and roster and "id" in run.keys()
+            and not value.get("red_team") and roster and "id" in run.keys()  # noqa: SIM118 - sqlite3.Row
             and os.environ.get(RUN_ENV) == run["id"]):
         names = [member["id"] if isinstance(member, dict) else str(member) for member in roster]
         assigned = [card.get("assignee") for card in value.get("tasks", [])]
@@ -1719,7 +1719,7 @@ def validate_objection_dispositions(objections, value, *, forks=True, known_deci
         if disp in {"supplement_evidence", "reassign"}:
             if not plan_ref:
                 raise ValueError(f"Objection {item['issue_id']} requires the next approved card's local_id.")
-            bare = plan_ref[len(next_prefix):] if plan_ref.startswith(next_prefix) else plan_ref
+            bare = plan_ref.removeprefix(next_prefix)
             if not local_pattern.fullmatch(bare):
                 raise ValueError(
                     f"Objection {item['issue_id']} plan_ref must be a valid next-round local_id "

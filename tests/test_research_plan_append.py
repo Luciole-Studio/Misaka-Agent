@@ -105,8 +105,8 @@ async def test_interrupted_dispatch_resumes_without_publishing_partial_plan(stat
     con, run, root = state
     directory = run["workspace"]
     owner = ctx(str(Path(directory) / "session.jsonl"))
-    options = dict(key="plan", name="misaka_research_assign", description="d",
-                   model=commands.Plan, validate=validate, session_dir=directory, merge=commands.merge_plan)
+    options = {"key": "plan", "name": "misaka_research_assign", "description": "d",
+                   "model": commands.Plan, "validate": validate, "session_dir": directory, "merge": commands.merge_plan}
     tool = commands.tool(con, run, root, **options)
     await tool.execute("one", {**first_plan(), "more": True}, None, None, owner)
     bad = {"status": "ready", "append": True, "tasks": [task("b", dependencies=["unknown"])]}

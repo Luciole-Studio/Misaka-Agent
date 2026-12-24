@@ -24,10 +24,10 @@ _HANDOFF = re.compile(
 
 
 _PAGE_HEADER = re.compile(r"^p(\d+) \[\d+:\d+\] sources\.md#L\d+-L\d+$", re.MULTILINE)
-_PRIORITY = re.compile(r"反例|反证|更正|勘误|撤回|作废|erratum|correction|counterevidence|retraction", re.I)
+_PRIORITY = re.compile(r"反例|反证|更正|勘误|撤回|作废|erratum|correction|counterevidence|retraction", re.IGNORECASE)
 _QUALIFIER = re.compile(
     r"反例|反证|更正|勘误|但是|相反|局限|无法|不能|不足以|"
-    r"\b(?:however|but|limitation[s]?|contrary|cannot|correction|exception|caveat|erratum)\b", re.I)
+    r"\b(?:however|but|limitation[s]?|contrary|cannot|correction|exception|caveat|erratum)\b", re.IGNORECASE)
 
 
 def project_reads(messages):

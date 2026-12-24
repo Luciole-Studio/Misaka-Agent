@@ -150,7 +150,7 @@ async def test_b04_a_daemon_started_without_a_locale_does_not_hand_its_programs_
     monkeypatch.setenv("PI_ENV_FX6_MARK", "1")
     # What a child of this process inherits: the C environment, which can hold more than os.environ (on Linux, GNU
     # readline imported by an earlier test sets LINES and COLUMNS there).
-    inherited = subprocess.run(["/usr/bin/env"], capture_output=True, text=True, check=True).stdout
+    inherited = (await asyncio.to_thread(subprocess.run, ["/usr/bin/env"], capture_output=True, text=True, check=True)).stdout
     expected = dict(line.split("=", 1) for line in inherited.split("\n") if "=" in line)
     async with asyncio.timeout(10):
         connection, cwd = connect()

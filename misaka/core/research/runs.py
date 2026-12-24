@@ -1811,9 +1811,7 @@ def validate_objection_plan_commitments(con, run_id, node_id, round, task_specs,
         matched = None
         if target in id_to_local:
             matched = by_local.get(id_to_local[target])
-        elif target.startswith(f"r{plan_round}/"):
-            matched = by_local.get(target)
-        elif plan_round == base_round + 1:
+        elif target.startswith(f"r{plan_round}/") or plan_round == base_round + 1:
             matched = by_local.get(target)
         if matched is None:
             raise ValueError(

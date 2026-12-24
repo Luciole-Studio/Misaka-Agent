@@ -79,7 +79,7 @@ def _canonical_root(root: str | Path | None) -> str:
 
 def _ranges(material):
     if not isinstance(material, dict) or not isinstance(material.get("ranges"), list):
-        raise ValueError("请选择材料和页段。")
+        raise ValueError("请选择材料和页段。")  # noqa: TRY004 - HTTP validation errors use ValueError
     spans = []
     for part in material["ranges"]:
         if not isinstance(part, dict) or set(part) != {"first", "last"}:

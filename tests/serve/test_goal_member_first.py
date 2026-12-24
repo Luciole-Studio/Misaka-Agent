@@ -11,11 +11,17 @@ from misaka.core import goal
 from misaka.core.platform import cards
 from misaka.core.research import runs, scope
 from misaka.serve import research_store
-from tests.serve.test_goal_native import goal_native_env, _post, _control, _native_scope, _wait_until
+from tests.serve.test_goal_native import (
+    _control,
+    _native_scope,
+    _post,
+    _wait_until,
+    goal_native_env,  # noqa: F401 - pytest fixture
+)
 
 
-def test_member_first_is_explicit_and_cannot_hide_every_source(goal_native_env):
-    client, root, wid, sid, *_ = goal_native_env
+def test_member_first_is_explicit_and_cannot_hide_every_source(goal_native_env):  # noqa: F811
+    _client, root, wid, sid, *_ = goal_native_env
     grant = _native_scope(root, wid, sid)
     for ids in ([], [sid], ["absent"], [sid, sid], sid):
         with pytest.raises(ValueError):
@@ -48,7 +54,7 @@ def test_coordinator_only_opens_appendix_after_reader_delivers(tmp_path, monkeyp
     assert asyncio.run(read())["updatedInput"]["path"] == str(full)
 
 
-def test_native_scope_and_receipts_are_checked_at_dispatch(goal_native_env, monkeypatch):
+def test_native_scope_and_receipts_are_checked_at_dispatch(goal_native_env, monkeypatch):  # noqa: F811
     from types import SimpleNamespace
 
     from misaka.core import model_controls
@@ -60,8 +66,8 @@ def test_native_scope_and_receipts_are_checked_at_dispatch(goal_native_env, monk
     appendix = response.json()
     grant = _native_scope(root, wid, sid, memberFirstSourceIds=[appendix["id"]])
     grant["modelFingerprints"] = {"local/test": "a" * 64}
-    grant["materials"].append(dict(sourceId=appendix["id"], sourceVersion=appendix["sourceVersion"],
-                                   ranges=[dict(first=1, last=1)]))
+    grant["materials"].append({"sourceId": appendix["id"], "sourceVersion": appendix["sourceVersion"],
+                                   "ranges": [{"first": 1, "last": 1}]})
     g = _post(client, workspaceId=wid, objective="核对名册")
     fresh = _control(client, g, "confirm", authScope=grant, budgetCap=12, closeoutReserve=2)
     _wait_until(lambda: launched)
@@ -139,14 +145,14 @@ def test_native_scope_and_receipts_are_checked_at_dispatch(goal_native_env, monk
 def test_goal_research_read_is_project_scoped():
     cli = Client.__new__(Client)
     cli.workspace = "w"
-    study = dict(workspaceId="w", goalId="g", id="r", status="done", question="学校史",
-                 nodes=[dict(id="node",status="done",question="谁创办？",cards=[],
-                             plans=[dict(round=2,text="核对接办收据")])],
-                 memberObjections=[dict(by="甲",claim="不是初创",evidence="交接书",
-                                        executedTaskIds=["t2"])],report="原校此前已开办。")
+    study = {"workspaceId": "w", "goalId": "g", "id": "r", "status": "done", "question": "学校史",
+                 "nodes": [{"id": "node","status": "done","question": "谁创办？","cards": [],
+                             "plans": [{"round": 2,"text": "核对接办收据"}]}],
+                 "memberObjections": [{"by": "甲","claim": "不是初创","evidence": "交接书",
+                                        "executedTaskIds": ["t2"]}],"report": "原校此前已开办。"}
     def request(path):
         if "?" in path:
-            return {"currentId":"g", "goals":[dict(id="g", authScope={"engine":"native"},runIds=["r"])]}
+            return {"currentId":"g", "goals":[{"id": "g", "authScope": {"engine":"native"},"runIds": ["r"]}]}
         return study
     cli.request = request
     text = describe(cli.execute(["graph"]))
