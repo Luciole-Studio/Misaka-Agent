@@ -24,7 +24,7 @@ def test_a_catalog_model_streams_through_its_provider(monkeypatch):
     calls = []
     provider = SimpleNamespace(streamSimple=lambda model, context, options: calls.append(("provider", model.api)))
     monkeypatch.setattr(importlib.import_module("misaka.ai.compat"), "streamSimple", lambda *a: calls.append(("api", a[0].api)))
-    model = getModel("zai", "glm-4.7")
+    model = getModel("zai", "glm-5.3")
 
     llm._provider_stream(_registry(provider), model, {"messages": []}, None)
 
@@ -35,7 +35,7 @@ def test_an_api_mode_override_goes_by_the_api_it_names(monkeypatch):
     calls = []
     provider = SimpleNamespace(streamSimple=lambda model, context, options: calls.append(("provider", model.api)))
     monkeypatch.setattr(importlib.import_module("misaka.ai.compat"), "streamSimple", lambda *a: calls.append(("api", a[0].api)))
-    model = getModel("zai", "glm-4.7").model_copy(update={"api": "anthropic-messages"})
+    model = getModel("zai", "glm-5.3").model_copy(update={"api": "anthropic-messages"})
 
     llm._provider_stream(_registry(provider), model, {"messages": []}, None)
 

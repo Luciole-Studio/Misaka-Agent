@@ -344,11 +344,11 @@ def visibleWidth(str_: str) -> int:
     if len(str_) == 0:
         return 0
 
-    # Fast path: printable ASCII, tabs, and ANSI escape sequences. Styled lines take this path, so
-    # re-rendering after a theme change does not run grapheme segmentation on every line.
-    asciiWidth = asciiVisibleWidth(str_)
-    if asciiWidth != -1:
-        return asciiWidth
+    # Fast path: printable ASCII, box drawing, block elements, tabs, and ANSI escape sequences (Pi #12883).
+    # Framed and styled lines avoid grapheme segmentation even when the whole-line cache misses.
+    simpleWidth = simpleVisibleWidth(str_)
+    if simpleWidth != -1:
+        return simpleWidth
 
     # Check cache
     cached = widthCache.get(str_)
@@ -475,6 +475,41 @@ def extractAnsiCode(str_: str, pos: int) -> AnsiMatch | None:
     """Extract ANSI escape sequences from a string at the given position."""
     length = ansiCodeLength(str_, pos)
     return AnsiMatch(code=str_[pos : pos + length], length=length) if length > 0 else None
+
+
+def _isSimpleRun(run: str) -> bool:
+    for ch in run:
+        code = ord(ch)
+        if not ((0x20 <= code <= 0x7E) or (0x2500 <= code <= 0x259F) or code == 0x09):
+            return False
+    return True
+
+
+def simpleVisibleWidth(str_: str) -> int:
+    """Width of printable ASCII, box drawing, block elements, tabs, and ANSI escape sequences, or -1
+    for anything else. Combining marks and joiners fall back to grapheme segmentation (Pi #12883).
+    """
+    if str_.isascii():
+        return asciiVisibleWidth(str_)
+    width = 0
+    i = 0
+    length = len(str_)
+    while i < length:
+        escape = str_.find("\x1b", i)
+        end = length if escape == -1 else escape
+        if end > i:
+            run = str_[i:end]
+            if not _isSimpleRun(run):
+                return -1
+            runTabs = run.count("\t")
+            width += len(run) + 2 * runTabs
+        if escape == -1:
+            break
+        codeLength = ansiCodeLength(str_, escape)
+        if codeLength == 0:
+            return -1
+        i = escape + codeLength
+    return width
 
 
 def asciiVisibleWidth(str_: str) -> int:

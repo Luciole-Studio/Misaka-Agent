@@ -35,14 +35,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - 许可证：MIT
 - 版权：Copyright (c) 2025 Mario Zechner
 - 许可证全文：`misaka/LICENSE.pi`，取自上游仓库 `v1.1.0` 的 `LICENSE`（与 `v0.87.1`、`v1.3.0` 一字不差；npm 包本身不带 LICENSE 文件）
-- 对照件：上游仓库 `v1.3.0` 标签的源码（`packages/*/src`）与 `@earendil-works/pi-ai` 1.3.0 发布包
-- 模型目录数据：`misaka/ai/providers/data/` 是 `@earendil-works/pi-ai` 1.3.0 发布包中 `dist/providers/data` 的原样拷贝，
+- 对照件：上游仓库 `v1.3.0` 标签的源码（`packages/*/src`）与 `@earendil-works/pi-ai` 1.11.0 发布包
+- 模型目录数据：`misaka/ai/providers/data/` 是 `@earendil-works/pi-ai` 1.11.0 发布包中 `dist/providers/data` 的原样拷贝，
   用 `scripts/refresh_model_catalog.py` 按清单校验后更新
 - 本仓库位置：`misaka/ai/**`、`misaka/agent/**`、`misaka/ui/tui/**`、`misaka/mcp/**`（Pi 的
   `packages/mcp`）、`misaka/codemode/**`（Pi 的 `packages/codemode`；其中 `quickjs_wasi/` 见下面的 quickjs-wasi 条）、
   `misaka/extensions/{mcp,codemode,tool_search}/**`，`misaka/{chord,durable,env}/**`
   （Pi 的同名 packages；`chord/loader.py` 与 `chord/manager.py` 是 Python 分叉），以及 `misaka/core/` 的内核
-  部分；这些目录自 2026-10-21 起对照 Pi 1.3.0。
+  部分；主干对照 Pi 1.3.0，并于 2026-12-24 精选移植 `v1.4.0`–`v1.11.0` 的模型目录、MCP stdio 子进程清理（`42849bb8`）、摘要输出上限与 split-turn 指令修复（`6fcb4867`、`adfc1446`、`e73029b8`）、TUI 框线/非 ASCII 快速测宽与会话名增量缓存（`1b1a7006`、`8577533c`）。
   仓库里另有一处 Pi 来源：`tests/` 中移植的上游测试（含 faux provider 与 suite 测试夹具）。
 - 说明：MISAKA 的内核是 Pi 的 Python 移植，是本仓库最大的单一上游来源。
   Pi 树内自带第三方许可证头的文件另见下面各条：
@@ -201,7 +201,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - 许可证：MIT
 - 版权：Copyright (c) 2026 Stephen Schoettler
 - 本仓库位置：`misaka/extensions/misaka_lcm/vendor/`（完整 MIT 文本在该目录的 `LICENSE.hermes-lcm`）
-- pin：`8d1b1e6d3d63f5fc7b209e8d7ec1dc9b814f2e54`（1.0.0-rc.1），见
+- pin：`6d5b9462d9181e92ad521b30844580f57f58f89a`（1.0.0-rc.1 + 44 commits），见
   `misaka/extensions/misaka_lcm/UPSTREAM_COMMIT`
 - 本地 fork 名为 **MISAKA LCM**；上游测试在 `vendor/tests/`，MISAKA 适配层在 `host/`。
   本轮核心字节校验见 `CORE_INTEGRITY.json`。
@@ -218,7 +218,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - 上游：https://github.com/herdrdev/herdr
 - 许可证：Apache License 2.0（与 MISAKA 整体相同，全文见仓库根目录的 `LICENSE`）
 - 版权：Copyright herdr contributors
-- pin：`v0.8.2`；`geometry.py` 的逐函数对照基准是 `v0.8.0`
+- pin：`v0.8.2`；`geometry.py` 的逐函数对照基准是 `v0.8.0`；于 2026-12-24 精选移植 `v0.9.5`（`5e77bec2`）关于 CJK 输入法与纯文本前缀按键的处理。
 - 本仓库位置：`misaka/ui/panel/`
 - 说明：面板是 herdr 客户端的 Rust → Python 移植。`geometry.py` 是布局数学的逐函数移植；
   `panel.py` 移植了 `tabs.rs` 的 `render_tab_bar`、`layout.rs` 的 BSP 分割树与
@@ -280,7 +280,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 Pi（coding agent）的 Python 移植；`misaka/ui/panel/**` 是 herdr 的移植。
 `misaka/extensions/misaka_lcm/vendor/**` 原样收录自 hermes-lcm，
 `misaka/core/documents/pageindex/flash/**` 与同目录的 `naming.py` 原样收录自 PageIndex
-（提交 `340b8535a219ea448c4c0f5bdd354761449b55b3`），两者各自保留上游的许可证文件。
+（`flash/` 已更新至 `v0.8.13` 提交 `75804be8`），两者各自保留上游的许可证文件。
 
 > 维护提示：新增一处从外部项目移植的代码时，把上游的许可证头随代码一起搬进来，
 > 并在本文件登记一条。判断依据是上游文件自己是否带许可证头——例如 Pi 树内恰好
@@ -378,6 +378,7 @@ by those tools too.
 
 - 上游：https://github.com/ApodexAI/FrontierAgent ，Apache License 2.0。
 - 本轮源码对照固定于 `9e533db6f6c34d16037ee5ec964c479d0eb51cde`；这不是原样 vendoring 或全产品一比一移植声明。
+- `misaka/core/subagent/configuration.py` 于 2026-12-24 借鉴 FrontierAgent PR `#72`（`f603d6d9`）的 fail-closed 权限规则加载语义：项目权限配置文件损坏或格式非法时禁止静默回退为空拒绝表或 `bypassPermissions`。
 - 位置：`misaka/core/tools/_office/`、`misaka/core/documents/office/`，以及 `tools/office.py`、`tools/read.py` 的 Office 接入。
 - 许可证全文、源文件 SHA256 和改动边界：`misaka/core/tools/_office/LICENSE.frontier-agent`、`PROVENANCE.json`、`ORIGIN.md`。
 - 来源：上游 `_writer_*`、`_reader_*`、`create_file.py`、`read_file.py`；其自身注明功能设计参考 Mercor-Intelligence/archipelago（Apache-2.0），寻址和参数设计由 FrontierAgent 实现。

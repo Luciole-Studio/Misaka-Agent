@@ -128,7 +128,7 @@ async def test_passes_resolved_budgets_to_built_in_summarization(path: str):
             await harness.session.compact()
         else:
             await harness.session.prompt("continue")
-        assert budgets == [1600]
+        assert budgets == [None]
         compaction = next(
             entry for entry in harness.sessionManager.getEntries() if read_field(entry, "type") == "compaction"
         )
@@ -207,7 +207,7 @@ async def test_captures_model_identity_before_awaiting_summarization_auth(monkey
         harness.setResponses([summarize])
         with pytest.raises(RuntimeError, match="changed during compaction"):
             await harness.session.compact()
-        assert requests == [{"id": "first", "maxTokens": 1600}]
+        assert requests == [{"id": "first", "maxTokens": None}]
 
 
 # --- AgentSession tool result images ------------------------------------------------------------

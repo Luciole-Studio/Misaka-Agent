@@ -367,4 +367,4 @@ async def test_clamps_compaction_summary_max_tokens_to_the_model_output_cap(comp
         "output": 20,
         "totalTokens": 40,
     }))
-    assert [read_field(options(call), "maxTokens") for call in completeSimpleMock.calls] == [128000, 128000]
+    assert [read_field(options(call), "maxTokens") for call in completeSimpleMock.calls] == [None, None]

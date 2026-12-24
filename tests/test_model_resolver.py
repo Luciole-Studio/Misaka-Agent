@@ -581,17 +581,17 @@ def test_with_explicit_thinking_suffix_is_kept_as_part_of_model_id():
 
 
 def test_openai_defaults_track_current_models():
-    assert defaultModelPerProvider["openai"] == "gpt-5.5"
-    assert defaultModelPerProvider["openai-codex"] == "gpt-6.1-sol"
+    assert defaultModelPerProvider["openai"] == "gpt-6.2-sol"
+    assert defaultModelPerProvider["openai-codex"] == "gpt-6.2-sol"
 
 
 def test_zai_minimax_cerebras_and_ant_ling_defaults_track_current_models():
     assert defaultModelPerProvider["zai"] == "glm-5.3"
     assert defaultModelPerProvider["zai-coding-cn"] == "glm-5.3"
-    assert defaultModelPerProvider["minimax"] == "MiniMax-M2.7"
-    assert defaultModelPerProvider["minimax-cn"] == "MiniMax-M2.7"
+    assert defaultModelPerProvider["minimax"] == "MiniMax-M3"
+    assert defaultModelPerProvider["minimax-cn"] == "MiniMax-M3"
     assert defaultModelPerProvider["cerebras"] == "gpt-oss-120b"
-    assert defaultModelPerProvider["ant-ling"] == "Ring-2.6-1T"
+    assert defaultModelPerProvider["ant-ling"] == "Ling-3.1-flash"
 
 
 def test_built_in_chat_providers_have_defaults_in_their_generated_catalogs():
@@ -607,7 +607,7 @@ def test_built_in_chat_providers_have_defaults_in_their_generated_catalogs():
 
 
 def test_ai_gateway_default_tracks_current_model():
-    assert defaultModelPerProvider["vercel-ai-gateway"] == "zai/glm-5.1"
+    assert defaultModelPerProvider["vercel-ai-gateway"] == "zai/glm-5.3"
 
 
 def test_xai_default_tracks_current_model():
@@ -680,7 +680,7 @@ async def test_find_initial_model_ignores_an_unauthenticated_saved_default():
 
 # default model selection -- persisted default model scoping
 
-sonnet = getModel("anthropic", "claude-sonnet-4-5")
+sonnet = getModel("anthropic", "claude-sonnet-4-6")
 opus = getModel("anthropic", "claude-opus-4-8")
 
 

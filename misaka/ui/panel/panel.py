@@ -4543,9 +4543,12 @@ def launch(*, diagnostics=False):
             return
         text = key_text(key)
         if text is None and key.text and len(key.text) == 1 and not hin.is_control(key.text):
-            # keybindings.rs resolve_prefix_binding: no exact chord matched, so the character
-            # the host says the key produced (macOS Option, a custom layout) is tried instead.
+            # keybindings.rs resolve_prefix_binding + herdr #5277: accept plain-text commits
+            # (e.g. CJK IME / kitty report-all / macOS Option) as prefix bindings.
             text = key.text
+        if text is not None and len(text) == 1 and 0xFF01 <= ord(text) <= 0xFF5E:
+            # Normalize fullwidth ASCII committed by CJK IME after the prefix key.
+            text = chr(ord(text) - 0xFEE0)
         if key.matches("esc") or text is None:
             leave_command_mode()
             return

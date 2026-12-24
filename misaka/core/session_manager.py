@@ -1318,13 +1318,24 @@ class SessionManager:
         return str(entry["id"])
 
     def getSessionName(self) -> str | None:
-        # Reads fileEntries directly: the footer calls this on every frame, and getEntries()
-        # copies the whole session.
-        for entry in reversed(self.fileEntries):
+        # Footer calls this on every frame; cache the answer against (fileEntries identity, length)
+        # and walk only newly appended entries (Pi #11567 / #13078).
+        entries = self.fileEntries
+        cached = getattr(self, "_sessionNameCache", None)
+        if cached is not None and cached[0] is entries and cached[1] <= len(entries):
+            start = cached[1]
+            name = cached[2]
+        else:
+            start = 0
+            name = None
+        for idx in range(len(entries) - 1, start - 1, -1):
+            entry = entries[idx]
             if entry.get("type") == "session_info":
-                name = entry.get("name")
-                return str(name).strip() or None if name is not None else None
-        return None
+                raw_name = entry.get("name")
+                name = str(raw_name).strip() or None if raw_name is not None else None
+                break
+        self._sessionNameCache = (entries, len(entries), name)
+        return name
 
     def appendCustomMessageEntry(
         self,

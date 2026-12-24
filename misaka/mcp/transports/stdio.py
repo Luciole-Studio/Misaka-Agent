@@ -156,7 +156,8 @@ class StdioTransport(TransportEvents):
         if USE_PROCESS_GROUPS and pid is not None:
             installExitHook()
             liveProcessGroups.add(pid)
-            child.once("exit", lambda *_args: liveProcessGroups.discard(pid))
+            # Not on "exit": children of the server can outlive it while still holding its pipes (Pi #11724).
+            child.once("close", lambda *_args: liveProcessGroups.discard(pid))
         if child.stdout is not None:
             child.stdout.on("data", self._handleStdout)
             child.stdout.on("error", self._emitError)
@@ -218,7 +219,9 @@ class StdioTransport(TransportEvents):
         if child is None:
             self._emitClose()
             return
-        if child.exitCode is not None or child.signalCode is not None:
+        # With process groups, a server that already exited can leave children holding its pipes;
+        # the group cleanup below still has to run for them (Pi #11724).
+        if not USE_PROCESS_GROUPS and (child.exitCode is not None or child.signalCode is not None):
             if child.stdin is not None:
                 child.stdin.end()
             return
@@ -242,6 +245,18 @@ class StdioTransport(TransportEvents):
         grace = min(STDIN_CLOSE_GRACE_MS, closeTimeoutMs)
         timers.append(setTimeout(lambda: killProcessTree(child, "SIGTERM"), grace))
         timers.append(setTimeout(lambda: killProcessTree(child, "SIGKILL"), grace + closeTimeoutMs))
+        if sys.platform == "win32":
+            # On Windows, grandchildren spawned through cmd.exe/npx can keep pipes open briefly
+            # after taskkill; never hang close() indefinitely once SIGKILL has been issued.
+            def forceResolve() -> None:
+                killProcessTree(child, "SIGKILL")
+                child.off("close", onClose)
+                self._child = None
+                self._emitClose()
+                if not closed.done():
+                    closed.set_result(None)
+
+            timers.append(setTimeout(forceResolve, grace + closeTimeoutMs + 500))
         if child.stdin is not None:
             child.stdin.end()
         await closed

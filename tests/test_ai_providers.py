@@ -121,7 +121,7 @@ def test_builtin_models_registers_every_builtin_provider_with_models():
         listed = models.getAllModels(provider.id)
         assert len(listed) > 0, provider.id
         assert all(m.provider == provider.id for m in listed)
-    radius = getBuiltinModel("radius", "balanced")
+    radius = getBuiltinModel("radius", "deepseek-v4.1-flash")
     assert (radius.api, radius.provider) == ("pi-messages", "radius")
 
 
@@ -205,9 +205,8 @@ def test_enables_mid_conversation_system_messages_only_for_verified_models():
         ("fireworks", "accounts/fireworks/models/kimi-k3"),
         ("fireworks", "accounts/fireworks/routers/kimi-k3-fast"),
         ("openai", "gpt-5.4"),
-        ("openai", "gpt-5.5"),
         ("openai", "gpt-6-astra"),
-        ("openai-codex", "gpt-5.5"),
+        ("openai-codex", "gpt-6.1-sol"),
         ("anthropic", "claude-opus-5"),
         ("opencode", "gpt-5.4"),
         ("opencode", "gpt-5.6-terra"),
@@ -216,23 +215,21 @@ def test_enables_mid_conversation_system_messages_only_for_verified_models():
         ("opencode", "claude-opus-5"),
         ("opencode", "kimi-k3"),
         ("opencode-go", "kimi-k3"),
-        ("github-copilot", "gpt-5.6-terra"),
-        ("github-copilot", "claude-opus-5"),
+        ("github-copilot", "gpt-6.1-terra"),
+        ("github-copilot", "claude-opus-5.5"),
         ("github-copilot", "claude-opus-4.8"),
-        ("github-copilot", "kimi-k3"),
-        ("deepseek", "deepseek-v4-pro"),
+        ("deepseek", "deepseek-flash"),
         ("openrouter", "openai/gpt-5.6-terra"),
     ]
     unsupported = [
         ("fireworks", "accounts/fireworks/models/nemotron-3-ultra-nvfp4"),
         ("openai", "gpt-4.1"),
         ("openai", "gpt-5.2"),
-        ("anthropic", "claude-sonnet-4-5"),
+        ("anthropic", "claude-sonnet-4-6"),
         ("google", "gemini-2.5-pro"),
         ("opencode", "gpt-5.2"),
-        ("opencode", "claude-sonnet-4-5"),
+        ("opencode", "claude-sonnet-4-6"),
         ("github-copilot", "claude-sonnet-4.6"),
-        ("deepseek", "deepseek-flash"),
         ("openrouter", "anthropic/claude-opus-5"),
         ("openrouter", "moonshotai/kimi-k3"),
         ("openrouter", "openai/gpt-5.6-terra:batch"),
@@ -247,14 +244,13 @@ def test_enables_mid_conversation_system_messages_only_for_verified_models():
 
 def test_routes_proxied_tool_changes_through_verified_transports_only():
     models = builtinModels()
-    for provider, modelId in [("opencode", "gpt-5.6-terra"), ("github-copilot", "gpt-5.6-terra")]:
+    for provider, modelId in [("opencode", "gpt-5.6-terra"), ("github-copilot", "gpt-6.1-terra")]:
         # Proxies pass `additional_tools` through to OpenAI but are not verified for tool search.
         model = models.getModel(provider, modelId)
         assert compat(model, "supportsAdditionalTools") is True, f"{provider}/{modelId}"
         assert compat(model, "supportsToolSearch") is None, f"{provider}/{modelId}"
-    # Proxied Anthropic endpoints reject `tool_addition`/`tool_removal` blocks.
-    for provider in ["opencode", "github-copilot"]:
-        assert compat(models.getModel(provider, "claude-opus-5"), "supportsMidConvoToolChanges") is None, provider
+    # Proxied Anthropic endpoints (opencode) reject `tool_addition`/`tool_removal` blocks.
+    assert compat(models.getModel("opencode", "claude-opus-5"), "supportsMidConvoToolChanges") is None
     assert compat(models.getModel("anthropic", "claude-opus-5"), "supportsMidConvoToolChanges") is True
     # Kimi-style tool-bearing system messages survive Moonshot and OpenCode but not Copilot.
     for provider in ["moonshotai", "moonshotai-cn", "opencode", "opencode-go"]:
@@ -262,7 +258,7 @@ def test_routes_proxied_tool_changes_through_verified_transports_only():
     for provider in ["moonshotai", "moonshotai-cn"]:
         for modelId in ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"]:
             assert compat(models.getModel(provider, modelId), "supportsMidConvoToolAdditions") is None
-    assert compat(models.getModel("github-copilot", "kimi-k3"), "supportsMidConvoToolAdditions") is None
+    assert compat(models.getModel("github-copilot", "kimi-k3.1-pro"), "supportsMidConvoToolAdditions") is None
     assert compat(models.getModel("openrouter", "openai/gpt-5.6-terra"), "supportsMidConvoToolAdditions") is None
 
 

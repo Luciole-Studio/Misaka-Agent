@@ -56,6 +56,11 @@ from misaka.ai.providers.github_copilot_models import (
     GITHUB_COPILOT_IMAGE_MODELS,
     GITHUB_COPILOT_MODELS,
 )
+from misaka.ai.providers.google_ai_ultra_models import (
+    GOOGLE_AI_ULTRA_CLASSIFIER_MODELS,
+    GOOGLE_AI_ULTRA_IMAGE_MODELS,
+    GOOGLE_AI_ULTRA_MODELS,
+)
 from misaka.ai.providers.google_models import (
     GOOGLE_CLASSIFIER_MODELS,
     GOOGLE_IMAGE_MODELS,
@@ -146,6 +151,11 @@ from misaka.ai.providers.qwen_token_plan_cn_models import (
     QWEN_TOKEN_PLAN_CN_IMAGE_MODELS,
     QWEN_TOKEN_PLAN_CN_MODELS,
 )
+from misaka.ai.providers.qwen_token_plan_individual_cn_models import (
+    QWEN_TOKEN_PLAN_INDIVIDUAL_CN_CLASSIFIER_MODELS,
+    QWEN_TOKEN_PLAN_INDIVIDUAL_CN_IMAGE_MODELS,
+    QWEN_TOKEN_PLAN_INDIVIDUAL_CN_MODELS,
+)
 from misaka.ai.providers.qwen_token_plan_individual_models import (
     QWEN_TOKEN_PLAN_INDIVIDUAL_CLASSIFIER_MODELS,
     QWEN_TOKEN_PLAN_INDIVIDUAL_IMAGE_MODELS,
@@ -225,6 +235,7 @@ MODELS = {
     "fireworks": FIREWORKS_MODELS,
     "github-copilot": GITHUB_COPILOT_MODELS,
     "google": GOOGLE_MODELS,
+    "google-ai-ultra": GOOGLE_AI_ULTRA_MODELS,
     "google-vertex": GOOGLE_VERTEX_MODELS,
     "groq": GROQ_MODELS,
     "huggingface": HUGGINGFACE_MODELS,
@@ -244,6 +255,7 @@ MODELS = {
     "qwen-token-plan": QWEN_TOKEN_PLAN_MODELS,
     "qwen-token-plan-cn": QWEN_TOKEN_PLAN_CN_MODELS,
     "qwen-token-plan-individual": QWEN_TOKEN_PLAN_INDIVIDUAL_MODELS,
+    "qwen-token-plan-individual-cn": QWEN_TOKEN_PLAN_INDIVIDUAL_CN_MODELS,
     "radius": RADIUS_MODELS,
     "together": TOGETHER_MODELS,
     "typesafe": TYPESAFE_MODELS,
@@ -270,6 +282,7 @@ IMAGE_MODELS = {
     "fireworks": FIREWORKS_IMAGE_MODELS,
     "github-copilot": GITHUB_COPILOT_IMAGE_MODELS,
     "google": GOOGLE_IMAGE_MODELS,
+    "google-ai-ultra": GOOGLE_AI_ULTRA_IMAGE_MODELS,
     "google-vertex": GOOGLE_VERTEX_IMAGE_MODELS,
     "groq": GROQ_IMAGE_MODELS,
     "huggingface": HUGGINGFACE_IMAGE_MODELS,
@@ -289,6 +302,7 @@ IMAGE_MODELS = {
     "qwen-token-plan": QWEN_TOKEN_PLAN_IMAGE_MODELS,
     "qwen-token-plan-cn": QWEN_TOKEN_PLAN_CN_IMAGE_MODELS,
     "qwen-token-plan-individual": QWEN_TOKEN_PLAN_INDIVIDUAL_IMAGE_MODELS,
+    "qwen-token-plan-individual-cn": QWEN_TOKEN_PLAN_INDIVIDUAL_CN_IMAGE_MODELS,
     "radius": RADIUS_IMAGE_MODELS,
     "together": TOGETHER_IMAGE_MODELS,
     "typesafe": TYPESAFE_IMAGE_MODELS,
@@ -315,6 +329,7 @@ CLASSIFIER_MODELS = {
     "fireworks": FIREWORKS_CLASSIFIER_MODELS,
     "github-copilot": GITHUB_COPILOT_CLASSIFIER_MODELS,
     "google": GOOGLE_CLASSIFIER_MODELS,
+    "google-ai-ultra": GOOGLE_AI_ULTRA_CLASSIFIER_MODELS,
     "google-vertex": GOOGLE_VERTEX_CLASSIFIER_MODELS,
     "groq": GROQ_CLASSIFIER_MODELS,
     "huggingface": HUGGINGFACE_CLASSIFIER_MODELS,
@@ -334,6 +349,7 @@ CLASSIFIER_MODELS = {
     "qwen-token-plan": QWEN_TOKEN_PLAN_CLASSIFIER_MODELS,
     "qwen-token-plan-cn": QWEN_TOKEN_PLAN_CN_CLASSIFIER_MODELS,
     "qwen-token-plan-individual": QWEN_TOKEN_PLAN_INDIVIDUAL_CLASSIFIER_MODELS,
+    "qwen-token-plan-individual-cn": QWEN_TOKEN_PLAN_INDIVIDUAL_CN_CLASSIFIER_MODELS,
     "radius": RADIUS_CLASSIFIER_MODELS,
     "together": TOGETHER_CLASSIFIER_MODELS,
     "typesafe": TYPESAFE_CLASSIFIER_MODELS,
