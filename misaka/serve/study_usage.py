@@ -5,11 +5,42 @@ from misaka.core.request_usage import REQUEST_EVENTS, summarize_requests
 from misaka.core.runtime_trace import read_trace, valid_id
 
 
+def _prefix_attribution(rows):
+    """Build a lightweight A4 prefix-diff summary using hashes/counts/kinds only (never prompt text)."""
+    diffs = [r for r in rows if r.get("event") == "context_prefix_diff"]
+    if not diffs:
+        return None
+    append_only = sum(1 for r in diffs if r.get("status") == "append_only")
+    changed = sum(1 for r in diffs if r.get("status") not in ("first_request", "append_only"))
+    recent = []
+    for ev in diffs[-5:]:
+        counts = ev.get("counts") if isinstance(ev.get("counts"), dict) else {}
+        idx = counts.get("first_changed_index")
+        preserved = counts.get("preserved_prefix_messages")
+        total_msgs = counts.get("total_messages")
+        recent.append({
+            "kind": str(ev.get("status") or "unknown"),
+            "section": str(ev.get("reason") or "none"),
+            "index": idx if type(idx) is int else None,
+            "preserved": preserved if type(preserved) is int else 0,
+            "total": total_msgs if type(total_msgs) is int else 0,
+        })
+    return {
+        "total": len(diffs),
+        "appendOnly": append_only,
+        "changed": changed,
+        "recent": recent,
+    }
+
+
 def native_usage(run_id, budget):
     """Count provider receipts once. A conservative reservation is never a receipt."""
     if not valid_id(run_id):
         return None
-    rows, incomplete = read_trace(run_id, kinds=REQUEST_EVENTS | {"budget_admitted", "budget_unconfirmed"})
+    rows, incomplete = read_trace(
+        run_id,
+        kinds=REQUEST_EVENTS | {"budget_admitted", "budget_unconfirmed", "context_prefix_diff"},
+    )
     calls = budget.get("calls") or {}
     if not rows and not calls:
         return None
@@ -31,7 +62,7 @@ def native_usage(run_id, budget):
         if len(grants) == unknown and sum(grants.values()) + confirmed["tokens"] == budget.get("used"):
             held = sum(grants.values())
     total = confirmed["tokens"] if requests else None
-    return {
+    result = {
         "confirmed": requests, "total": total, "input": confirmed["sent_input"] if requests else None,
         "output": total - confirmed["sent_input"] if requests else None,
         "cacheRead": confirmed["sent_input"] - confirmed["cache_miss"] if requests else None,
@@ -40,6 +71,10 @@ def native_usage(run_id, budget):
         "unknown": unknown, "held": held, "inFlight": inflight,
         "incomplete": incomplete or calls.get("confirmed", 0) > requests,
     }
+    prefix = _prefix_attribution(rows)
+    if prefix is not None:
+        result["prefixAttribution"] = prefix
+    return result
 
 
 def desk_usage(receipts):

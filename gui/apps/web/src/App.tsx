@@ -73,6 +73,7 @@ import {
   api,
   splitReference,
   err,
+  friendlyError,
   paths,
   refresh,
   url,
@@ -86,9 +87,9 @@ import {
   stepIssue,
   stepProvider,
   cache,
+  type ErrorAction,
   type Workspace,
   type Material,
-  type Notify,
   type Mode,
   type Session,
   type Message,
@@ -237,7 +238,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   })
   const [peek, look] = useState<{ source: string; page: number; back: boolean; anchor?: TextAnchor }>()
   const [deskLaunch, setDeskLaunch] = useState<DeskLaunch>({})
-  const [toast, say] = useState<{ text: string; bad: boolean }>()
+  const [toast, say] = useState<{ text: string; bad: boolean; action?: ErrorAction }>()
   const [busy, loading] = useState(false),
     [uploading, upload] = useState(false),
     [live, online] = useState(true)
@@ -250,10 +251,14 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     timer = useRef<number>(0),
     lock = useRef(false),
     scroll = useRef<HTMLDivElement>(null)
-  const notice: Notify = (text, bad = false) => {
+  const notice = (text: string, bad = false, action?: ErrorAction) => {
     clearTimeout(timer.current)
-    say({ text, bad })
-    timer.current = window.setTimeout(() => say(undefined), bad ? 6500 : 3200)
+    say({ text, bad, action })
+    timer.current = window.setTimeout(() => say(undefined), bad || action ? 6500 : 3200)
+  }
+  const noticeError = (e: unknown) => {
+    const info = friendlyError(e)
+    notice(info.text, true, info.action)
   }
   const close = () => {
     setFirstSection('models')
@@ -430,7 +435,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       await ensureWorkspace()
       show(kind)
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
     } finally {
       lock.current = false
     }
@@ -583,7 +588,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           await ensureWorkspace()
           show('skills')
         } catch (e) {
-          notice(err(e), true)
+          noticeError(e)
         } finally {
           lock.current = false
         }
@@ -649,7 +654,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       await ensureWorkspace()
       show('bundles')
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
     } finally {
       lock.current = false
     }
@@ -758,7 +763,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       setMarketTab(initialTab)
       show('market')
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
     } finally {
       lock.current = false
     }
@@ -808,7 +813,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       setDeskLaunch(launch)
       setView({ kind: 'desk', id: wid })
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
     } finally {
       lock.current = false
       loading(false)
@@ -913,10 +918,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       show('demo')
       return
     }
-    if (files.length + picked.length > 12) {
-      notice(tr('已选材料与新文件合计最多 12 份'), true)
-      return
-    }
     upload(true)
     const results: Material[] = [],
       failures: string[] = []
@@ -935,17 +936,57 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         }
       }
       await refresh(paths.sources(workspace))
-      pick((old) => [...new Set([...old, ...results.map((d) => d.id)])].slice(0, 12))
-      if (failures.length) notice(failures.join(' · '), true)
-      else
+      const restrictedIds = new Set(desk.data?.localOnly ?? [])
+      const autoPickable = results
+        .filter((d) => !restrictedIds.has(d.id) && !d.needsOcr)
+        .map((d) => d.id)
+      let skippedByCap = 0
+      pick((old) => {
+        const merged = [...new Set([...old, ...autoPickable])]
+        skippedByCap = Math.max(0, merged.length - 12)
+        return merged.slice(0, 12)
+      })
+      const skippedRestricted = results.filter((d) => restrictedIds.has(d.id)).length
+      const hasOcr = results.some((d) => d.needsOcr)
+      if (failures.length) {
+        const prefix = results.length
+          ? tr('已导入 {count} 份材料').replace('{count}', String(results.length)) + ' · '
+          : ''
+        notice(prefix + failures.slice(0, 3).join(' · '), true)
+      } else if (hasOcr && skippedByCap > 0)
         notice(
-          (results.some((d) => d.needsOcr)
-            ? tr('已导入 {count} 份材料，扫描件需要文字识别')
-            : tr('已导入 {count} 份材料')
-          ).replace('{count}', String(results.length)),
+          tr('已导入 {count} 份材料，已自动选中前 12 份，其余已存入材料库').replace(
+            '{count}',
+            String(results.length),
+          ) +
+            ' · ' +
+            tr('扫描件需要文字识别'),
+          false,
+          'library',
         )
+      else if (hasOcr)
+        notice(
+          tr('已导入 {count} 份材料，扫描件需要文字识别').replace('{count}', String(results.length)),
+          false,
+          'library',
+        )
+      else if (skippedByCap > 0)
+        notice(
+          tr('已导入 {count} 份材料，已自动选中前 12 份，其余已存入材料库').replace(
+            '{count}',
+            String(results.length),
+          ),
+        )
+      else if (skippedRestricted > 0)
+        notice(
+          tr('已导入 {count} 份材料，受限材料未自动选中，可在材料库查看').replace(
+            '{count}',
+            String(results.length),
+          ),
+        )
+      else notice(tr('已导入 {count} 份材料').replace('{count}', String(results.length)))
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
     } finally {
       upload(false)
     }
@@ -1258,7 +1299,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         setTemporary(undefined)
       }
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
       if (s) await refresh(paths.session(s.id), paths.sessions(s.workspaceId))
     } finally {
       lock.current = false
@@ -1545,7 +1586,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       show('pair')
       await window.misakaDesktop?.openBrowser()
     } catch (e) {
-      notice(err(e), true)
+      noticeError(e)
     }
   }
   const stopReply =
@@ -1889,12 +1930,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               <span>{p === empty ? projectName : p.name}</span>
             </button>
           ))}
-          {caps('market') && current !== 'home' && (
-            <button className="navrow" onClick={() => void market()}>
-              <Compass />
-              {tr('插件市场')}
-            </button>
-          )}
           {caps('goals') && (
             <button
               className="navrow"
@@ -1905,12 +1940,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             >
               <Target />
               {tr('持续目标')}
-            </button>
-          )}
-          {caps('drafts') && w && current !== 'home' && (
-            <button className="navrow" onClick={() => show('manage')}>
-              <Inbox />
-              {tr('项目与待办')}
             </button>
           )}
           {supportsDesk && current !== 'home' && current !== 'desk' && (
@@ -2948,7 +2977,57 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               {tr('正在读取材料…')}
             </>
           ) : (
-            toast?.text
+            <>
+              <span>{toast?.text}</span>
+              {toast?.action === 'settings' && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    say(undefined)
+                    settings()
+                  }}
+                >
+                  {tr('打开模型设置')}
+                </button>
+              )}
+              {toast?.action === 'goals' && caps('goals') && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    say(undefined)
+                    show('goals')
+                  }}
+                >
+                  {tr('查看持续目标')}
+                </button>
+              )}
+              {toast?.action === 'library' && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    say(undefined)
+                    show('library')
+                  }}
+                >
+                  {tr('打开材料库')}
+                </button>
+              )}
+              {toast?.action === 'retry' && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    say(undefined)
+                    void refresh(paths.setup, paths.projects)
+                  }}
+                >
+                  {tr('重新连接')}
+                </button>
+              )}
+            </>
           )}
           <button aria-label={tr('关闭提示')} onClick={() => say(undefined)}>
             <X size={15} />

@@ -236,12 +236,55 @@ export const cache = new QueryClient({
   },
 })
 export const url = (s: string) => encodeURIComponent(s)
-export const err = (e: unknown) =>
-  e instanceof TypeError && /fetch|network/i.test(e.message)
-    ? tr('暂时无法连接 Misaka，请检查应用是否仍在运行。')
-    : e instanceof Error
-      ? e.message
-      : tr('操作未完成，请重试。')
+export type ErrorAction = 'settings' | 'goals' | 'library' | 'retry'
+export interface FriendlyError {
+  text: string
+  action?: ErrorAction
+}
+export function friendlyError(e: unknown): FriendlyError {
+  if (e instanceof TypeError && /fetch|network|load failed/i.test(e.message)) {
+    return { text: tr('暂时无法连接 Misaka，请检查应用是否仍在运行。'), action: 'retry' }
+  }
+  const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : ''
+  if (!raw) return { text: tr('操作未完成，请重试。') }
+  if (/(failed to fetch|networkerror|econnrefused|load failed|无法连接\s*misaka)/i.test(raw)) {
+    return { text: tr('暂时无法连接 Misaka，请检查应用是否仍在运行。'), action: 'retry' }
+  }
+  if (/(?:(?:http|status|code|error)[\s:=]+429\b|rate[\s_-]?limit|too many requests|quota exceeded|频率限制|触发限流)/i.test(raw)) {
+    return {
+      text: tr('模型接口触发频率限制（429），请稍等片刻后重试，或切换备用模型。'),
+      action: 'settings',
+    }
+  }
+  if (
+    /(?:(?:http|status|code|error)[\s:=]+(?:401|403)\b.*(?:api[\s_-]?key|model|openai|anthropic|gemini|deepseek|provider|token)|invalid[\s_-]?api[\s_-]?key|missing[\s_-]?api[\s_-]?key|no model configured|model not configured|未配置模型|缺少密钥|未检测到.*(?:api[\s_-]?key|_api\b|密钥))/i.test(
+      raw,
+    )
+  ) {
+    return {
+      text: tr('模型或密钥未配置有效凭据，请打开模型设置检查。'),
+      action: 'settings',
+    }
+  }
+  if (/(needs[\s_-]?ocr|scanned pdf|no text layer|无文本层|扫描件需要文字识别)/i.test(raw)) {
+    return {
+      text: tr('该 PDF 缺少可提取文本层，请先在材料库执行文字识别（OCR）后再引用。'),
+      action: 'library',
+    }
+  }
+  if (
+    /(?:reached[\s_-]?closeout[\s_-]?reserve|closeout[\s_-]?reserve[\s_-]?(?:reached|exhausted)|budget[\s_-]?exhausted|budget_remaining\s*[:=]\s*0|触及.*收尾预留|收尾预留.*(?:已用尽|不足|耗尽)|预算已用尽|调用次数已达上限)/i.test(
+      raw,
+    )
+  ) {
+    return {
+      text: tr('持续目标已触及预算上限或收尾预留，请前往持续目标面板核对并调整预算。'),
+      action: 'goals',
+    }
+  }
+  return { text: raw }
+}
+export const err = (e: unknown) => friendlyError(e).text
 export function useGet<T>(path: string, enabled = true, refetchInterval: number | false = false) {
   return useQuery<T>({
     queryKey: [path],
