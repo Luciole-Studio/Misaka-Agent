@@ -41,7 +41,7 @@ def test_doctor_offline_makes_zero_network_calls_and_redacts_secrets(tmp_path: P
         "runtime_paths",
         "models_credentials",
         "document_toolchain",
-        "storage_lcm",
+        "storage_db",
         "panel_desktop",
     }
 
@@ -54,7 +54,7 @@ def test_doctor_detects_corrupt_sqlite_db(tmp_path: Path) -> None:
     (misaka_dir / "lcm.db").write_bytes(b"not a valid sqlite database file at all")
 
     report = run_doctor(cwd=tmp_path, data_home=data_home, online=False)
-    storage = next(c for c in report.checks if c.id == "storage_lcm")
+    storage = next(c for c in report.checks if c.id == "storage_db")
     assert storage.status == "fail"
     assert report.ok is False
 
@@ -72,7 +72,7 @@ def test_doctor_valid_sqlite_db_passes_including_hash_path(tmp_path: Path) -> No
     con.close()
 
     report = run_doctor(cwd=project, data_home=data_home, online=False)
-    storage = next(c for c in report.checks if c.id == "storage_lcm")
+    storage = next(c for c in report.checks if c.id == "storage_db")
     assert storage.status == "ok"
 
 

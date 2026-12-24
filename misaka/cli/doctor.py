@@ -30,7 +30,7 @@ def format_report(report: DoctorReport) -> str:
 def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="misaka doctor",
-        description="检查本地运行环境、模型凭据、PDF/OCR 工具链、LCM 数据库与桌面配对状态（默认纯离线）",
+        description="检查本地运行环境、模型凭据、PDF/OCR 工具链、本地数据库与桌面配对状态（默认纯离线）",
     )
     parser.add_argument(
         "--online",

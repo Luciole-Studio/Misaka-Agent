@@ -305,12 +305,15 @@ def _sqlite_quick_check(db_path: Path) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def _check_storage_lcm(cwd: Path, data_home: Path) -> DoctorCheck:
-    candidates = [
-        ("lcm.db", cwd / ".misaka" / "lcm.db"),
-        ("goals.db", cwd / ".misaka" / "goals.db"),
-        ("workspaces.db", data_home / "desktop" / "workspaces.db"),
-    ]
+def _check_storage_db(cwd: Path, data_home: Path) -> DoctorCheck:
+    candidates: list[tuple[str, Path]] = []
+    project_meta = cwd / ".misaka"
+    if project_meta.is_dir():
+        for db_file in sorted(project_meta.glob("*.db")):
+            candidates.append((db_file.name, db_file))
+    desktop_db = data_home / "desktop" / "workspaces.db"
+    if desktop_db.exists():
+        candidates.append(("workspaces.db", desktop_db))
     checked: dict[str, str] = {}
     broken: list[str] = []
     for name, path in candidates:
@@ -322,8 +325,8 @@ def _check_storage_lcm(cwd: Path, data_home: Path) -> DoctorCheck:
             broken.append(f"{name}: {status}")
     if broken:
         return DoctorCheck(
-            id="storage_lcm",
-            label="本地存储与 LCM 数据库",
+            id="storage_db",
+            label="本地存储与 SQLite 数据库",
             status="fail",
             summary="检测到 SQLite 数据库完整性异常：" + "；".join(broken),
             fix="请先备份受损数据库文件，再通过桌面端「恢复备份」或新建干净工作区恢复。",
@@ -331,15 +334,15 @@ def _check_storage_lcm(cwd: Path, data_home: Path) -> DoctorCheck:
         )
     if not checked:
         return DoctorCheck(
-            id="storage_lcm",
-            label="本地存储与 LCM 数据库",
+            id="storage_db",
+            label="本地存储与 SQLite 数据库",
             status="ok",
             summary="尚未初始化项目数据库（首次使用时自动创建）。",
             details={"databases": {}},
         )
     return DoctorCheck(
-        id="storage_lcm",
-        label="本地存储与 LCM 数据库",
+        id="storage_db",
+        label="本地存储与 SQLite 数据库",
         status="ok",
         summary=f"已校验 {len(checked)} 个本地 SQLite 数据库（{', '.join(checked)}），完整性正常。",
         details={"databases": checked},
@@ -393,7 +396,7 @@ def run_doctor(*, cwd: Path | None = None, data_home: Path | None = None, online
         _check_runtime_paths(work_dir, home_dir),
         _check_models_credentials(home_dir, online=online),
         _check_document_toolchain(),
-        _check_storage_lcm(work_dir, home_dir),
+        _check_storage_db(work_dir, home_dir),
         _check_panel_desktop(home_dir),
     ]
     return DoctorReport(

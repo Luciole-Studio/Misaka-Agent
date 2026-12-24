@@ -1054,9 +1054,14 @@ def main(argv=None):
 
         return trace.run(argv[1:])
     if argv[:1] == ["doctor"]:
-        from misaka.extensions import windows_repair
+        from misaka import extensions
 
-        return windows_repair.command(argv[1:])
+        handler = extensions.commands().get("doctor")
+        if handler is not None:
+            return handler(argv[1:])
+        from misaka.cli import doctor
+
+        return doctor.run(argv[1:])
     if argv[:1] in (["-h"], ["--help"]):
         from misaka import extensions
 
