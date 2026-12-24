@@ -8,9 +8,9 @@ from pathlib import Path
 
 from misaka.core.documents import pageindex
 
-# VectifyAI/PageIndex at 340b8535a219ea448c4c0f5bdd354761449b55b3: pageindex/flash without
+# VectifyAI/PageIndex at 75804be8 (v0.8.13): pageindex/flash without
 # README.md and assets/, and pageindex/naming.py.
-DIGEST = "4ecf1c0eb2532da3fff7e5d66051c62f2a941e3e189bc4933af576aa3d29a558"
+DIGEST = "7b6731a43f32a146f964cc4a5ae702f42be439d722ffbda5ba76f9757ac9fce8"
 
 
 def vendored_digest():

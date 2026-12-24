@@ -27,6 +27,7 @@ from misaka.ai.providers.deepseek import deepseekProvider
 from misaka.ai.providers.fireworks import fireworksProvider
 from misaka.ai.providers.github_copilot import githubCopilotProvider
 from misaka.ai.providers.google import googleProvider
+from misaka.ai.providers.google_ai_ultra import googleAIUltraProvider
 from misaka.ai.providers.google_vertex import googleVertexProvider
 from misaka.ai.providers.groq import groqProvider
 from misaka.ai.providers.huggingface import huggingfaceProvider
@@ -47,6 +48,9 @@ from misaka.ai.providers.qwen_token_plan import qwenTokenPlanProvider
 from misaka.ai.providers.qwen_token_plan_cn import qwenTokenPlanCnProvider
 from misaka.ai.providers.qwen_token_plan_individual import (
     qwenTokenPlanIndividualProvider,
+)
+from misaka.ai.providers.qwen_token_plan_individual_cn import (
+    qwenTokenPlanIndividualCnProvider,
 )
 from misaka.ai.providers.radius import radiusProvider
 from misaka.ai.providers.together import togetherProvider
@@ -136,6 +140,7 @@ def builtinProviders() -> list[Provider]:
         fireworksProvider(),
         githubCopilotProvider(),
         googleProvider(),
+        googleAIUltraProvider(),
         googleVertexProvider(),
         groqProvider(),
         huggingfaceProvider(),
@@ -155,6 +160,7 @@ def builtinProviders() -> list[Provider]:
         qwenTokenPlanProvider(),
         qwenTokenPlanCnProvider(),
         qwenTokenPlanIndividualProvider(),
+        qwenTokenPlanIndividualCnProvider(),
         radiusProvider(),
         togetherProvider(),
         typesafeProvider(),

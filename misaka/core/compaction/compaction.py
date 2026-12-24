@@ -340,6 +340,9 @@ def estimateTokens(message: AgentMessage) -> int:
             chars = estimateTextAndImageContentChars(read_field(message, "content"))
             return math.ceil(chars / 4)
         case "bashExecution":
+            # !! output is excluded from the LLM context (see convertToLlm, Pi #12592).
+            if read_field(message, "excludeFromContext"):
+                return 0
             chars = jsLength(read_field(message, "command") or "") + jsLength(read_field(message, "output") or "")
             return math.ceil(chars / 4)
         case "branchSummary" | "compactionSummary":
@@ -567,15 +570,24 @@ def getSummarizationFailure(response: AssistantMessage, label: str) -> str | Non
 
 def createSummarizationOptions(
     model: Model[Any],
-    maxTokens: int,
     apiKey: str | None,
     headers: dict[str, str] | None,
     env: dict[str, str] | None,
     signal: Any | None,
     thinkingLevel: ThinkingLevel | None,
     sessionId: str | None,
+    maxTokens: int | None = None,
 ) -> SimpleStreamOptions:
-    options = SimpleStreamOptions(maxTokens=maxTokens, signal=signal, apiKey=apiKey, headers=headers, env=env, sessionId=sessionId)
+    kwargs: dict[str, Any] = {
+        "signal": signal,
+        "apiKey": apiKey,
+        "headers": headers,
+        "env": env,
+        "sessionId": sessionId,
+    }
+    if maxTokens is not None:
+        kwargs["maxTokens"] = maxTokens
+    options = SimpleStreamOptions(**kwargs)
     if model.reasoning and thinkingLevel and thinkingLevel != "off":
         options.reasoning = thinkingLevel
     return options
@@ -619,8 +631,8 @@ async def completeSummarization(
 async def generateSummary(
     currentMessages: list[AgentMessage],
     model: Model[Any],
-    reserveTokens: int,
-    apiKey: str | None,
+    reserveTokens: int | None = None,
+    apiKey: str | None = None,
     headers: dict[str, str] | None = None,
     signal: Any | None = None,
     customInstructions: str | None = None,
@@ -676,8 +688,8 @@ class SummaryWithUsage:
 async def generateSummaryWithUsage(
     currentMessages: list[AgentMessage],
     model: Model[Any],
-    reserveTokens: int,
-    apiKey: str | None,
+    reserveTokens: int | None = None,
+    apiKey: str | None = None,
     headers: dict[str, str] | None = None,
     signal: Any | None = None,
     customInstructions: str | None = None,
@@ -690,7 +702,8 @@ async def generateSummaryWithUsage(
     sessionId: str | None = None,
 ) -> SummaryWithUsage:
     """Generate or update a conversation summary and return its provider usage."""
-    maxTokens = min(math.floor(0.8 * reserveTokens), model.maxTokens if model.maxTokens > 0 else math.inf)
+    # reserveTokens is kept for caller compatibility; summaries use the model's output limit (Pi #9512).
+    _ = reserveTokens
 
     # Use update prompt if we have a previous summary, otherwise initial prompt
     basePrompt = UPDATE_SUMMARIZATION_PROMPT if previousSummary else SUMMARIZATION_PROMPT
@@ -709,7 +722,7 @@ async def generateSummaryWithUsage(
     promptText += basePrompt
 
     completionOptions = createSummarizationOptions(
-        model, int(maxTokens), apiKey, headers, env, signal, thinkingLevel, sessionId
+        model, apiKey, headers, env, signal, thinkingLevel, sessionId
     )
 
     response = await completeSummarization(
@@ -1007,7 +1020,6 @@ async def compact(
         turnPrefixResult = await generateTurnPrefixSummary(
             turnPrefixMessages,
             model,
-            settings.reserveTokens,
             apiKey,
             headers,
             env,
@@ -1017,6 +1029,7 @@ async def compact(
             retry,
             callbacks,
             sessionId,
+            customInstructions,
         )
         # Merge into single summary
         summary = f"{historyText}\n\n---\n\n**Turn Context (split turn):**\n\n{turnPrefixResult.text}"
@@ -1062,7 +1075,6 @@ async def compact(
 async def generateTurnPrefixSummary(
     messages: list[AgentMessage],
     model: Model[Any],
-    reserveTokens: int,
     apiKey: str | None,
     headers: dict[str, str] | None = None,
     env: dict[str, str] | None = None,
@@ -1072,19 +1084,19 @@ async def generateTurnPrefixSummary(
     retry: RetryPolicy | None = None,
     callbacks: RetryCallbacks | None = None,
     sessionId: str | None = None,
+    customInstructions: str | None = None,
 ) -> SummaryWithUsage:
     """Generate a summary for a turn prefix (when splitting a turn)."""
-    maxTokens = min(
-        math.floor(0.5 * reserveTokens), model.maxTokens if model.maxTokens > 0 else math.inf
-    )  # Smaller budget for turn prefix
     llmMessages = convertToLlm(messages)
     conversationText = serializeConversation(llmMessages)
     promptText = f"# Conversation\n{conversationText}\n\n# Instructions\n{TURN_PREFIX_SUMMARIZATION_PROMPT}"
+    if customInstructions:
+        promptText = f"{promptText}\n\nAdditional focus: {customInstructions}"
 
     response = await completeSummarization(
         model,
         buildSummarizationContext(promptText),
-        createSummarizationOptions(model, int(maxTokens), apiKey, headers, env, signal, thinkingLevel, sessionId),
+        createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId),
         streamFn,
         retry,
         callbacks,

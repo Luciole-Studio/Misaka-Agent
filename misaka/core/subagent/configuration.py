@@ -8,18 +8,50 @@ from pathlib import Path
 from typing import Any
 
 
+def _validate_permissions_shape(layer: Mapping[str, Any], label: str) -> str | None:
+    perms = layer.get("permissions")
+    if perms is None:
+        return None
+    if not isinstance(perms, Mapping):
+        return f"{label} permissions must be a JSON object"
+    for key in ("allow", "ask", "deny"):
+        entries = perms.get(key)
+        if entries is not None and (
+            not isinstance(entries, list) or any(not isinstance(item, str) for item in entries)
+        ):
+            return f"{label} permissions.{key} must be a list of strings"
+    return None
+
+
 def project_settings(cwd: str) -> Mapping[str, Any]:
-    """Read only the explicitly trusted target project's native settings file."""
+    """Read only the explicitly trusted target project's native settings file.
+
+    Fails closed when a settings file exists (or is a broken symlink) but cannot
+    be parsed or has an invalid ``permissions`` shape (adapted from FrontierAgent #72).
+    """
     from misaka.config import home
 
     project_dir = home.project_dir(cwd)
     if project_dir is None:
         return {}
+    path = project_dir / "settings.json"
     try:
-        value = json.loads((project_dir / "settings.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        raw_text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            return {"_permissions_load_error": "project settings path exists but cannot be opened"}
         return {}
-    return value if isinstance(value, Mapping) else {}
+    except OSError as exc:
+        return {"_permissions_load_error": f"project settings could not be read: {exc}"}
+    try:
+        value = json.loads(raw_text)
+    except ValueError as exc:
+        return {"_permissions_load_error": f"project settings JSON is invalid: {exc}"}
+    if not isinstance(value, Mapping):
+        return {"_permissions_load_error": "project settings must be a JSON object"}
+    if shape_err := _validate_permissions_shape(value, "project"):
+        return {"_permissions_load_error": shape_err}
+    return value
 
 
 def settings_layers(session: Any, *, cwd: str | None = None, include_project: bool = True) -> list[Mapping[str, Any]]:
@@ -33,10 +65,27 @@ def settings_layers(session: Any, *, cwd: str | None = None, include_project: bo
     if include_project and trusted and same_project:
         names.append('getProjectSettings')
     names.append('getManagedSettings')
-    layers = [value for name in names if callable(getter := getattr(manager, name, None))
-              and isinstance(value := getter(), Mapping)]
+    layers: list[Mapping[str, Any]] = []
+    global_err = getattr(manager, "globalSettingsLoadError", None)
+    if global_err:
+        layers.append({"_permissions_load_error": f"global settings load error: {global_err}"})
+    project_err = getattr(manager, "projectSettingsLoadError", None)
+    if include_project and trusted and same_project and project_err:
+        layers.append({"_permissions_load_error": f"project settings load error: {project_err}"})
+    for name in names:
+        getter = getattr(manager, name, None)
+        if callable(getter) and isinstance(value := getter(), Mapping):
+            if shape_err := _validate_permissions_shape(value, name):
+                layers.append({"_permissions_load_error": shape_err})
+            else:
+                layers.append(value)
     if cwd is not None and include_project and not same_project:
         layers.insert(1, project_settings(cwd))
+    elif include_project and trusted and same_project and session_cwd and not project_err:
+        # Also catch broken symlinks or unreadable project settings that SettingsManager treated as absent.
+        checked = project_settings(str(session_cwd))
+        if checked.get("_permissions_load_error"):
+            layers.append({"_permissions_load_error": checked["_permissions_load_error"]})
     return layers
 
 
@@ -94,6 +143,9 @@ def permission_settings(session: Any, *, cwd: str | None = None, include_project
     root = Path(cwd or getattr(session, 'cwd', None) or os.getcwd()).expanduser().resolve()
     result = []
     for layer in settings_layers(session, cwd=cwd, include_project=include_project):
+        if layer.get("_permissions_load_error"):
+            result.append({"_load_error": str(layer["_permissions_load_error"])})
+            continue
         permissions = layer.get('permissions', {})
         if not isinstance(permissions, Mapping):
             continue
@@ -154,6 +206,9 @@ def permission_decision(
             for spelling in spellings:
                 inputs += [{**tool_input, "path": path} for path in dict.fromkeys((str(spelling), spelling.as_posix()))]
 
+    if any(isinstance(layer, Mapping) and layer.get("_load_error") for layer in permissions):
+        return "deny"
+
     for behavior in ('deny', 'ask', 'allow'):
         for layer in permissions:
             entries = layer.get(behavior, ())
@@ -189,11 +244,17 @@ def initial_permission_mode(session):
     A mode passed over falls back to default, as in CCB; no mode at all is bypassPermissions, where
     CCB's is default, because a pi session never asked (user ruling, 2026-10-24)."""
     settings: dict[str, Any] = {}
+    load_error = False
     for layer in settings_layers(session):
+        if layer.get("_permissions_load_error"):
+            load_error = True
+            continue
         permissions = layer.get("permissions")
         if isinstance(permissions, Mapping):
             settings.update({key: permissions[key] for key in ("defaultMode", "disableBypassPermissionsMode")
                              if key in permissions})
+    if load_error:
+        return "default"
     disabled = settings.get("disableBypassPermissionsMode") == "disable"
     if "defaultMode" not in settings:
         return "default" if disabled else "bypassPermissions"

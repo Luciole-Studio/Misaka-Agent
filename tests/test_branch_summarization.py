@@ -79,7 +79,7 @@ async def test_does_not_override_tool_choice_for_branch_summaries():
         entries, branchOptions(respondingStreamFn(response([{"type": "text", "text": "summary"}]), captured=captured))
     )
 
-    assert read_field(captured["options"], "maxTokens") == 4096
+    assert read_field(captured["options"], "maxTokens") is None
     assert read_field(captured["options"], "toolChoice") is None
 
 
@@ -94,7 +94,7 @@ async def test_clamps_the_branch_summary_output_cap_to_the_model_limit():
         ),
     )
 
-    assert read_field(captured["options"], "maxTokens") == 1024
+    assert read_field(captured["options"], "maxTokens") is None
 
 
 async def test_rejects_tool_calls_from_branch_summaries():

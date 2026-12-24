@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import time
 from dataclasses import dataclass
 from typing import Any, TypedDict
@@ -215,8 +214,6 @@ async def generateBranchSummary(
     # request behavior (timeouts, retries, attribution headers) stays consistent
     # without running through agent state/events. Retried via completeSummarization
     # so transient stream drops reuse the configured retry policy.
-    maxTokens = min(4096, options.model.maxTokens if options.model.maxTokens > 0 else math.inf)
-
     response = await completeSummarization(
         options.model,
         normalizeContext(
@@ -230,7 +227,6 @@ async def generateBranchSummary(
             headers=options.headers,
             env=options.env,
             signal=options.signal,
-            maxTokens=maxTokens,
             cacheRetention="none",
             sessionId=uuidv7(),
         ),

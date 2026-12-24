@@ -57,6 +57,7 @@ KnownApi: TypeAlias = Literal[
     "anthropic-messages",
     "bedrock-converse-stream",
     "google-generative-ai",
+    "google-interactions",
     "google-vertex",
     "pi-messages",
 ]
@@ -81,6 +82,7 @@ KnownProvider: TypeAlias = Literal[
     "ant-ling",
     "anthropic",
     "google",
+    "google-ai-ultra",
     "google-vertex",
     "openai",
     "azure",
@@ -115,6 +117,7 @@ KnownProvider: TypeAlias = Literal[
     "qwen-token-plan",
     "qwen-token-plan-cn",
     "qwen-token-plan-individual",
+    "qwen-token-plan-individual-cn",
     "xiaomi",
     "xiaomi-token-plan-cn",
     "xiaomi-token-plan-ams",
@@ -1061,8 +1064,21 @@ class MistralConversationsCompat(SchemaModel):
     supportsMidConvoSystemMessages: bool | None = None
 
 
+class GoogleCompat(SchemaModel):
+    """Compatibility settings for Google Generative AI and Vertex models (Pi v1.6.1+)."""
+
+    thinkingConfig: str | None = None
+    requiresToolCallId: bool | None = None
+    supportsStrictMode: bool | None = None
+
+
 ModelCompat: TypeAlias = (
-    OpenAICompletionsCompat | OpenAIResponsesCompat | AnthropicMessagesCompat | BedrockCompat | MistralConversationsCompat
+    OpenAICompletionsCompat
+    | OpenAIResponsesCompat
+    | AnthropicMessagesCompat
+    | BedrockCompat
+    | MistralConversationsCompat
+    | GoogleCompat
 )
 
 
@@ -1073,6 +1089,7 @@ def _catalogCompat(schema: type[SchemaModel]) -> type[SchemaModel]:
 
 
 _OPENAI_RESPONSES_CATALOG_COMPAT = _catalogCompat(OpenAIResponsesCompat)
+_GOOGLE_CATALOG_COMPAT = _catalogCompat(GoogleCompat)
 _MODEL_COMPAT_BY_API: dict[str, tuple[type[SchemaModel], type[SchemaModel]]] = {
     "openai-completions": (OpenAICompletionsCompat, _catalogCompat(OpenAICompletionsCompat)),
     "openai-responses": (OpenAIResponsesCompat, _OPENAI_RESPONSES_CATALOG_COMPAT),
@@ -1081,6 +1098,8 @@ _MODEL_COMPAT_BY_API: dict[str, tuple[type[SchemaModel], type[SchemaModel]]] = {
     "anthropic-messages": (AnthropicMessagesCompat, _catalogCompat(AnthropicMessagesCompat)),
     "bedrock-converse-stream": (BedrockCompat, _catalogCompat(BedrockCompat)),
     "mistral-conversations": (MistralConversationsCompat, _catalogCompat(MistralConversationsCompat)),
+    "google-generative-ai": (GoogleCompat, _GOOGLE_CATALOG_COMPAT),
+    "google-vertex": (GoogleCompat, _GOOGLE_CATALOG_COMPAT),
 }
 
 
@@ -1194,6 +1213,8 @@ class ModelCostTier(ModelCostRates):
 class ModelCost(ModelCostRates):
     # Request-wide pricing tiers. The highest matching input threshold applies to the full request.
     tiers: list[ModelCostTier] | None = None
+    imageOutput: float | None = None
+    perImage: dict[str, Any] | None = None
 
 
 class ModelImageResizeOptions(SchemaModel):
@@ -1271,6 +1292,7 @@ class Model(BaseModel):
     lab: str | None = None
     enabled: bool | None = None
     providers: list[RadiusModelProvider] | None = None
+    free: bool | None = None
 
     @field_validator("compat", mode="before")
     @classmethod
@@ -1294,6 +1316,9 @@ class ImageModel(BaseModel):
     type: Literal["image"]
     # Output modalities. Always includes `"image"`; `"text"` means the model can also return text blocks.
     output: list[InputModality]
+    lab: str | None = None
+    enabled: bool | None = None
+    providers: list[RadiusModelProvider] | None = None
 
 
 class ClassifierModel(BaseModel):
@@ -1302,6 +1327,10 @@ class ClassifierModel(BaseModel):
     api: ClassifierApi
     type: Literal["classifier"]
     contextWindow: int
+    compat: dict[str, Any] | None = None
+    lab: str | None = None
+    enabled: bool | None = None
+    providers: list[RadiusModelProvider] | None = None
 
 
 # Model shape for each model type.
@@ -1390,6 +1419,7 @@ __all__ = [
     "DeferredCancelOptions",
     "DeferredFetchOptions",
     "DeferredHandle",
+    "GoogleCompat",
     "GrammarFormat",
     "GrammarVariants",
     "ImageApi",

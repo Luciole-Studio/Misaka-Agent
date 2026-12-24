@@ -179,8 +179,8 @@ def engine(ctx=None):
                 def _session_end_prefix_compare_content(self, message, *, session_id):
                     return super()._session_end_prefix_compare_content(images.without(message), session_id=session_id)
 
-                def _ingest_messages(self, messages):
-                    return ingest.preserve_sources(messages, super()._ingest_messages(messages))
+                def _ingest_messages(self, messages, **kwargs):
+                    return ingest.preserve_sources(messages, super()._ingest_messages(messages, **kwargs))
 
                 def _get_host_fallback_compressor(self):
                     compressor = super()._get_host_fallback_compressor()
