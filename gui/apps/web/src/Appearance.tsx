@@ -13,9 +13,29 @@ function appearance() {
   const density = scales.find((key) => key === getState('misaka:density')) || 'standard'
   return { theme, density }
 }
+export function currentThemeMode(): 'dark' | 'light' {
+  const { theme } = appearance()
+  if (skinOptions().auto && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+  }
+  return theme.mode === 'light' ? 'light' : 'dark'
+}
+export function toggleThemeMode(): 'dark' | 'light' {
+  const { theme, density } = appearance()
+  const family = families.find((f) => f.dark === theme || f.light === theme) || families[0]
+  const nextMode: 'dark' | 'light' = currentThemeMode() === 'dark' ? 'light' : 'dark'
+  const nextTheme = nextMode === 'light' ? family.light : family.dark
+  const skin = skinOptions()
+  if (skin.auto) {
+    writeState('misaka:skin', JSON.stringify({ ...skin, auto: false }))
+  }
+  writeState('misaka:theme', nextTheme.id)
+  applyAppearance({ theme: nextTheme, density })
+  return nextMode
+}
 export function applyAppearance({ theme, density } = appearance()) {
   const root = document.documentElement
-  if (skinOptions().auto) {
+  if (skinOptions().auto && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     const family = families.find((f) => f.light === theme || f.dark === theme)!
     theme = window.matchMedia('(prefers-color-scheme: light)').matches ? family.light : family.dark
   }

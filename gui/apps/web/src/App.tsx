@@ -34,6 +34,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clipboard,
   Download,
   FolderOpen,
   LoaderCircle,
@@ -97,7 +98,7 @@ import { Marketplace, SkillPicker } from './Marketplace'
 import { Projects, StartHere, useProjects } from './Home'
 import { SettingsCenter, workspaceSetup, useWorkspacePreferences } from './SettingsCenter'
 import { LayoutSwitch, Tool, Menu } from './Chrome'
-import { Appearance } from './Appearance'
+import { Appearance, currentThemeMode, toggleThemeMode } from './Appearance'
 import { examples } from './examples'
 import { BranchDialog, ConversationInfo, Methods, ProjectSearch, useArchive } from './Workbench'
 import { Dialog, Reader, ProjectDialog, Library, Alert } from './Panels'
@@ -195,6 +196,15 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   const [fold, collapse] = useState(() => localRead('sidebar') === 'closed'),
     [nav, setNav] = useState(false)
   const [choice, choose] = useState(() => (demo ? '' : localRead('workspace')))
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => currentThemeMode())
+  const toggleTheme = () => setThemeMode(toggleThemeMode())
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-color-scheme: light)')
+    const sync = () => setThemeMode(currentThemeMode())
+    mq.addEventListener?.('change', sync)
+    return () => mq.removeEventListener?.('change', sync)
+  }, [])
   const [modal, setModal] = useState<Modal>(null)
   const [goalCommand, setGoalCommand] = useState('')
   const [linkedGoal, setLinkedGoal] = useState<string>()
@@ -1290,8 +1300,8 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       loading(false)
     }
   }
-  function exportNote() {
-    const md = markdownNote(
+  function buildNoteMarkdown() {
+    return markdownNote(
       title,
       msg,
       (s) =>
@@ -1300,12 +1310,22 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           : docs.find((d) => d.id === s)?.name || tr('未命名材料'),
       inExample,
     )
+  }
+  function exportNote() {
+    const md = buildNoteMarkdown()
     saveBlob(
       new Blob([md], { type: 'text/markdown;charset=utf-8' }),
       (inExample ? title : 'Misaka-笔记-' + new Date().toISOString().slice(0, 10)) + '.md',
     )
   }
+  function copyNote() {
+    copy(buildNoteMarkdown())
+  }
   function copy(text: string) {
+    if (!navigator.clipboard?.writeText) {
+      notice(tr('无法访问剪贴板，请选中文字复制。'), true)
+      return
+    }
     void navigator.clipboard
       .writeText(text)
       .then(() => notice(tr('已复制')))
@@ -1818,6 +1838,8 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         onOpenSettings={demo ? appearance : settings}
         onOpenStudies={() => show('studies')}
         onOpenTips={() => show('tips')}
+        themeMode={themeMode}
+        onToggleTheme={toggleTheme}
       />
       <div className="bodyarea">
         <header className="top">
@@ -1834,6 +1856,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           )}
           <div className="grow" />
           {layout && <LayoutSwitch multi={comparing} set={selectLayout} />}
+          {msg.length > 0 && <Tool icon={Clipboard} label={tr('复制对话')} action={copyNote} />}
           {msg.length > 0 && <Tool icon={Download} label={tr('导出笔记')} action={exportNote} />}
           {caps('feedback') && (
             <FeedbackButton
@@ -2257,7 +2280,14 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           }}
         />
       )}
-      {modal === 'appearance' && <Appearance close={close} />}
+      {modal === 'appearance' && (
+        <Appearance
+          close={() => {
+            setThemeMode(currentThemeMode())
+            close()
+          }}
+        />
+      )}
       {modal === 'settings' && (
         <SettingsCenter
           modelPresets={caps('modelPresets')}

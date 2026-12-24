@@ -5327,4 +5327,7 @@ export const dictionary: Record<string, [string, string]> = {
   打开快捷键速查: ['Open keyboard shortcuts', 'ショートカット一覧を開く'],
   关闭当前弹窗或收起导航: ['Close dialog or collapse navigation', 'ダイアログを閉じる・ナビを折りたたむ'],
   快捷键速查: ['Keyboard shortcuts', 'キーボードショートカット'],
+  切换为浅色: ['Switch to light mode', 'ライトモードに切り替え'],
+  切换为深色: ['Switch to dark mode', 'ダークモードに切り替え'],
+  复制对话: ['Copy conversation', '会話をコピー'],
 }
