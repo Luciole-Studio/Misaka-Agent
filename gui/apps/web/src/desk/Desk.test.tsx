@@ -181,6 +181,61 @@ it('opens the project goal manager from the sidebar or composer without a chat r
   expect(api.post).not.toHaveBeenCalled()
 })
 
+it('starts /goal directly from the composer when model and versioned materials are ready', async () => {
+  setup = {
+    configured: true,
+    model: 'local/test',
+    coordinatorModel: 'local/test',
+    provider: 'local',
+    providers: [],
+    sisters: [],
+  }
+  const versionedSample = { ...sample, sourceVersion: 'sha-book-1' }
+  const origGet = vi.mocked(api.get).getMockImplementation()!
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/workspaces/w/materials') return { materials: [versionedSample] }
+    return origGet(url)
+  })
+  const origPost = vi.mocked(api.post).getMockImplementation()!
+  const postSpy = vi.mocked(api.post).mockImplementation(async (url, data) => {
+    if (url === '/goals')
+      return {
+        id: 'goal-direct',
+        workspaceId: 'w',
+        version: 1,
+        authVersion: 1,
+        objective: '梳理清代漕运史料',
+        acceptance: [],
+        status: 'waiting_decision',
+        bound: true,
+        authorizationActive: false,
+        budgetCap: 10,
+        budgetSpent: 0,
+        budgetRemaining: 10,
+        closeoutReserve: 2,
+        runIds: [],
+        taskIds: [],
+        history: [],
+      }
+    if (url === '/goals/goal-direct/commands')
+      return {
+        id: 'goal-direct',
+        status: 'running',
+        authorizationActive: true,
+      }
+    return origPost(url, data)
+  })
+  open(true, ['goals', 'actions'])
+  await screen.findAllByText('本机项目')
+  const composer = screen.getByLabelText('研究问题')
+  fireEvent.change(composer, { target: { value: '/goal 梳理清代漕运史料' } })
+  fireEvent.keyDown(composer, { key: 'Enter' })
+  await waitFor(() =>
+    expect(postSpy.mock.calls.map(([u]) => u)).toEqual(['/goals', '/goals/goal-direct/commands']),
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 it('warns about irreversible local-only revocation for all affected studies, including deliveries', async () => {
   desk.runs = [
     { ...done, practice: false },

@@ -803,7 +803,7 @@ def plan_waits_for_user(cfg, run=None):
     """Persisted run policy wins for every root, node and follow-up plan and every reconciliation,
     including resume."""
     saved = runs.limits(run) if run is not None else {}
-    return saved.get("plan_approval", bool(cfg.get("research_plan_approval", True)))
+    return saved.get("plan_approval", bool(cfg.get("research_plan_approval", False)))
 
 
 def plan_needs_user(cfg, run, plan):

@@ -343,25 +343,38 @@ def _confirm_mode(words):
     return CONFIRM_MODES[words[1]]
 
 
-def slash(client=None):
-    """Session-only pairing. Never put pairing tickets in history or model input."""
+def slash(client=None, *, local_handler=None):
+    """Local-first /goal slash command; opt into paired desktop mode via `/goal connect`."""
 
     async def command(raw, ctx):
         nonlocal client
         try:
             # Free text can contain apostrophes, quotes, line breaks and Windows paths.
             first = raw.split(maxsplit=1)[:1]
-            if first and first[0] not in ACTIONS | INTERACTIVE_COMMANDS | {"create"}:
+            if first and first[0] not in ACTIONS | INTERACTIVE_COMMANDS | {"create", "local", "status"}:
                 words = [raw.strip()]
             elif first and first[0] in {"create", "edit"}:
                 words = raw.split(maxsplit=1)
             else:
                 words = shlex.split(raw)
             if words[:1] == ["local"]:
-                from misaka.cli import goal_local
+                local_raw = " ".join(words[1:])
+                if local_handler is not None:
+                    await local_handler(local_raw, ctx)
+                else:
+                    from misaka.cli import goal_local
 
-                summary = await asyncio.to_thread(goal_local.execute_slash, " ".join(words[1:]))
-                ctx.ui.notify(summary, "info")
+                    summary = await asyncio.to_thread(goal_local.execute_slash, local_raw)
+                    ctx.ui.notify(summary, "info")
+                return
+            if client is None and words[:1] != ["connect"]:
+                if local_handler is not None:
+                    await local_handler(raw, ctx)
+                else:
+                    from misaka.cli import goal_local
+
+                    summary = await asyncio.to_thread(goal_local.execute_slash, raw)
+                    ctx.ui.notify(summary, "info")
                 return
             if client is None or words[:1] == ["connect"]:
                 port = await ctx.ui.input("本机工作台端口")

@@ -408,10 +408,10 @@ async def test_legacy_planning_node_without_plan_approval_setting_requires_expli
     monkeypatch.setattr(workflow, "_submit_tasks", submit)
     monkeypatch.setattr(planner, "publish_project_brief", lambda *a, **k: None)
 
-    # Legacy status='planning' without plan_approval in limits still awaits explicit approval under default cfg.
+    # Legacy status='planning' without plan_approval in limits still awaits explicit approval when approval is enabled.
     result = await workflow._expand_owned(
         board,
-        {},
+        {"research_plan_approval": True},
         None,
         None,
         runs.get(board, run["id"]),

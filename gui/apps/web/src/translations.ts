@@ -5215,4 +5215,8 @@ export const dictionary: Record<string, [string, string]> = {
     'Uses {count} available project material(s) and runs automatically within scope (asks only before reframing, adding sources, raising budget, or external sends).',
     '現在のプロジェクトで利用可能な {count} 件の資料を自動選択し、許可範囲内で自動進行します（問いの変更・資料追加・予算増額・外部送信時のみ確認します）。',
   ],
+  '持续目标已启动，正在范围内自动推进。': [
+    'Persistent goal started and running automatically within scope.',
+    '継続目標を開始しました。範囲内で自動実行中です。',
+  ],
 }

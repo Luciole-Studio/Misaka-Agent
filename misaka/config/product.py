@@ -25,7 +25,7 @@ _PATHS = ("db", "messages_db", "web_cache", "office_cache", "office_intent",
 
 _KNOBS = {
     "token_cap": ("research", "token_cap", 0, int),
-    "research_plan_approval": ("research", "plan_approval", True, bool),
+    "research_plan_approval": ("research", "plan_approval", False, bool),
     "research_mode": ("research", "mode", "standard", str),
 }
 
