@@ -20,47 +20,29 @@ import { LinkedProject } from './LinkedProject'
 import { LanguagePicker } from './LanguagePicker'
 import { useLocale, tr } from './locale'
 import { useChatCards, ConversationCard, localOutline } from './ConversationCard'
-import { QuickControls, GenerationDialog, UsageLine, profileText } from './GenerationControls'
+import { QuickControls, GenerationDialog, profileText } from './GenerationControls'
 import { modelLabel } from './api'
-import type { ContextUsage, Generation } from './api'
+import type { Generation } from './api'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import {
   ArrowRight,
   ArrowLeft,
   NotebookPen,
-  UserRound,
-  History,
-  FolderPlus,
   Palette,
   Ellipsis,
   MessageSquareText,
-  Settings as Cog,
   Settings2,
   BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
-  Clipboard,
-  Compass,
   Download,
-  FileText,
   FolderOpen,
-  Globe,
-  HelpCircle,
-  Inbox,
-  LibraryBig,
   LoaderCircle,
   MessageCircle,
-  Pause,
   Plus,
   Search,
-  SlidersHorizontal,
-  SquarePen,
   Workflow,
-  Target,
-  X,
-  Play,
-  FilePlus2,
   CloudOff,
   Archive,
   ArchiveRestore,
@@ -73,7 +55,6 @@ import {
   api,
   splitReference,
   err,
-  friendlyError,
   paths,
   refresh,
   url,
@@ -87,7 +68,6 @@ import {
   stepIssue,
   stepProvider,
   cache,
-  type ErrorAction,
   type Workspace,
   type Material,
   type Mode,
@@ -114,23 +94,28 @@ import {
   type ResearchGraphActionSeed,
   type TeamActionSeed,
 } from './actionContract'
-import { ProjectFolder, examplesIcons } from './NavigationIcons'
+import { ProjectFolder } from './NavigationIcons'
 import { MisakaLogo } from './community/MisakaLogo'
 import { PrivateCopies } from './desk/Copies'
 import { Marketplace, SkillPicker } from './Marketplace'
 import { Projects, StartHere, useProjects } from './Home'
 import { SettingsCenter, workspaceSetup, useWorkspacePreferences } from './SettingsCenter'
-import { AppBar, LayoutSwitch, Tool, Menu } from './Chrome'
+import { LayoutSwitch, Tool, Menu } from './Chrome'
 import { Appearance } from './Appearance'
 import { examples } from './examples'
 import { Composer, NextMessage } from './Composer'
 import { BranchDialog, ConversationInfo, Methods, ProjectSearch, useArchive } from './Workbench'
-import { RichText } from './RichText'
-import { Dialog, Reader, ProjectDialog, Library, AskCard, Alert } from './Panels'
+import { Dialog, Reader, ProjectDialog, Library, Alert } from './Panels'
 import { StudyPage } from './Study'
 import { ResearchDesk, type DeskLaunch } from './desk/ResearchDesk'
 import { statuses, useDeskState } from './desk/service'
 import { ResearchStatusBadge } from './community/ResearchStatusBadge'
+import { useToast } from './useToast'
+import { useMaterialUpload } from './useMaterialUpload'
+import { ToastBanner } from './ToastBanner'
+import { TopMenuBar } from './TopMenuBar'
+import { SideNav } from './SideNav'
+import { ChatTranscript } from './ChatTranscript'
 
 type Modal =
   | 'goals'
@@ -238,28 +223,16 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   })
   const [peek, look] = useState<{ source: string; page: number; back: boolean; anchor?: TextAnchor }>()
   const [deskLaunch, setDeskLaunch] = useState<DeskLaunch>({})
-  const [toast, say] = useState<{ text: string; bad: boolean; action?: ErrorAction }>()
+  const { toast, clearToast, notice, noticeError } = useToast()
   const [busy, loading] = useState(false),
-    [uploading, upload] = useState(false),
     [live, online] = useState(true)
   const [picked, pick] = useState<string[]>([]),
     [mode, setMode] = useState<Mode>()
-  const [pairing, pair] = useState(''),
-    [over, drag] = useState(false)
+  const [pairing, pair] = useState('')
   const [resume, setResume] = useState<string>('')
   const drawer = useRef<HTMLInputElement>(null),
-    timer = useRef<number>(0),
     lock = useRef(false),
     scroll = useRef<HTMLDivElement>(null)
-  const notice = (text: string, bad = false, action?: ErrorAction) => {
-    clearTimeout(timer.current)
-    say({ text, bad, action })
-    timer.current = window.setTimeout(() => say(undefined), bad || action ? 6500 : 3200)
-  }
-  const noticeError = (e: unknown) => {
-    const info = friendlyError(e)
-    notice(info.text, true, info.action)
-  }
   const close = () => {
     setFirstSection('models')
     setLcmSession('')
@@ -912,85 +885,15 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     if (el && active && !peek && (el.scrollHeight - el.scrollTop - el.clientHeight < 240 || msg.length <= 2))
       el.scrollTo({ top: el.scrollHeight })
   }, [active?.preview, msg.length])
-  async function uploadFiles(files: File[]) {
-    if (!files.length || uploading) return
-    if (!caps('reading')) {
-      show('demo')
-      return
-    }
-    upload(true)
-    const results: Material[] = [],
-      failures: string[] = []
-    try {
-      const workspace = await ensureWorkspace()
-      for (const f of files) {
-        if (f.size > 32 * 1024 * 1024 || !f.name.match(/\.(pdf|md|txt)$/i)) {
-          failures.push(tr('{file} 仅支持 32 MB 以内的 PDF、MD、TXT').replace('{file}', f.name))
-          continue
-        }
-        try {
-          const material = await api.file(paths.sources(workspace), f)
-          results.push(material)
-        } catch (e) {
-          failures.push(f.name + ' · ' + err(e))
-        }
-      }
-      await refresh(paths.sources(workspace))
-      const restrictedIds = new Set(desk.data?.localOnly ?? [])
-      const autoPickable = results
-        .filter((d) => !restrictedIds.has(d.id) && !d.needsOcr)
-        .map((d) => d.id)
-      let skippedByCap = 0
-      pick((old) => {
-        const merged = [...new Set([...old, ...autoPickable])]
-        skippedByCap = Math.max(0, merged.length - 12)
-        return merged.slice(0, 12)
-      })
-      const skippedRestricted = results.filter((d) => restrictedIds.has(d.id)).length
-      const hasOcr = results.some((d) => d.needsOcr)
-      if (failures.length) {
-        const prefix = results.length
-          ? tr('已导入 {count} 份材料').replace('{count}', String(results.length)) + ' · '
-          : ''
-        notice(prefix + failures.slice(0, 3).join(' · '), true)
-      } else if (hasOcr && skippedByCap > 0)
-        notice(
-          tr('已导入 {count} 份材料，已自动选中前 12 份，其余已存入材料库').replace(
-            '{count}',
-            String(results.length),
-          ) +
-            ' · ' +
-            tr('扫描件需要文字识别'),
-          false,
-          'library',
-        )
-      else if (hasOcr)
-        notice(
-          tr('已导入 {count} 份材料，扫描件需要文字识别').replace('{count}', String(results.length)),
-          false,
-          'library',
-        )
-      else if (skippedByCap > 0)
-        notice(
-          tr('已导入 {count} 份材料，已自动选中前 12 份，其余已存入材料库').replace(
-            '{count}',
-            String(results.length),
-          ),
-        )
-      else if (skippedRestricted > 0)
-        notice(
-          tr('已导入 {count} 份材料，受限材料未自动选中，可在材料库查看').replace(
-            '{count}',
-            String(results.length),
-          ),
-        )
-      else notice(tr('已导入 {count} 份材料').replace('{count}', String(results.length)))
-    } catch (e) {
-      noticeError(e)
-    } finally {
-      upload(false)
-    }
-  }
+  const { uploading, over, setOver: drag, uploadFiles } = useMaterialUpload({
+    canReading: caps('reading'),
+    localOnlyIds: desk.data?.localOnly,
+    ensureWorkspace,
+    pick,
+    notice,
+    noticeError,
+    onRequireDemo: () => show('demo'),
+  })
   async function command(s: Session, action: string, body = '', sourceIds: string[] = []) {
     if (!can(hello, 'sessions', s.allowedActions, action))
       throw new Error(tr('当前状态不支持这项操作，请刷新后重试。'))
@@ -1797,251 +1700,80 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           e.target.value = ''
         }}
       />
-      <AppBar
-        project={projectName}
-        work={current === 'desk' ? tr('共读与研究') : title || tr('工作台')}
+      <TopMenuBar
+        projectName={projectName}
+        workTitle={current === 'desk' ? tr('共读与研究') : title || tr('工作台')}
         folded={narrow ? !nav : fold}
-        toggle={sidebar}
-        back={history.back.length ? () => setView(history.back.at(-1)!, 'back') : undefined}
-        forward={history.forward.length ? () => setView(history.forward.at(-1)!, 'forward') : undefined}
-      >
-        <Menu label={tr('文件')}>
-          <button onClick={newSession}>
-            <SquarePen />
-            {tr('新对话')}
-          </button>
-          <button onClick={goProject}>
-            <FolderPlus />
-            {tr('新建项目')}
-          </button>
-          <button onClick={addFiles}>
-            <FilePlus2 />
-            {tr('导入材料')}
-          </button>
-          <button onClick={() => show('library')}>
-            <LibraryBig />
-            {tr('材料库')}
-          </button>
-          {msg.length > 0 && (
-            <button onClick={exportNote}>
-              <Download />
-              {tr('导出笔记')}
-            </button>
-          )}
-        </Menu>
-        <Menu label={tr('研究')}>
-          {caps('goals') && (
-            <button onClick={() => show('goals')}>
-              <Target />
-              {tr('持续目标')}
-            </button>
-          )}
-          {supportsDesk && (
-            <button onClick={() => openDesk()}>
-              <BookOpen />
-              {tr('共读与研究')}
-            </button>
-          )}
-          <button onClick={() => show('studies')}>
-            <History />
-            {tr('研究历史')}
-          </button>
-          <button onClick={() => show('inbox')}>
-            <Inbox />
-            {tr('待处理')} {pending || ''}
-          </button>
-          <button onClick={() => openExample(0)}>
-            <BookOpen />
-            {tr('探索示例')}
-          </button>
-        </Menu>
-        <Menu label={tr('视图')}>
-          <button onClick={appearance}>
-            <Palette />
-            {tr('外观与主题')}
-          </button>
-          <button onClick={sidebar}>
-            <SlidersHorizontal />
-            {tr('切换侧栏')}
-          </button>
-          {layout && (
-            <button onClick={() => selectLayout(!comparing)}>
-              <Workflow />
-              {comparing ? tr('专注') : tr('多窗')}
-            </button>
-          )}
-          {!demo && (
-            <button onClick={browser}>
-              <Globe />
-              {tr('在浏览器中打开')}
-            </button>
-          )}
-        </Menu>
-        <Menu label={tr('设置')}>
-          {caps('market') && <button onClick={() => void market()}>{tr('插件市场')}</button>}
-          {caps('drafts') && <button onClick={() => show('manage')}>{tr('项目与待办')}</button>}
-          {supportsDesk && <button onClick={tutorial}>{tr('互动教程')}</button>}
-          <button onClick={settings}>
-            <Cog />
-            {tr('模型设置')}
-          </button>
-          <button onClick={appearance}>
-            <Palette />
-            {tr('外观与主题')}
-          </button>
-          <button onClick={() => show('tips')}>
-            <HelpCircle />
-            {tr('使用指南')}
-          </button>
-        </Menu>
-      </AppBar>
+        demo={demo}
+        hasMessages={msg.length > 0}
+        canGoals={caps('goals')}
+        canMarket={caps('market')}
+        canDrafts={caps('drafts')}
+        supportsDesk={supportsDesk}
+        pending={pending}
+        layout={layout}
+        comparing={comparing}
+        onToggleSidebar={sidebar}
+        onBack={history.back.length ? () => setView(history.back.at(-1)!, 'back') : undefined}
+        onForward={history.forward.length ? () => setView(history.forward.at(-1)!, 'forward') : undefined}
+        onNewSession={newSession}
+        onNewProject={goProject}
+        onAddFiles={addFiles}
+        onOpenLibrary={() => show('library')}
+        onExportNote={exportNote}
+        onOpenGoals={() => show('goals')}
+        onOpenDesk={() => openDesk()}
+        onOpenStudies={() => show('studies')}
+        onOpenInbox={() => show('inbox')}
+        onOpenExample={() => openExample(0)}
+        onOpenAppearance={appearance}
+        onSelectLayout={selectLayout}
+        onOpenBrowser={browser}
+        onOpenMarket={() => void market()}
+        onOpenManage={() => show('manage')}
+        onOpenTutorial={tutorial}
+        onOpenSettings={settings}
+        onOpenTips={() => show('tips')}
+      />
       {nav && <button className="shade" aria-label={tr('收起导航')} onClick={() => setNav(false)} />}
-      <nav className="side" aria-label={tr('项目与对话')}>
-        <div className="side-head">
-          <button className="new" onClick={newSession}>
-            <SquarePen />
-            {tr('新对话')}
-          </button>
-          <div className="grow" />
-          {caps('projectSearch') && (
-            <Tool icon={Compass} label={tr('跨项目搜索')} action={() => show('global')} />
-          )}
-          <Tool icon={Search} label={tr('搜索 (Ctrl K)')} action={openSearch} />
-          <Tool icon={LibraryBig} label={tr('材料库')} action={() => show('library')} />
-        </div>
-        <div className="navscroll" key={w}>
-          <div className="label">
-            {tr('项目')}
-            <div className="grow" />
-            <button onClick={goProject}>
-              <FolderPlus />
-              {tr('新建项目')}
-            </button>
-          </div>
-          {(projects.length ? projects.filter((p) => !p.archived || p.id === w) : [empty]).map((p) => (
-            <button
-              key={p.id}
-              className="navrow project"
-              onClick={() => switchProject(p)}
-              aria-current={w === p.id}
-            >
-              {p.id === w ? <ChevronDown /> : <ChevronRight />}
-              <ProjectFolder />
-              <span>{p === empty ? projectName : p.name}</span>
-            </button>
-          ))}
-          {caps('goals') && (
-            <button
-              className="navrow"
-              onClick={() => {
-                setGoalCommand('')
-                void accessProject('goals')
-              }}
-            >
-              <Target />
-              {tr('持续目标')}
-            </button>
-          )}
-          {supportsDesk && current !== 'home' && current !== 'desk' && (
-            <button className="navrow" onClick={() => openDesk()}>
-              <BookOpen />
-              {tr('共读与研究')}
-            </button>
-          )}
-          <div className="label">
-            {tr('最近')}
-            <div className="grow" />
-            <Tool label={tr('新建对话')} icon={Plus} action={newSession} />
-            <Tool label={tr('全部对话')} icon={Ellipsis} action={openSearch} />
-          </div>
-          {recentChats.slice(0, 18).map((s) => (
-            <button
-              className="navrow"
-              key={s.id}
-              aria-current={s.id === focused.id}
-              title={s.title}
-              onClick={() => openSession(s.id)}
-            >
-              <MessageCircle />
-              <span>
-                {cards.get(s.id).pinned ? tr('置顶 ·') + ' ' : ''}
-                {s.title}
-              </span>
-            </button>
-          ))}
-          {!recentChats.length && (
-            <p className="empty-nav">{tr(sessions.length ? '最近的对话已归档' : '还没有会话')}</p>
-          )}
-          {!!pending && (
-            <button className="navrow pending" onClick={() => show('inbox')}>
-              <Inbox />
-              {tr('待处理')} <small>{pending}</small>
-            </button>
-          )}
-          {current === 'study' && <div ref={setOutline} />}
-          {(deskRuns.length > 0 || studies.length > 0) && current !== 'study' && (
-            <>
-              <div className="label">{tr('最近研究')}</div>
-              {deskRuns.slice(0, 4).map((run) => (
-                <button
-                  key={run.id}
-                  className="navrow"
-                  title={run.question}
-                  onClick={() => openDesk({ runId: run.id })}
-                >
-                  <NotebookPen />
-                  <span>{run.question}</span>
-                  <small>{tr(statuses[run.status])}</small>
-                </button>
-              ))}
-              {studies.slice(0, 4).map((run) => (
-                <button key={run.id} className="navrow" title={run.question} onClick={() => openRun(run.id)}>
-                  <Workflow />
-                  <span>{run.question}</span>
-                  <ResearchStatusBadge status={run.status} />
-                </button>
-              ))}
-            </>
-          )}
-          <details
-            className="samples"
-            open={
-              inExample || (!recentChats.length && !studies.length && !deskRuns.length && current === 'home')
-            }
-          >
-            <summary>
-              <ChevronRight />
-              {tr('探索示例')}
-            </summary>
-            {examples.map((ex, i) => {
-              const ExampleIcon = examplesIcons[i] || BookOpen
-              return (
-                <button
-                  className="navrow"
-                  key={i}
-                  aria-current={inExample && sampleIndex === i}
-                  onClick={() => openExample(i)}
-                >
-                  <ExampleIcon />
-                  <span>{tr(ex.title)}</span>
-                </button>
-              )
-            })}
-          </details>
-        </div>
-        <div className="navfoot">
-          <button onClick={demo ? appearance : settings}>
-            <Cog />
-            {tr('设置')}
-          </button>
-          <div className="grow" />
-          <button onClick={() => show('studies')}>
-            <History />
-            {tr('研究历史')}
-          </button>
-          <Tool icon={HelpCircle} label={tr('使用指南')} action={() => show('tips')} />
-        </div>
-      </nav>
+      <SideNav
+        workspaceId={w}
+        projectName={projectName}
+        emptyWorkspace={empty}
+        projects={projects}
+        recentChats={recentChats}
+        sessionsCount={sessions.length}
+        deskRuns={deskRuns}
+        studies={studies}
+        focusedId={focused.id}
+        current={current}
+        inExample={inExample}
+        sampleIndex={sampleIndex}
+        pending={pending}
+        canProjectSearch={caps('projectSearch')}
+        canGoals={caps('goals')}
+        supportsDesk={supportsDesk}
+        isPinned={(sid) => Boolean(cards.get(sid).pinned)}
+        setOutline={setOutline}
+        onNewSession={newSession}
+        onOpenGlobalSearch={() => show('global')}
+        onOpenSearch={openSearch}
+        onOpenLibrary={() => show('library')}
+        onNewProject={goProject}
+        onSwitchProject={switchProject}
+        onOpenGoals={() => {
+          setGoalCommand('')
+          void accessProject('goals')
+        }}
+        onOpenDesk={(launch) => openDesk(launch)}
+        onOpenSession={openSession}
+        onOpenInbox={() => show('inbox')}
+        onOpenRun={openRun}
+        onOpenExample={openExample}
+        onOpenSettings={demo ? appearance : settings}
+        onOpenStudies={() => show('studies')}
+        onOpenTips={() => show('tips')}
+      />
       <div className="bodyarea">
         <header className="top">
           {current === 'desk' ? (
@@ -2259,138 +1991,34 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               />
             ) : (
               <>
-                <div
-                  className={multi ? 'tile-grid scroll' : 'scroll thread'}
-                  role={multi ? 'region' : undefined}
-                  aria-label={multi ? tr('多窗对照') : undefined}
-                  ref={scroll}
-                >
-                  <article className={multi ? 'tile analysis prose' : 'prose'}>
-                    {inExample && (
-                      <div className="section-kicker">
-                        <Compass size={16} />
-                        {tr('示例研究 · 虚构材料')}
-                      </div>
-                    )}
-                    {onSession && sessionQ.error && <Alert text={err(sessionQ.error)} />}
-                    {msg.map((m, i) =>
-                      m.role === 'user' ? (
-                        <div key={i} id={'chat-message-' + i} tabIndex={-1} className="question">
-                          <span>
-                            <small className="sender">
-                              <UserRound />
-                              {tr('你')}
-                            </small>
-                            {m.text}
-                          </span>
-                          {m.sourceIds?.map((d) => (
-                            <button className="file-chip" key={d} onClick={() => read(d, 1)}>
-                              <FileText size={14} />
-                              {docs.find((x) => x.id === d)?.name || tr('材料')}
-                            </button>
-                          ))}
-                          {branchAction(m, i)}
-                        </div>
-                      ) : (
-                        <div className="answer" id={'chat-message-' + i} tabIndex={-1} key={i}>
-                          <div className="signature">
-                            <MisakaLogo size={22} />
-                            Misaka Agent {m.mode === 'extract' && <small>{tr('本地检索 · 原文摘录')}</small>}
-                          </div>
-                          <RichText text={m.text} sources={m.sourceIds} onRead={read} />
-                          {(m as { contextUsage?: ContextUsage[] }).contextUsage?.map((value, n) => (
-                            <UsageLine key={n} value={value} />
-                          ))}
-                          <button
-                            className="icon copy"
-                            title={tr('复制内容')}
-                            aria-label={tr('复制内容')}
-                            onClick={() => copy(m.text)}
-                          >
-                            <Clipboard />
-                          </button>
-                          {branchAction(m, i)}
-                        </div>
-                      ),
-                    )}
-                    {posting && (
-                      <div className="answer">
-                        <div className="signature">
-                          <MisakaLogo size={22} />
-                          Misaka Agent
-                          <small>
-                            {active?.stopping
-                              ? tr('正在停止')
-                              : active?.state === 'paused'
-                                ? tr('已请求暂停')
-                                : asks.some((a) => a.sessionId === active?.id)
-                                  ? tr('等你回答')
-                                  : active?.preview
-                                    ? tr('正在回答…')
-                                    : tr('正在处理…')}
-                          </small>
-                          {active &&
-                            ['pause', 'resume']
-                              .filter((a) => active.allowedActions.includes(a))
-                              .map((a) => (
-                                <button
-                                  className="secondary"
-                                  key={a}
-                                  onClick={() => void command(active, a).catch((e) => notice(err(e), true))}
-                                >
-                                  {a === 'pause' ? <Pause /> : <Play />}
-                                  {a === 'pause' ? tr('暂停') : tr('继续')}
-                                </button>
-                              ))}
-                        </div>
-                        <RichText text={active?.preview || ''} sources={picked} onRead={read} />
-                      </div>
-                    )}
-                    {active?.error && <Alert text={active.error} />}
-                    {asks
-                      .filter((a) => a.sessionId === focused.id)
-                      .map((a) => (
-                        <AskCard
-                          key={a.id}
-                          item={a}
-                          done={() => void refresh(paths.questions(w), paths.session(focused.id))}
-                          notice={notice}
-                        />
-                      ))}
-                    {resume && (
-                      <div className="ask">
-                        {tr('上次请求的结果待核对。')}
-                        <button
-                          className="secondary"
-                          onClick={() => {
-                            setDraft('pending:' + focused.id, '')
-                            checkTurn('')
-                            setResume('')
-                          }}
-                        >
-                          {tr('我已核对')}
-                        </button>
-                      </div>
-                    )}
-                  </article>
-                  {multi &&
-                    inExample &&
-                    examples[sampleIndex].docs.map((d, i) => (
-                      <article className="tile excerpt" key={d.name}>
-                        <div className="tile-head">
-                          <FileText />
-                          {d.name}
-                          <div className="grow" />
-                          <span>{tr('第 {page} 页').replace('{page}', String(d.page))}</span>
-                        </div>
-                        <blockquote>{d.text}</blockquote>
-                        <button className="text-btn" onClick={() => read(sample(sampleIndex, i), d.page)}>
-                          {tr('查看原文')}
-                          <ArrowRight />
-                        </button>
-                      </article>
-                    ))}
-                </div>
+                <ChatTranscript
+                  scrollRef={scroll}
+                  multi={multi}
+                  inExample={inExample}
+                  sampleIndex={sampleIndex}
+                  onSession={onSession}
+                  sessionError={sessionQ.error}
+                  messages={msg}
+                  docs={docs}
+                  posting={posting}
+                  active={active}
+                  asks={asks}
+                  focusedId={focused.id}
+                  workspaceId={w}
+                  picked={picked}
+                  resume={resume}
+                  onRead={read}
+                  onCopy={copy}
+                  renderBranchAction={branchAction}
+                  onCommand={command}
+                  onNotice={notice}
+                  onConfirmResume={() => {
+                    setDraft('pending:' + focused.id, '')
+                    checkTurn('')
+                    setResume('')
+                  }}
+                  sampleId={sample}
+                />
                 {inExample ? (
                   <div className="example-actions">
                     <button className="secondary" onClick={newSession}>
@@ -2969,71 +2597,16 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         </Dialog>
       )}
       {over && <div className="drag">{tr('松开以导入材料')}</div>}
-      {(toast || uploading) && (
-        <div role="status" className={'toast' + (toast?.bad ? ' bad' : '')}>
-          {uploading ? (
-            <>
-              <LoaderCircle className="spin" />
-              {tr('正在读取材料…')}
-            </>
-          ) : (
-            <>
-              <span>{toast?.text}</span>
-              {toast?.action === 'settings' && (
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={() => {
-                    say(undefined)
-                    settings()
-                  }}
-                >
-                  {tr('打开模型设置')}
-                </button>
-              )}
-              {toast?.action === 'goals' && caps('goals') && (
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={() => {
-                    say(undefined)
-                    show('goals')
-                  }}
-                >
-                  {tr('查看持续目标')}
-                </button>
-              )}
-              {toast?.action === 'library' && (
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={() => {
-                    say(undefined)
-                    show('library')
-                  }}
-                >
-                  {tr('打开材料库')}
-                </button>
-              )}
-              {toast?.action === 'retry' && (
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={() => {
-                    say(undefined)
-                    void refresh(paths.setup, paths.projects)
-                  }}
-                >
-                  {tr('重新连接')}
-                </button>
-              )}
-            </>
-          )}
-          <button aria-label={tr('关闭提示')} onClick={() => say(undefined)}>
-            <X size={15} />
-          </button>
-        </div>
-      )}
+      <ToastBanner
+        toast={toast}
+        uploading={uploading}
+        canGoals={caps('goals')}
+        onClear={clearToast}
+        onOpenSettings={settings}
+        onOpenGoals={() => show('goals')}
+        onOpenLibrary={() => show('library')}
+        onReconnect={() => void refresh(paths.setup, paths.projects)}
+      />
     </div>
   )
 }
