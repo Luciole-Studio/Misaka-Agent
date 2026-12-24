@@ -294,8 +294,8 @@ async def _run(job):
     class DesktopCatalog(session_catalog.CatalogPart):
         def attach(self, session):
             super().attach(session)
-            self.steer = False
-            self.control.allow_input = False
+            self.steer = True
+            self.control.allow_input = True
             self.control.current_turn_id = job["turnId"]
 
     catalog = DesktopCatalog()

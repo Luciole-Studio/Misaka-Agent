@@ -316,18 +316,23 @@ export function NextMessage({
   slot,
   working,
   stop,
+  steer,
+  autoSend,
   canMove,
   move,
 }: {
   slot: string
   working: boolean
   stop?: () => void
+  steer?: (text: string) => void
+  autoSend?: (text: string) => void
   canMove: boolean
   move: (text: string) => void
 }) {
   useLocale()
   const [text, set] = useState(() => getState(slot))
   const [parked, park] = useState(() => !!text)
+  const prevWorking = useRef(working)
   const sensitive = credentialInDraft(text)
   const area = useRef<HTMLTextAreaElement>(null)
   function change(next: string) {
@@ -339,6 +344,15 @@ export function NextMessage({
     park(false)
     requestAnimationFrame(() => area.current?.focus())
   }
+  useEffect(() => {
+    const justFinished = prevWorking.current && !working
+    prevWorking.current = working
+    if (justFinished && parked && text.trim() && !sensitive && canMove && autoSend) {
+      const queued = text.trim()
+      change('')
+      autoSend(queued)
+    }
+  }, [working, parked, text, sensitive, canMove, autoSend])
   if (!working && !text) return null
   return (
     <section
@@ -353,7 +367,11 @@ export function NextMessage({
           aria-label={tr('下一条消息')}
           maxLength={32000}
           rows={2}
-          placeholder={tr('先写下一条，回答结束后再确认发送…')}
+          placeholder={
+            steer
+              ? tr('输入补充或纠偏内容：回车排到下一条自动发送，或点“直接插话”立即介入…')
+              : tr('先写下一条，回车后将在本轮回答结束时自动发送…')
+          }
           value={text}
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
@@ -371,9 +389,15 @@ export function NextMessage({
             ? tr('可能含有密钥，未保存')
             : !working && !canMove
               ? tr('请先处理输入框中的草稿')
-              : parked || !working
-                ? tr('本机待发 · 不会自动发送')
-                : tr('本轮无法插话，补充内容仅留在本机')}
+              : parked && working
+                ? autoSend
+                  ? tr('已排队 · 回答结束后自动发送')
+                  : tr('本机待发 · 不会自动发送')
+                : !working
+                  ? tr('本机待发 · 可随时发送或移除')
+                  : steer
+                    ? tr('可直接插话介入当前轮次，或排到下一条自动发送')
+                    : tr('排到下一条后，将在回答结束时自动发送')}
         </span>
         <div className="grow" />
         {text && (
@@ -383,6 +407,18 @@ export function NextMessage({
         )}
         {working ? (
           <>
+            {steer && text.trim() && !sensitive && (
+              <button
+                className="secondary"
+                onClick={() => {
+                  const message = text.trim()
+                  change('')
+                  steer(message)
+                }}
+              >
+                {tr('直接插话')}
+              </button>
+            )}
             {parked ? (
               <button className="secondary" onClick={edit}>
                 <PencilLine />

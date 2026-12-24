@@ -3,10 +3,12 @@ import { version as desktopVersion } from '../../../package.json'
 import { GlobalSearch } from './GlobalSearch'
 import { ResearchGraph } from './ResearchGraph'
 import { GoalPanel } from './GoalPanel'
+import { GoalStatusBar } from './GoalStatusBar'
 import {
   parseGoalCommand,
   validateAndBuildGoalScope,
   type Goal,
+  type GoalsResponse,
   type PageSelection,
 } from './goalHelpers'
 import { Feedback, FeedbackButton } from './Feedback'
@@ -294,6 +296,12 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   const recentChats = sessions.filter((s) => !archive.ids.has(s.id))
   const studiesQ = useGet<StudiesData>(paths.studies(w), !!w && caps('research'))
   const studies = studiesQ.data?.runs || []
+  const goalsQ = useGet<GoalsResponse>('/goals?workspaceId=' + url(w), !!w && caps('goals') && !demo, 10000)
+  const activeGoal = useMemo(() => {
+    const items = goalsQ.data?.goals ?? []
+    if (!items.length) return null
+    return items.find((g) => g.id === goalsQ.data?.currentId) ?? items.find((g) => g.bound) ?? null
+  }, [goalsQ.data])
   const supportsDesk = caps('desk') && caps('workspaces') && caps('reading')
   const desk = useDeskState(w, supportsDesk)
   const deskRuns = desk.data?.runs || []
@@ -1148,6 +1156,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               closeoutReserve: 2,
             })
             setText('')
+            void refresh('/goals?workspaceId=' + url(w))
             notice(tr('持续目标已启动，正在范围内自动推进。'))
             return
           } catch {
@@ -1543,14 +1552,41 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     active?.allowedActions.includes('abort') && !active.stopping
       ? () => void command(active, 'abort').catch((e) => notice(err(e), true))
       : undefined
+  const steerReply =
+    active?.allowedActions.includes('steer') && !active.stopping
+      ? (message: string) =>
+          void command(active, 'steer', message)
+            .then(() => notice(tr('已将插话内容送入当前轮次。')))
+            .catch((e) => notice(err(e), true))
+      : undefined
   const composer = (
     <>
+      {w && caps('goals') && (
+        <GoalStatusBar
+          w={w}
+          goal={activeGoal}
+          onOpen={(gid) => {
+            setLinkedGoal(gid)
+            setGoalCommand('')
+            void accessProject('goals')
+          }}
+          notice={notice}
+        />
+      )}
       {active && (
         <NextMessage
           key={draftKey}
           slot={'queue:' + w + ':session:' + active.id}
           working={posting}
           stop={stopReply}
+          steer={steerReply}
+          autoSend={
+            setup.configured && !setup.preferences?.localOnly
+              ? (queued) => {
+                  void command(active, 'input', queued, picked).catch((e) => notice(err(e), true))
+                }
+              : undefined
+          }
           canMove={!text && !awaitingReceipt && !busy && !resume}
           move={(next) => {
             setText(next)

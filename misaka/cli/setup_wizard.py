@@ -925,7 +925,7 @@ def model_saved() -> bool:
         return False
 
 
-def run(section: str | None = None) -> int:
+def run(section: str | None = None, *, full: bool = False) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         key = ('$env:ANTHROPIC_API_KEY = "..."   (in cmd: set ANTHROPIC_API_KEY=...; or another provider\'s key)'
                if sys.platform == "win32" else "export ANTHROPIC_API_KEY=...   (or another provider's key)")
@@ -956,7 +956,24 @@ def run(section: str | None = None) -> int:
             else:
                 ui.print_success(f"{label} done.")
             return 0
-        ui.print_logo("Setup", "Configure this install: model, roles, documents, web, project.",
+        if not full:
+            ui.print_logo(
+                "Quick Setup",
+                "30 秒极速配置：只需连接模型即可开始对话或运行 /goal <研究目标>。",
+                "如需配置协作者、文档 OCR、Web 检索等高级项，随时运行 `misaka setup --full`。",
+            )
+            if configured_anywhere():
+                ui.print_info("", "检测到已有可用模型配置；按回车保留当前设置，或切换新服务商。")
+            ui.run_steps([("Model & Provider", wizard.model)])
+            ui.print_info("")
+            wizard._model_check()
+            ui.print_info(
+                "",
+                "下一步：直接输入问题开始对话，或输入 `/goal 你的研究目标` 一键持续推进。",
+                "完整 8 项配置可随时运行：`misaka setup --full`。",
+            )
+            return 0
+        ui.print_logo("Setup (Full)", "Configure this install: model, roles, documents, web, project.",
                       "Enter keeps a current value · ← previous section · Esc or Ctrl+C exits.")
         if configured_anywhere():
             ui.print_info("", "A provider is already configured: each prompt shows the current value.")

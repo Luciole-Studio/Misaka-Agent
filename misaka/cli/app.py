@@ -69,7 +69,8 @@ def _parser(extension_commands=None):
     dmp.add_argument("--generation", dest="dm_gen", type=int, help=argparse.SUPPRESS)
     dmp.add_argument("--wait-message", type=int, help=argparse.SUPPRESS)
 
-    st = sub.add_parser("setup", help="First-run wizard: environment, model & provider, Sisters, skills, documents, web search, research, project")
+    st = sub.add_parser("setup", help="Quick model setup (add --full for all 8 sections)")
+    st.add_argument("--full", action="store_true", help="Run all 8 sections: environment, model, Sisters, skills, documents, web, research, project")
     up = sub.add_parser("update", help="Report whether this install is behind the repository; --apply fast-forwards it")
     up.add_argument("--apply", action="store_true", help="Run the update instead of only reporting it")
     un = sub.add_parser("uninstall", help=f"Remove the program and keep your data ({home.display()}); --full removes both. "
@@ -982,6 +983,8 @@ def _cmd_doc(args):
 
 def _cmd_setup(args):
     from misaka.cli import setup_wizard as setup
+    if getattr(args, "full", False):
+        sys.exit(setup.run(args.section, full=True))
     sys.exit(setup.run(args.section))
 
 
