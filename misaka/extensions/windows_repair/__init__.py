@@ -517,19 +517,33 @@ def repair_profile_permissions(
 
 
 def command(argv: list[str]) -> int:
-    """Repair MISAKA Windows profile permissions (``misaka doctor --fix-permissions``)."""
-    parser = argparse.ArgumentParser(prog="misaka doctor", description="Diagnose and repair local MISAKA permissions.")
+    """Diagnose local MISAKA runtime, credentials, PDF/OCR toolchain, LCM DB, and repair Windows profile permissions."""
+    parser = argparse.ArgumentParser(
+        prog="misaka doctor",
+        description="Diagnose local MISAKA environment (offline by default) or repair Windows profile permissions.",
+    )
     parser.add_argument("--fix-permissions", action="store_true", help="Repair Windows ACLs on MISAKA profile directories.")
     parser.add_argument("--target", default=None, help="Optional directory inside MISAKA home to repair.")
     parser.add_argument("--no-uac", action="store_true", help="Do not trigger a Windows UAC elevation prompt.")
+    parser.add_argument("--online", action="store_true", help="Also probe configured gateway reachability (zero token).")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON diagnostics report.")
+    parser.add_argument("--cwd", default=None, help="Project directory to inspect (default: current directory).")
     args = parser.parse_args(argv)
-    if not args.fix_permissions:
-        parser.print_help()
-        return 0
-    result = repair_profile_permissions(args.target, allow_uac=not args.no_uac)
-    stream = sys.stdout if result["ok"] else sys.stderr
-    print(result["message"], file=stream)
-    return 0 if result["ok"] else 1
+    if args.fix_permissions:
+        result = repair_profile_permissions(args.target, allow_uac=not args.no_uac)
+        stream = sys.stdout if result["ok"] else sys.stderr
+        print(result["message"], file=stream)
+        return 0 if result["ok"] else 1
+    from misaka.cli import doctor as doctor_cli
+
+    forwarded: list[str] = []
+    if args.online:
+        forwarded.append("--online")
+    if args.json:
+        forwarded.append("--json")
+    if args.cwd:
+        forwarded.extend(["--cwd", args.cwd])
+    return doctor_cli.run(forwarded)
 
 
 class FixPermissionsParams(BaseModel):

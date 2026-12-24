@@ -201,6 +201,13 @@ async def _activity(request: Request):
     )
 
 
+async def _doctor(request: Request):
+    from misaka.core.doctor import run_doctor
+
+    report = await asyncio.to_thread(run_doctor, cwd=request.app.state.root, online=False)
+    return JSONResponse(report.to_dict())
+
+
 def _ui(directory: Path):
     directory = directory.resolve(strict=True)
     index = directory / "index.html"
@@ -271,6 +278,7 @@ def create_app(config: ServeConfig) -> Starlette:
         Route("/api/v1/pair-code", _pair_code, methods=["POST"]),
         Route("/api/v1/activity", _activity),
         Route("/api/v1/stop-all", _activity, methods=["POST"]),
+        Route("/api/v1/diagnostics/doctor", _doctor),
     ]
     for module in modules:
         routes.extend(module.routes)

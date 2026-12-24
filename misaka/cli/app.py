@@ -1053,6 +1053,10 @@ def main(argv=None):
         from misaka.cli import trace
 
         return trace.run(argv[1:])
+    if argv[:1] == ["doctor"]:
+        from misaka.extensions import windows_repair
+
+        return windows_repair.command(argv[1:])
     if argv[:1] in (["-h"], ["--help"]):
         from misaka import extensions
 

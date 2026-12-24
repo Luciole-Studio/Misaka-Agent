@@ -1,4 +1,15 @@
 export const dictionary: Record<string, [string, string]> = {
+  一键环境自检: ['Run health check', '環境セルフチェック'],
+  '正在自检…': ['Checking…', 'チェック中…'],
+  '环境自检完成：{ok} 项正常，{warn} 项提醒，{fail} 项异常': [
+    'Health check complete: {ok} ok, {warn} warnings, {fail} errors',
+    '環境チェック完了：正常 {ok} 件、注意 {warn} 件、異常 {fail} 件',
+  ],
+  '暂时无法执行环境自检，请确认本机服务运行中。': [
+    'Unable to run health check. Make sure the local service is running.',
+    '環境チェックを実行できません。ローカルサービスが起動しているか確認してください。',
+  ],
+  '建议：': ['Suggestion: ', '推奨対処：'],
   首次请求: ['First request', '初回リクエスト'],
   前缀复用: ['Prefix reused', 'プレフィックス再利用'],
   切换模型: ['Model changed', 'モデル変更'],

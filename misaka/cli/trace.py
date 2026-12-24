@@ -346,6 +346,20 @@ def run(argv):
     if data["recording"] == "unavailable":
         print("No runtime-event records for this ID. Older sessions may have only conversation history or Board records.")
     else:
+        confirmed = (data.get("usage") or {}).get("provider_confirmed") or {}
+        reqs = confirmed.get("requests", 0)
+        tokens = confirmed.get("tokens", 0)
+        sent_in = confirmed.get("sent_input", 0)
+        cache_miss = confirmed.get("cache_miss", 0)
+        cache_read = max(0, sent_in - cache_miss)
+        cache_rate = f"{(cache_read / sent_in) * 100:.1f}%" if sent_in > 0 else "—"
+        diffs = [ev for ev in data["events"] if ev.get("event") == "context_prefix_diff"]
+        drift = sum(1 for ev in diffs if ev.get("status") not in ("first_request", "append_only"))
+        retries = sum(1 for ev in data["events"] if ev.get("event") == "model_retry")
+        print(
+            f"摘要：已确认 {reqs} 次请求 · 合计 {tokens:,} tokens · 缓存命中率 {cache_rate}"
+            f" · 前缀变动 {drift}/{len(diffs)} 次 · 重试 {retries} 次"
+        )
         print(json.dumps(data["usage"], ensure_ascii=True))
     if data["board_incomplete"]:
         print("Research Board evidence incomplete.")

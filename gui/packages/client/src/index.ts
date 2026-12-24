@@ -95,6 +95,22 @@ export interface MemberObjection {
   correction?: string
   reason?: string
 }
+export interface DoctorCheck {
+  id: string
+  label: string
+  status: 'ok' | 'warn' | 'fail'
+  summary: string
+  fix?: string
+}
+export interface DoctorReport {
+  ok: boolean
+  online: boolean
+  platform: string
+  python: string
+  version: string
+  counts: { ok: number; warn: number; fail: number }
+  checks: DoctorCheck[]
+}
 export interface PrefixAttributionItem {
   kind: string
   section: string
