@@ -178,7 +178,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | create | `--desc`、`--model`、`--thinking` |
 | dm | `--from`、`--generation`、`--model`、`--summary`、`--task-id`、`--timeout`、`--wait-message` |
 | doc | `--doc`、`--no-tree`、`--page` |
-| doctor | `--fix-permissions`、`--no-uac`、`--target` |
+| doctor | `--cwd`、`--fix-permissions`、`--json`、`--no-uac`、`--online`、`--target` |
 | lcm | `--apply`、`--asset-root`、`--database`、`--db`、`--help`、`--hermes-home`、`--ledger`、`--manifest`、`--summary`、`--target-db`、`-h` |
 | mcp | `--as`、`--bearer-token-env-var`、`--cwd`、`--description`、`--env`、`--exposure`、`--global`、`--header`、`--json`、`--local`、`--oauth-callback-port`、`--oauth-client-id`、`--oauth-client-name`、`--oauth-client-secret`、`--timeout`、`--url`、`-g`、`-l` |
 | net read | `--lines` |

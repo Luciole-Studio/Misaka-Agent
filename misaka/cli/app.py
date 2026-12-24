@@ -1053,6 +1053,15 @@ def main(argv=None):
         from misaka.cli import trace
 
         return trace.run(argv[1:])
+    if argv[:1] == ["doctor"]:
+        from misaka import extensions
+
+        handler = extensions.commands().get("doctor")
+        if handler is not None:
+            return handler(argv[1:])
+        from misaka.cli import doctor
+
+        return doctor.run(argv[1:])
     if argv[:1] in (["-h"], ["--help"]):
         from misaka import extensions
 

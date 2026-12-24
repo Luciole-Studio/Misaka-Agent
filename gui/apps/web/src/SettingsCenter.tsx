@@ -159,6 +159,25 @@ function Usage({ wid }: { wid: string }) {
 
 function DataTools({ setup, reload }: { setup: Setup; reload: () => Promise<void> }) {
   const [result, show] = useState('')
+  const [doctorBusy, setDoctorBusy] = useState(false)
+  const [doctorReport, setDoctorReport] = useState<import('./api').DoctorReport | null>(null)
+  async function runDoctorCheck() {
+    setDoctorBusy(true)
+    try {
+      const report = await api.get<import('./api').DoctorReport>('/diagnostics/doctor')
+      setDoctorReport(report)
+      show(
+        tr('环境自检完成：{ok} 项正常，{warn} 项提醒，{fail} 项异常')
+          .replace('{ok}', String(report.counts.ok))
+          .replace('{warn}', String(report.counts.warn))
+          .replace('{fail}', String(report.counts.fail)),
+      )
+    } catch {
+      show(tr('暂时无法执行环境自检，请确认本机服务运行中。'))
+    } finally {
+      setDoctorBusy(false)
+    }
+  }
   const desktop = window.misakaDesktop
   const diagnostic = JSON.stringify(
     {
@@ -228,6 +247,13 @@ function DataTools({ setup, reload }: { setup: Setup; reload: () => Promise<void
           {tr('核对服务')}
         </button>
         <button
+          className="secondary"
+          disabled={doctorBusy}
+          onClick={() => void runDoctorCheck()}
+        >
+          {doctorBusy ? tr('正在自检…') : tr('一键环境自检')}
+        </button>
+        <button
           className="text-btn"
           onClick={() =>
             void navigator.clipboard.writeText(diagnostic).then(
@@ -239,6 +265,19 @@ function DataTools({ setup, reload }: { setup: Setup; reload: () => Promise<void
           {tr('复制诊断')}
         </button>
       </div>
+      {doctorReport && (
+        <ul className="hint" aria-label={tr('一键环境自检')}>
+          {doctorReport.checks.map((c) => (
+            <li key={c.id}>
+              <strong>
+                [{c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✗'}] {c.label}
+              </strong>
+              ：{c.summary}
+              {c.fix ? ` · ${tr('建议：')}${c.fix}` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
       <p role="status" className="hint">
         {result}
       </p>
