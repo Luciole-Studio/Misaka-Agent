@@ -3,7 +3,6 @@ import { version as desktopVersion } from '../../../package.json'
 import { GlobalSearch } from './GlobalSearch'
 import { ResearchGraph } from './ResearchGraph'
 import { GoalPanel } from './GoalPanel'
-import { GoalStatusBar } from './GoalStatusBar'
 import {
   parseGoalCommand,
   validateAndBuildGoalScope,
@@ -20,8 +19,7 @@ import { LinkedProject } from './LinkedProject'
 import { LanguagePicker } from './LanguagePicker'
 import { useLocale, tr } from './locale'
 import { useChatCards, ConversationCard, localOutline } from './ConversationCard'
-import { QuickControls, GenerationDialog, profileText } from './GenerationControls'
-import { modelLabel } from './api'
+import { GenerationDialog } from './GenerationControls'
 import type { Generation } from './api'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import {
@@ -47,9 +45,7 @@ import {
   Archive,
   ArchiveRestore,
   GitBranch,
-  ListFilter,
   SlidersVertical,
-  Trash2,
 } from 'lucide-react'
 import {
   api,
@@ -103,7 +99,6 @@ import { SettingsCenter, workspaceSetup, useWorkspacePreferences } from './Setti
 import { LayoutSwitch, Tool, Menu } from './Chrome'
 import { Appearance } from './Appearance'
 import { examples } from './examples'
-import { Composer, NextMessage } from './Composer'
 import { BranchDialog, ConversationInfo, Methods, ProjectSearch, useArchive } from './Workbench'
 import { Dialog, Reader, ProjectDialog, Library, Alert } from './Panels'
 import { StudyPage } from './Study'
@@ -116,6 +111,9 @@ import { ToastBanner } from './ToastBanner'
 import { TopMenuBar } from './TopMenuBar'
 import { SideNav } from './SideNav'
 import { ChatTranscript } from './ChatTranscript'
+import { useAppShortcuts } from './useAppShortcuts'
+import { ConfirmSendModal } from './ConfirmSendModal'
+import { ChatComposer } from './ChatComposer'
 
 type Modal =
   | 'goals'
@@ -823,47 +821,22 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       loading(false)
     }
   }
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !modal) setNav(false)
-      if (modal || !(e.metaKey || e.ctrlKey) || e.altKey) return
-      if (e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        show('search')
-      }
-      if (e.key.toLowerCase() === 'o') {
-        e.preventDefault()
-        show('library')
-      }
-      if (e.shiftKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault()
-        newSession()
-      }
-      if (!e.shiftKey && e.key.toLowerCase() === 'g' && caps('goals')) {
-        e.preventDefault()
-        setGoalCommand('')
-        if (w) show('goals')
-        else void accessProject('goals')
-      }
-      if (!e.shiftKey && e.key === ',' && !demo) {
-        e.preventDefault()
-        settings()
-      }
-      if (!e.shiftKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault()
-        sidebar()
-      }
-      if (!e.shiftKey && e.key === '/') {
-        const composer = document.querySelector<HTMLTextAreaElement>('.composer textarea')
-        if (composer) {
-          e.preventDefault()
-          composer.focus()
-        }
-      }
-    }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [modal, current, demo, w, focused.id, fold, nav, narrow])
+  useAppShortcuts({
+    modal,
+    demo,
+    canGoals: caps('goals'),
+    onCloseNav: () => setNav(false),
+    onOpenSearch: () => show('search'),
+    onOpenLibrary: () => show('library'),
+    onNewSession: newSession,
+    onOpenGoals: () => {
+      setGoalCommand('')
+      if (w) show('goals')
+      else void accessProject('goals')
+    },
+    onOpenSettings: settings,
+    onToggleSidebar: () => sidebar(),
+  })
   useEffect(() => {
     if (!w || demo) {
       online(true)
@@ -1609,133 +1582,96 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             .catch((e) => notice(err(e), true))
       : undefined
   const composer = (
-    <>
-      {w && caps('goals') && (
-        <GoalStatusBar
-          w={w}
-          goal={activeGoal}
-          onOpen={(gid) => {
-            setLinkedGoal(gid)
-            setGoalCommand('')
-            void accessProject('goals')
-          }}
-          notice={notice}
-        />
-      )}
-      {active && (
-        <NextMessage
-          key={draftKey}
-          slot={'queue:' + w + ':session:' + active.id}
-          working={posting}
-          stop={stopReply}
-          steer={steerReply}
-          autoSend={
-            setup.configured && !setup.preferences?.localOnly
-              ? (queued) => {
-                  void command(active, 'input', queued, picked).catch((e) => notice(err(e), true))
-                }
-              : undefined
-          }
-          canMove={!text && !awaitingReceipt && !busy && !resume}
-          move={(next) => {
-            setText(next)
-            focusComposer()
-          }}
-        />
-      )}
-      {!posting && (
-        <>
-          <Composer
-            key={draftKey}
-            commands={
-              caps('actions')
-                ? {
-                    workspace: w,
-                    goals: caps('goals'),
-                    session: active,
-                    docs,
-                    runs: deskRuns,
-                    projects,
-                    setup,
-                    ...planOptions,
-                    onSelect: chooseAction,
-                  }
-                : undefined
+    <ChatComposer
+      workspaceId={w}
+      canGoals={caps('goals')}
+      canModelControls={caps('modelControls')}
+      activeGoal={activeGoal}
+      onOpenGoal={(gid) => {
+        setLinkedGoal(gid)
+        setGoalCommand('')
+        void accessProject('goals')
+      }}
+      notice={notice}
+      active={active}
+      draftKey={draftKey}
+      posting={posting}
+      onStopReply={stopReply}
+      onSteerReply={steerReply}
+      onAutoSend={
+        active && setup.configured && !setup.preferences?.localOnly
+          ? (queued) => {
+              void command(active, 'input', queued, picked).catch((e) => notice(err(e), true))
             }
-            history={active?.messages
-              .filter(
-                (m) =>
-                  m.role === 'user' &&
-                  !m.sourceIds?.length &&
-                  m.mode !== 'extract' &&
-                  !credentialInDraft(m.text),
-              )
-              .map((m) => m.text)
-              .slice(-30)}
-            text={text}
-            setText={setText}
-            mode={selectedMode}
-            setMode={(next) => {
-              if (next === 'extract') configure({ methods: [], members: [], deep: false })
-              if (next === 'input')
-                configure({
-                  members: [],
-                  deep: false,
-                  methods: coordinatorMethods(selectedMethods),
-                })
-              setMode(next)
-            }}
-            docs={selection}
-            onRemove={(id) => pick(picked.filter((x) => x !== id))}
-            onSend={() => void send()}
-            onUpload={addFiles}
-            onFilePaste={(files) => void uploadFiles(files)}
-            onLibrary={() => show('library')}
-            onSettings={settings}
-            model={setup.configured ? setup.model : ''}
-            busy={busy || uploading}
-            readOnly={!!resume || awaitingReceipt || !!(onSession && !active)}
-            compact={onSession}
-            disabled={!!resume || awaitingReceipt || !!(onSession && !active) || !live}
-          />
-          {!demo && (
-            <div className="writing-tools">
-              {selectedMode === 'input' && caps('modelControls') && (
-                <QuickControls
-                  setup={setup}
-                  value={once}
-                  onChange={(options) => setTemporary({ key: modelKey, options })}
-                />
-              )}
-              <button disabled={busy || awaitingReceipt || !!resume} onClick={() => show('methods')}>
-                <ListFilter />
-                {tr('方法与工具')}
-              </button>
-              {active && (
-                <button onClick={() => show('context')}>
-                  <SlidersVertical />
-                  {tr('上下文与费用')}
-                </button>
-              )}
-              <div className="grow" />
-              {text && !awaitingReceipt && !busy && (
-                <button
-                  onClick={() => {
-                    setText('')
-                    focusComposer()
-                  }}
-                  title={tr('清空草稿')}
-                  aria-label={tr('清空草稿')}
-                >
-                  <Trash2 />
-                  <span>{tr('清空草稿')}</span>
-                </button>
-              )}
-            </div>
-          )}
-        </>
-      )}
-    </>
+          : undefined
+      }
+      canMoveQueued={!text && !awaitingReceipt && !busy && !resume}
+      onMoveQueued={(next) => {
+        setText(next)
+        focusComposer()
+      }}
+      commands={
+        caps('actions')
+          ? {
+              workspace: w,
+              goals: caps('goals'),
+              session: active,
+              docs,
+              runs: deskRuns,
+              projects,
+              setup,
+              ...planOptions,
+              onSelect: chooseAction,
+            }
+          : undefined
+      }
+      history={active?.messages
+        .filter(
+          (m) =>
+            m.role === 'user' &&
+            !m.sourceIds?.length &&
+            m.mode !== 'extract' &&
+            !credentialInDraft(m.text),
+        )
+        .map((m) => m.text)
+        .slice(-30)}
+      text={text}
+      setText={setText}
+      selectedMode={selectedMode}
+      onSelectMode={(next) => {
+        if (next === 'extract') configure({ methods: [], members: [], deep: false })
+        if (next === 'input')
+          configure({
+            members: [],
+            deep: false,
+            methods: coordinatorMethods(selectedMethods),
+          })
+        setMode(next)
+      }}
+      selection={selection}
+      onRemoveMaterial={(id) => pick(picked.filter((x) => x !== id))}
+      onSend={() => void send()}
+      onUpload={addFiles}
+      onFilePaste={(files) => void uploadFiles(files)}
+      onLibrary={() => show('library')}
+      onSettings={settings}
+      setup={setup}
+      once={once}
+      onChangeOnce={(options) => setTemporary({ key: modelKey, options })}
+      busy={busy}
+      uploading={uploading}
+      awaitingReceipt={awaitingReceipt}
+      resuming={!!resume}
+      onSession={onSession}
+      live={live}
+      demo={demo}
+      onOpenMethods={() => show('methods')}
+      onOpenContext={() => show('context')}
+      onClearDraft={() => {
+        setText('')
+        focusComposer()
+      }}
+    />
   )
   const sidebar = () => {
     if (narrow) {
@@ -2406,63 +2342,22 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         </Dialog>
       )}
       {modal === 'confirm' && (
-        <Dialog title={tr('确认发送给模型')} close={close}>
-          <p className="explain">
-            {tr('接收模型')}　
-            <b>
-              {modelLabel(setup, setup.provider + '/' + setup.model)}
-              {capability && (
-                <small> · {profileText({ ...setup.preferences?.generationSettings, ...once })}</small>
-              )}
-            </b>
-          </p>
-          {provider?.baseUrl && (
-            <p className="explain">
-              {tr('接收网关')}　<bdi>{capability?.endpoint || provider.baseUrl}</bdi>
-            </p>
-          )}
-          {selectedMethods.length > 0 && (
-            <p className="explain">
-              {tr('使用研究方法')} · {selectedMethods.map((m) => m.title + ' ' + m.version).join(' → ')}
-            </p>
-          )}
-          {summaryCaps && (
-            <p className="explain">
-              {tr('需要压缩对话时，摘要由 {model} 处理 · {endpoint} · {profile}')
-                .replace('{model}', modelLabel(setup, summaryModel))
-                .replace('{endpoint}', summaryCaps.endpoint)
-                .replace('{profile}', profileText(setup.preferences?.stageGeneration?.summary || {}))}
-            </p>
-          )}
-          <p className="explain">
-            {tr('将发送本次问题{history}{materials}。请确认内容适合交给该服务，调用可能产生费用。')
-              .replace(
-                '{history}',
-                active?.messages.some((m) => m.mode !== 'extract') ? tr('、相关对话历史') : '',
-              )
-              .replace('{materials}', confirmSelection.length ? tr('和下列材料的相关摘录') : '')}
-          </p>
-          {confirmSelection.length > 0 && (
-            <ul className="explain">
-              {confirmSelection.map((d) => (
-                <li key={d.id}>{d.name}</li>
-              ))}
-            </ul>
-          )}
-          {handoffChanged && <Alert text={tr('模型、会话或材料范围已经变化。请取消后重新核对。')} />}
-          <div className="foot">
-            <button className="secondary" onClick={close}>
-              {tr('取消')}
-            </button>
-            <button
-              className="primary"
-              disabled={handoffChanged || busy || !live}
-              onClick={() => (pendingResend ? void resendLastUserTurn(true) : void send(true))}
-            >
-              {tr('确认发送')}
-            </button>
-          </div>
-        </Dialog>
+        <ConfirmSendModal
+          setup={setup}
+          provider={provider}
+          capability={capability}
+          once={once}
+          selectedMethods={selectedMethods}
+          summaryModel={summaryModel}
+          summaryCaps={summaryCaps}
+          hasNonExtractHistory={Boolean(active?.messages.some((m) => m.mode !== 'extract'))}
+          confirmSelection={confirmSelection}
+          handoffChanged={handoffChanged}
+          busy={busy}
+          live={live}
+          onClose={close}
+          onConfirm={() => (pendingResend ? void resendLastUserTurn(true) : void send(true))}
+        />
       )}
       {modal === 'pair' && (
         <Dialog title={tr('连接本机浏览器')} close={close}>
