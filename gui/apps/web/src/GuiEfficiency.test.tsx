@@ -8,6 +8,9 @@ import type { Session } from './api'
 import { ShortcutsModal } from './ShortcutsModal'
 import { useAppShortcuts } from './useAppShortcuts'
 import { formatDoctorSummary } from './SettingsCenter'
+import { currentThemeMode, toggleThemeMode } from './Appearance'
+import { skinOptions } from './Skin'
+import { writeState } from './recovery'
 
 afterEach(cleanup)
 
@@ -404,5 +407,18 @@ describe('PR-G GUI efficiency enhancements', () => {
     expect(text).toContain('[OK] env (运行环境): Python 3.12')
     expect(text).toContain('[WARN] pdf (PDF 工具链): 缺少 OCR (Hint: 安装 Tesseract)')
     expect(text).toContain('[FAIL] model (模型凭据): 未配置默认模型')
+  })
+
+  it('toggles dark/light theme mode and disables auto-skin override', () => {
+    localStorage.clear()
+    writeState('misaka:skin', JSON.stringify({ auto: true }))
+    expect(skinOptions().auto).toBe(true)
+    const initial = currentThemeMode()
+    const next = toggleThemeMode()
+    expect(next).toBe(initial === 'dark' ? 'light' : 'dark')
+    expect(skinOptions().auto).toBe(false)
+    expect(currentThemeMode()).toBe(next)
+    expect(document.documentElement.style.colorScheme).toBe(next)
+    expect(toggleThemeMode()).toBe(initial)
   })
 })

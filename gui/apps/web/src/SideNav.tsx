@@ -10,11 +10,13 @@ import {
   Inbox,
   LibraryBig,
   MessageCircle,
+  Moon,
   NotebookPen,
   Plus,
   Search,
   Settings as Cog,
   SquarePen,
+  Sun,
   Target,
   Workflow,
 } from 'lucide-react'
@@ -61,6 +63,8 @@ export interface SideNavProps {
   onOpenSettings: () => void
   onOpenStudies: () => void
   onOpenTips: () => void
+  themeMode?: 'dark' | 'light'
+  onToggleTheme?: () => void
 }
 
 export function SideNav({
@@ -97,6 +101,8 @@ export function SideNav({
   onOpenSettings,
   onOpenStudies,
   onOpenTips,
+  themeMode,
+  onToggleTheme,
 }: SideNavProps) {
   return (
     <nav className="side" aria-label={tr('项目与对话')}>
@@ -238,6 +244,13 @@ export function SideNav({
           <History />
           {tr('研究历史')}
         </button>
+        {onToggleTheme && (
+          <Tool
+            icon={themeMode === 'dark' ? Sun : Moon}
+            label={themeMode === 'dark' ? tr('切换为浅色') : tr('切换为深色')}
+            action={onToggleTheme}
+          />
+        )}
         <Tool icon={HelpCircle} label={tr('使用指南')} action={onOpenTips} />
       </div>
     </nav>

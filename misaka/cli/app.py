@@ -28,14 +28,38 @@ class _SingleOption(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+_HELP_EPILOG = """\
+Common commands:
+  Quick start:
+    misaka setup            Configure default provider and model
+    misaka panel            Open the interactive multi-pane terminal panel
+    misaka chat             Start a terminal chat with Last Order (or --as Sister)
+    misaka serve            Start the local Misaka API and optional browser workbench
+
+  Research & goals:
+    misaka goal             Manage persistent research goals
+    misaka research         Run or inspect multi-agent research runs
+    misaka board / task     View the task board or manage task cards
+
+  Diagnostics & maintenance:
+    misaka doctor           Offline environment & database health check (--online for TCP probes)
+    misaka trace            Inspect session token usage and cache hit summary
+    misaka update           Check for updates (--apply to update)
+"""
+
+
 def _parser(extension_commands=None):
     """The product CLI's grammar. ``extension_commands`` (``misaka.extensions.commands()``) are
     listed for help only: they are dispatched in ``main`` before this parser runs."""
-    p = _ExactArgumentParser(prog="misaka")
+    p = _ExactArgumentParser(
+        prog="misaka",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_HELP_EPILOG,
+    )
     p.add_argument("--version", "-V", action="version", version=VERSION)
     p.add_argument("--offline", action="store_true",
                    help="Disable startup network operations (same as MISAKA_OFFLINE=1); any command takes it")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     tk = sub.add_parser("task", help="Add a task card, start one, or delete one",
                         usage="misaka task add TITLE --to SISTER (--body TEXT | --body-file PATH) [options]\n"
@@ -104,8 +128,8 @@ def _parser(extension_commands=None):
     nx = nt_sub.add_parser("explain", help="Explain why a pane is busy or idle")
     nx.add_argument("pane_id", nargs="?")
     nt_sub.add_parser("stop", help="Stop the daemon and close every pane")
-    sub.add_parser("net-daemon", help="Internal: the Misaka Network daemon")
-    cs = sub.add_parser("card-shell", help="Internal: run a card session inside a pane")
+    sub.add_parser("net-daemon")
+    cs = sub.add_parser("card-shell")
     cs.add_argument("task_id")
     cs.add_argument("--resume", action="store_true",
                     help="Resume the card's existing session")
@@ -113,13 +137,13 @@ def _parser(extension_commands=None):
                     help="With --resume: deliver the message in this file as the first turn")
     cs.add_argument("--consult", action="store_true",
                     help="With --say-file: a finished card answering a message (no claim; the card stays)")
-    ac = sub.add_parser("ally-card", help="Internal: run an ally's card over ACP inside a pane")
+    ac = sub.add_parser("ally-card")
     ac.add_argument("task_id")
     ac.add_argument("--say-file", metavar="PATH",
                     help="Continue the card with the message in this file as the first turn")
     ac.add_argument("--consult", action="store_true",
                     help="With --say-file: a finished card answering a message (no claim; the card stays)")
-    sub.add_parser("ally-bridge", help="Internal: the MCP server lending an ally its card's tools")
+    sub.add_parser("ally-bridge")
 
     pn = sub.add_parser("panel", help="Open the Misaka Network panel (default in a terminal)")
     pn.add_argument("--diagnostics", action="store_true", help="Record detailed traces for new chat panes")
