@@ -39,7 +39,7 @@ class CardOwner:
 
     def request_guard(self):
         """Return the per-call reservation factory when this process is managed by the owner."""
-        return None
+        return
 
     def card(self, con: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
         """The owner's context for a card it owns, with ``scope`` (the unit of work the card belongs

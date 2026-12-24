@@ -13,6 +13,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Install uv and lint tools
+        run: |
+          python -m pip install uv
+          uv sync --locked --group dev
+      - name: Ruff and Windows footgun guards
+        run: |
+          uv run --frozen --group dev ruff check misaka tests
+          uv run --frozen --group dev python scripts/check-windows-footguns.py --all
+          uv run --frozen --group dev python -m pytest -q tests/test_windows_footguns_checker.py
+
   package:
     uses: ./.github/workflows/package.yml
 

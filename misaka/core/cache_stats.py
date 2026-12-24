@@ -70,7 +70,7 @@ def _usage(source: Any) -> tuple[float, float, float]:
 def _dateParse(value: Any) -> float:
     """``Date.parse(value)``: milliseconds since the epoch, NaN when the text is not a date."""
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp() * 1000
+        return datetime.fromisoformat(str(value)).timestamp() * 1000
     except ValueError:
         return math.nan
 

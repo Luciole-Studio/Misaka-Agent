@@ -7,6 +7,7 @@ Translated from pi's ``packages/agent/src/agent-loop.ts`` (v1.3.0).
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -551,8 +552,8 @@ async def _streamAssistantResponse(
             previous_request_id=diff.previous_request_id,
             counts=diff.as_counts(),
         )
-    except Exception:  # noqa: BLE001 - observation must never affect model requests
-        pass
+    except Exception:
+        logging.getLogger(__name__).debug("Prefix attribution observation failed", exc_info=True)
 
     # Resolve API key (important for expiring tokens)
     resolvedApiKey = (

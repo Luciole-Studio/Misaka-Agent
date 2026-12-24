@@ -62,7 +62,17 @@ DESKTOP_FEATURE = "context_archive"
 def desktop_api():
     """Offer a managed archive and the optional desktop maintenance backend."""
     from types import SimpleNamespace
-    from .host import capacity, config_bridge, context_engine, execution, repair, request_pages, settings, storage
+
+    from .host import (
+        capacity,
+        config_bridge,
+        context_engine,
+        execution,
+        repair,
+        request_pages,
+        settings,
+        storage,
+    )
     from .host.extension import context_prepare
 
     return SimpleNamespace(

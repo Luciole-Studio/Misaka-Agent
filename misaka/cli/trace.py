@@ -318,8 +318,9 @@ def run(argv):
         from misaka.cli.trace_analysis import analyze, render
         result = analyze(data, args.by)
         if args.csv:
-            from misaka.cli.trace_analysis import write_csv
             import sys
+
+            from misaka.cli.trace_analysis import write_csv
             write_csv(result, sys.stdout)
             return 0
         print(json.dumps(result, ensure_ascii=True) if args.json else render(result))

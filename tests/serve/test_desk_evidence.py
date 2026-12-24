@@ -517,8 +517,8 @@ def test_ranked_page_is_complete_and_offsets_survive():
 def test_candidate_access_is_scoped_to_cited_edition(manuscript):
     d = manuscript
     ref = d.run["versions"][0]["sources"][0]
-    query = dict(runId=d.run["id"], paragraphId=ref["paragraphId"], sourceNumber=ref["sourceNumber"],
-                 page=ref["page"], offset=0, version=1)
+    query = {"runId": d.run["id"], "paragraphId": ref["paragraphId"], "sourceNumber": ref["sourceNumber"],
+                 "page": ref["page"], "offset": 0, "version": 1}
     path = d.path + "/candidates"
     assert d.client.get(path, params=query).json()["items"]
     assert d.client.get(path, params={**query, "paragraphId":"unknown"}).status_code == 404

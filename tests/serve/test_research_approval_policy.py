@@ -2,8 +2,6 @@
 from contextlib import closing
 from unittest.mock import AsyncMock
 
-import pytest
-
 from misaka.config import CFG
 from misaka.core.platform import tasks
 from misaka.core.research import planner, runs
@@ -17,7 +15,7 @@ from tests.serve.test_research_api import (  # noqa: F401
 )
 
 
-def _setup_workspace(client):
+def _setup_workspace(client):  # noqa: F811
     wid = workspace(client)
     for sid in ("10032", "10033"):
         assert client.post(API + "/setup/sister", json={"id": sid}).status_code == 200

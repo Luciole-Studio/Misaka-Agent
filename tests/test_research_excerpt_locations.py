@@ -70,7 +70,7 @@ async def test_managed_note_keeps_located_and_unresolved_quotations(lab):
     lab.monkeypatch.setenv("MISAKA_MANAGED_RESEARCH", str(lab.tmp))
     tool = artifacts._tool(part.tools, "misaka_card_note")
     (lab.tmp / "sources.md").write_text("[1:1]\n旧校\n旧校\n交接清册", encoding="utf8")
-    records = [dict(source_file="sources.md", text=quote, quote=quote) for quote in ("旧校", "交接清册")]
+    records = [{"source_file": "sources.md", "text": quote, "quote": quote} for quote in ("旧校", "交接清册")]
     result = await tool.execute("n", {"text": "查证", "findings": records}, None, None, None)
     assert "sources.md#L4-L4" in result["content"][0]["text"]
     event, = lab.con.execute("SELECT payload FROM events WHERE kind='card_evidence' AND task_id=?", (task,))
@@ -96,9 +96,9 @@ def test_project_only_older_recoverable_unsigned_read_receipts():
 
     def receipt(n):
         text = f"p{n} [1:{n}] sources.md#L10-L13\n但是，但是，但是，然而" + "long " * 1850 + "更正，数字已作废。"
-        return dict(role="toolResult", toolCallId=str(n), toolName="doc_read", isError=False, timestamp=1,
-                    details={"study_spans":[[n, 27, 9330]]},
-                    content=[dict(type="text", text=untrusted("sources.md", text))])
+        return {"role": "toolResult", "toolCallId": str(n), "toolName": "doc_read", "isError": False, "timestamp": 1,
+                    "details": {"study_spans":[[n, 27, 9330]]},
+                    "content": [{"type": "text", "text": untrusted("sources.md", text)}]}
 
     signed = receipt(2)
     signed["content"][0]["textSignature"] = "opaque"
@@ -119,9 +119,9 @@ async def test_synthesis_keeps_recent_pages_corrections_and_all_recall_locations
     msgs = []
     for page in range(1, 31):
         body = f"p{page} [1:{page}] sources.md#L3-L4\n" + "ordinary shared text " * 110 + "勘误：原表第四列作废"
-        msgs.append(dict(role="toolResult", toolCallId=str(page), toolName="doc_read",
-                         details={"study_spans": [[page, 8, len(body)]]},
-                         content=[dict(type="text", text=untrusted("sources.md", body))]))
+        msgs.append({"role": "toolResult", "toolCallId": str(page), "toolName": "doc_read",
+                         "details": {"study_spans": [[page, 8, len(body)]]},
+                         "content": [{"type": "text", "text": untrusted("sources.md", body)}]})
     before = json.dumps(msgs)
     result = await ResearchScope(tmp_path).context({"messages":msgs}, None)
     assert result and json.dumps(msgs) == before

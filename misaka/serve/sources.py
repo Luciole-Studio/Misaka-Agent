@@ -20,7 +20,7 @@ from starlette.responses import JSONResponse, Response
 
 from misaka import extensions
 from misaka.core.documents import index as corpus
-from misaka.core.material_files import MAX_BYTES, PAGE_BATCH, _FORMATS, safe_filename
+from misaka.core.material_files import _FORMATS, MAX_BYTES, PAGE_BATCH, safe_filename
 from misaka.utils.atomic import write_bytes
 
 MAX_SOURCES = 12

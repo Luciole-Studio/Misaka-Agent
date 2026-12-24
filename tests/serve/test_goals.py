@@ -1,18 +1,16 @@
 """G2/A1: /goal persistent state machine, scoped auto-approval, trust boundaries, and restart reconciliation."""
-from contextlib import closing
 import hashlib
-import json
 import time
+from contextlib import closing
+from unittest.mock import AsyncMock
 
 import pytest
 from starlette.testclient import TestClient
 
+import misaka.serve
 from misaka.config import CFG
 from misaka.core import goal
 from misaka.core.platform import tasks
-from unittest.mock import AsyncMock
-
-import misaka.serve
 from misaka.serve import research_store
 from misaka.serve.app import ServeConfig, create_app
 

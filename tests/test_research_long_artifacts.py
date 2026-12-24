@@ -199,8 +199,9 @@ async def test_member_can_send_sections_without_a_separate_log_or_file(lab):
 
 
 async def test_ninth_line_can_reverse_the_first_eight_in_a_short_handoff(lab):
-    from misaka.core.research import planner
     from test_card_completion import _terminal_end
+
+    from misaka.core.research import planner
 
     tid = await _card(lab)
     part, _, _, _ = _claim(lab, lab.con, tid, "lease")

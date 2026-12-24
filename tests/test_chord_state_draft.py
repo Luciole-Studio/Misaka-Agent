@@ -142,7 +142,7 @@ def test_rejects_non_strict_json_placements_without_mutating_the_draft_or_base()
     with pytest.raises(TypeError, match="strict JSON"):
         change.state["number"] = float("nan")
     with pytest.raises(TypeError, match="plain objects"):
-        change.state["payload"] = datetime.datetime.now()
+        change.state["payload"] = datetime.datetime.now(tz=datetime.UTC)
     assert plain(change.state) == tracker.value
     change.abort()
     assert tracker.value == {"number": 0, "payload": None, "values": [1, 2]}

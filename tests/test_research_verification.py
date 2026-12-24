@@ -402,7 +402,7 @@ def test_two_percentages_can_be_bound_to_distinct_original_excerpts(trial):
 
 
 def test_mistyped_excerpt_range_suggests_unique_line_without_accepting_it(tmp_path):
-    from misaka.core.research import verification, scope
+    from misaka.core.research import scope, verification
     path = tmp_path / "sources.md"
     path.write_text("[1:1]\n旧校\n\n[2:1]\n交由董事续办\n", encoding="utf8")
     assert "[2:1] sources.md#L5-L5" in scope._page_lines(tmp_path)

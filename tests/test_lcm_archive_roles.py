@@ -204,7 +204,10 @@ def test_repair_skips_a_writer_acquired_after_preview(tmp_path):
 
 def test_repair_holds_each_writer_through_validation_backup_and_replacement(tmp_path, monkeypatch):
     from misaka.core import session_history
-    from misaka.core.session_write_lock import SessionWriteConflictError, SessionWriteLock
+    from misaka.core.session_write_lock import (
+        SessionWriteConflictError,
+        SessionWriteLock,
+    )
 
     paths = [_repairable_session(tmp_path, name) for name in ("one", "two")]
     plan = repair.plan(root=tmp_path)

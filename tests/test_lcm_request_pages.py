@@ -49,9 +49,10 @@ def test_cooldown_yields_to_capacity_and_expires():
 
 def test_preflight_pages_large_result_and_reopens_it_with_real_engine(tmp_path, monkeypatch):
     import re
+
     from misaka.core.session_manager import SessionManager
     from misaka.extensions.misaka_lcm.host import context_engine as ce
-    from tests.test_lcm_closed_tool_batches import assistant_calls, receipt, batch_model
+    from tests.test_lcm_closed_tool_batches import assistant_calls, batch_model, receipt
 
     monkeypatch.setenv("MISAKA_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MISAKA_OFFLINE", "1")

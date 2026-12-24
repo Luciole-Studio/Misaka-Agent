@@ -210,9 +210,7 @@ FOOTGUNS: list[Footgun] = [
         # decodes/encodes with the locale default (cp1252 on Windows).
         # This is the exact hole the July 2026 encoding sweep kept
         # re-fixing by hand (PRs #56033/#56940/#65565), so gate it here.
-        pattern=re.compile(
-            r"""(?:os\s*\.\s*)?\bfdopen\s*\(\s*[^,)]+\s*(?:,\s*['"](?P<mode>[^'"]*)['"])?"""
-        ),
+        pattern=re.compile(r"""(?:os\s*\.\s*)?\bfdopen\s*\("""),
         message=(
             "os.fdopen() without an explicit encoding= uses the platform "
             "default (cp1252/mbcs on Windows) in text mode — the same "
@@ -224,10 +222,7 @@ FOOTGUNS: list[Footgun] = [
             "os.fdopen(fd, 'w', encoding='utf-8')  binary: mode 'rb'/'wb'"
         ),
         post_filter=lambda m, line: (
-            "b" not in (m.group("mode") or "")
-            and "encoding=" not in line
-            and "encoding =" not in line
-            and "**" not in line
+            not _fdopen_has_binary_or_encoding(line, m.end() - 1)
         ),
     ),
     Footgun(
@@ -692,6 +687,73 @@ def _looks_like_string_literal(line: str, match: "re.Match") -> bool:
             in_d = not in_d
         i += 1
     return in_s or in_d
+
+
+def _fdopen_has_binary_or_encoding(line: str, open_paren: int) -> bool:
+    """Return True if the fdopen(...) call starting at ``open_paren`` specifies a
+    binary mode literal, an explicit ``encoding=`` keyword, or ``**kwargs``.
+
+    Walks balanced parentheses and string literals on the call itself, stopping at
+    unquoted ``#`` comments or the matching ``)``, so nested calls, sibling calls,
+    and inline comments cannot spoof binary mode or ``encoding=``.
+    """
+    args: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for ch in line[open_paren:]:
+        if quote is not None:
+            cur.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch == "#":
+            break
+        if ch in ("'", '"'):
+            quote = ch
+            cur.append(ch)
+            continue
+        if ch in "([{":
+            depth += 1
+            if depth > 1:
+                cur.append(ch)
+            continue
+        if ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                arg = "".join(cur).strip()
+                if arg:
+                    args.append(arg)
+                break
+            cur.append(ch)
+            continue
+        if ch == "," and depth == 1:
+            args.append("".join(cur).strip())
+            cur = []
+            continue
+        if depth >= 1:
+            cur.append(ch)
+    else:
+        arg = "".join(cur).strip()
+        if arg:
+            args.append(arg)
+
+    for arg in args:
+        if arg.startswith("**") or re.match(r"^encoding\s*=", arg):
+            return True
+        kw_mode = re.match(r"""^mode\s*=\s*['"]([^'"]*)['"]$""", arg)
+        if kw_mode and "b" in kw_mode.group(1):
+            return True
+    if len(args) >= 2:
+        pos_mode = re.match(r"""^['"]([^'"]*)['"]$""", args[1])
+        if pos_mode and "b" in pos_mode.group(1):
+            return True
+    return False
 
 
 # Mode-extraction for file-opening calls, so the encoding-direction rules

@@ -388,7 +388,11 @@ class ResearchScope:
             await execution.off_loop(context_engine.release_project, archive, ctx=archive, must_finish=True)
 
     async def context(self, event, ctx):
-        from misaka.core.research.navigation import compact_phases, current_phase, project_reads
+        from misaka.core.research.navigation import (
+            compact_phases,
+            current_phase,
+            project_reads,
+        )
 
         messages = event["messages"]
         active = current_phase(messages, os.environ.get(RUN_ENV)) if not self.output else messages

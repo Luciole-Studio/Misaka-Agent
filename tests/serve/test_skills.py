@@ -496,7 +496,11 @@ def test_install_accepts_resolved_short_name_but_checks_reviewed_identity(monkey
     from types import SimpleNamespace
 
     from misaka.core.skills import distribution
-    from misaka.core.skills.vendor import skills_hub, skills_hub_install, skills_hub_search
+    from misaka.core.skills.vendor import (
+        skills_hub,
+        skills_hub_install,
+        skills_hub_search,
+    )
 
     full = "owner/repo/skills/demo"
     bundle = SimpleNamespace(identifier=full, name="demo", source="github", metadata={}, files={"SKILL.md": BODY})

@@ -119,7 +119,7 @@ def _round_to_dict(row) -> dict:
         "owner_id": row["owner_id"],
         "expected_version": int(row["expected_version"]),
         "phase": row["phase"],
-        "closeout": "closeout" in row.keys() and bool(row["closeout"]),
+        "closeout": "closeout" in row.keys() and bool(row["closeout"]),  # noqa: SIM118 - sqlite3.Row
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
     }

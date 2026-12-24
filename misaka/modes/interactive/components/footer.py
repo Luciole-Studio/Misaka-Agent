@@ -7,6 +7,7 @@ absolute path; both mean "not inside home"); session entries and the model are r
 from __future__ import annotations
 
 import functools
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -222,8 +223,8 @@ class FooterComponent:
             diff = latest_prefix_diff(sid) if sid else None
             if diff is not None and diff.kind not in {"first_request", "append_only"}:
                 statsParts.append(theme.fg("warning", f"Δ{diff.kind}"))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            logging.getLogger(__name__).debug("Footer prefix diff status lookup failed", exc_info=True)
 
         # Kimi Coding is subscription-backed despite using API-key authentication.
         usingSubscription = (

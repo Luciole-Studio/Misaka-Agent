@@ -967,8 +967,8 @@ async def test_running_out_of_memory_after_an_await_throws_inside_the_script():
     ("let order = []; queueMicrotask(() => order.push('micro')); await null; order.push('after'); return order.join(',')",
      "micro,after"),
     ("try { queueMicrotask(1); return 'no' } catch (e) { return e.name + ': ' + e.message }", "TypeError: not a function"),
-    ("const e = new DOMException('m', 'AbortError'); return [e.name, e.message, e.code, e instanceof Error, String(e), "
-     "Object.prototype.toString.call(e)].join('|')", "AbortError|m|20|true|AbortError: m|[object DOMException]"),
+    (("const e = new DOMException('m', 'AbortError'); return [e.name, e.message, e.code, e instanceof Error, String(e), "
+      "Object.prototype.toString.call(e)].join('|')"), "AbortError|m|20|true|AbortError: m|[object DOMException]"),
     ("return [typeof InternalError, new InternalError('x') instanceof Error, String(new InternalError('x'))].join('|')",
      "function|true|InternalError: x"),
     ("return typeof performance.now() + ' ' + (performance.now() >= 0) + ' ' + typeof performance.timeOrigin",

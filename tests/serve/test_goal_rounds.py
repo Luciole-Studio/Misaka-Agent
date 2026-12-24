@@ -153,7 +153,10 @@ def test_unknown_finish_prevents_resend():
 async def test_extension_scoped_tools_and_before_settle(tmp_path):
     from misaka.core.auth_storage import AuthStorage
     from misaka.core.event_bus import createEventBus
-    from misaka.core.extensions.loader import createExtensionRuntime, loadExtensionFromFactory
+    from misaka.core.extensions.loader import (
+        createExtensionRuntime,
+        loadExtensionFromFactory,
+    )
     from misaka.core.extensions.runner import ExtensionRunner
     from misaka.core.session_manager import SessionManager
     from tests.model_runtime_test_utils import createInMemoryModelRegistry

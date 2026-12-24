@@ -302,7 +302,7 @@ def test_toggles_label_timestamps_for_labeled_nodes():
     selector.handleInput("T")
 
     render = "\n".join(list.render(200))
-    expected = "3/28 14:32" if labelDate.year == datetime.now().year else "26/3/28 14:32"
+    expected = "3/28 14:32" if labelDate.year == datetime.now().astimezone().year else "26/3/28 14:32"
     assert expected in render
     assert "[+label time]" in render
 

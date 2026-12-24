@@ -6,11 +6,24 @@ import json
 from pathlib import Path
 
 import pytest
-from test_research_node_routine import RED, RESEARCHER, lab  # noqa: F401 - shared fixture
+from test_research_node_routine import (  # noqa: F401 - shared fixture
+    RED,
+    RESEARCHER,
+    lab,
+)
 
 from misaka.core.network import dispatch
 from misaka.core.platform import cards, tasks
-from misaka.core.research import commands, ledger, modes, owner, planner, report, runs, workflow
+from misaka.core.research import (
+    commands,
+    ledger,
+    modes,
+    owner,
+    planner,
+    report,
+    runs,
+    workflow,
+)
 
 
 def _link_card(lab, title, *, assignee=RESEARCHER, round=1, local_id=None, dependencies=()):  # noqa: F811
@@ -91,7 +104,7 @@ def _spec(local_id, *, assignee=RESEARCHER, dependencies=()):
 
 def test_reassignment_requires_an_eligible_authorized_replacement():
     items = [{"id":"a","task_id":"t1"}, {"id":"b","task_id":"t2"}]
-    rows = [dict(issue_id=item["id"], disposition="reassign", plan_ref=ref, answer="需盲核", reason="避免偏差")
+    rows = [{"issue_id": item["id"], "disposition": "reassign", "plan_ref": ref, "answer": "需盲核", "reason": "避免偏差"}
             for item,ref in zip(items, ["audit","r2/audit"])]
     def check(n, roster):
         return planner.validate_objection_dispositions(

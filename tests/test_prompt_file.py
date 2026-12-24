@@ -5,7 +5,11 @@ import sys
 
 import pytest
 
-from misaka.utils.prompt_file import readPromptFile, removePromptFile, writePromptToTempFile
+from misaka.utils.prompt_file import (
+    readPromptFile,
+    removePromptFile,
+    writePromptToTempFile,
+)
 
 
 def test_the_file_holds_the_prompt_exactly_and_is_private():

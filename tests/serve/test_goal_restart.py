@@ -90,7 +90,7 @@ def test_service_restart_reconciles_the_native_ledger(tmp_path, monkeypatch, at,
                             "import runpy,sys,pathlib; runpy.run_path(sys.argv[1])['_child'](pathlib.Path(sys.argv[2]),sys.argv[3])",
                             str(Path(__file__).resolve()), str(root), at],
                            cwd=Path(desk_runner.__file__).resolve().parents[2],
-                           capture_output=True, text=True, encoding="utf8", errors="replace", timeout=45)
+                           capture_output=True, text=True, encoding="utf8", errors="replace", timeout=45, check=False)
     assert child.returncode == exit_code, child.stderr[-1800:]
     with closing(research_store.connect(root / "workspaces.db")) as db:
         gid, wid = db.execute("SELECT id,workspace_id FROM goal_runs").fetchone()

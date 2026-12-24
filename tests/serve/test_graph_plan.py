@@ -59,7 +59,7 @@ def test_graph_preview_is_local_and_bound_to_authorized_input(
     assert not model.requests
 
 
-def test_same_name_editions_keep_distinct_preview_evidence_and_digests(client, model, monkeypatch):
+def test_same_name_editions_keep_distinct_preview_evidence_and_digests(client, model, monkeypatch):  # noqa: F811
     from misaka.serve import workspaces
 
     desk = Desk(client)

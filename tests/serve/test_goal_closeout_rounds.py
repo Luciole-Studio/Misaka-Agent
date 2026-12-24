@@ -6,7 +6,6 @@ import pytest
 
 from misaka.core import goal, goal_rounds
 
-
 GRANT = {
     "materials": [{"sourceId": "a", "sourceVersion": "v1", "ranges": [{"first": 1, "last": 2}]}],
     "models": ["member", "editor"], "model": "editor", "tools": ["read"], "mode": "deep",

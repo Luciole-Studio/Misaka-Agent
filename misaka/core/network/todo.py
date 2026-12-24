@@ -471,7 +471,7 @@ class TodoPart:
             if inline and p.more and (p.objections or p.summary):
                 raise ValueError("Send objections or summary with the last section only.")
             if body.strip():
-                owner, context = owners.card(con(), task_id)
+                owner, _context = owners.card(con(), task_id)
                 if not owner or not getattr(owner, "submit_text", None):
                     raise ValueError("This card requires a separate deliverable.")
                 saved = owner.submit_text(con(), row, tool_call_id, body, base=p.base_version, more=p.more)
