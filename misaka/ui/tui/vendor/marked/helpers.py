@@ -96,22 +96,22 @@ def rtrim(str_: str, c: str, invert: bool | None = None) -> str:
     :param c: the character
     :param invert: Remove suffix of non-c chars instead. Default falsey.
     """
-    l = len(str_)
-    if l == 0:
+    length = len(str_)
+    if length == 0:
         return ""
 
     # Length of suffix matching the invert condition.
     suffLen = 0
 
     # Step left until we fail to match the invert condition.
-    while suffLen < l:
-        currChar = str_[l - suffLen - 1]
+    while suffLen < length:
+        currChar = str_[length - suffLen - 1]
         if currChar == c and not invert or currChar != c and invert:
             suffLen += 1
         else:
             break
 
-    return str_[: l - suffLen]
+    return str_[: length - suffLen]
 
 
 def trimTrailingBlankLines(str_: str) -> str:

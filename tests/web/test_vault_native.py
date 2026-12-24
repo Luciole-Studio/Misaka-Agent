@@ -294,3 +294,39 @@ def test_native_browser_gate_exposes_all_five_tools(tmp_path, monkeypatch):
         assert set(settings.VAULT_TOOLS) <= settings.available_tools()
         scope.config['vault'] = {'enabled': False}
         assert not set(settings.VAULT_TOOLS) & settings.available_tools()
+
+
+def test_vault_normalize_origin_serializes_ipv6_like_browser():
+    from misaka.core.web.browser.vault.store import normalize_origin
+
+    assert normalize_origin("http://[FD00:0DB8:0:0::1]:80") == "http://[fd00:db8::1]"
+    assert normalize_origin("https://[0:0:0:0:0:0:0:1]:443/login") == "https://[::1]"
+    assert normalize_origin("http://[::ffff:192.0.2.128]:8080/a") == "http://[::ffff:c000:280]:8080"
+
+
+def test_vault_normalize_otp_secret_is_idempotent_for_non_default_totp():
+    from misaka.core.web.browser.vault.store import VaultError, normalize_otp_secret
+
+    uri = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=SHA256"
+    canonical = normalize_otp_secret(uri)
+    assert canonical == "JBSWY3DPEHPK3PXP|8|60|SHA256"
+    assert normalize_otp_secret(canonical) == canonical
+    with pytest.raises(VaultError):
+        normalize_otp_secret("JBSWY3DPEHPK3PXP|9|30|SHA1")
+
+
+def test_vault_snapshot_returns_meta_and_secret_in_one_read(tmp_path):
+    from misaka.core.web.browser.vault.store import VaultStore
+
+    store = VaultStore(base_dir=tmp_path / "vault")
+    meta = store.add_item(
+        "login",
+        "IPv6 App",
+        {"identifier_type": "email", "identifier": "a@example.com", "password": "secret-pw"},
+        origin="https://[FD00:0DB8::1]:443",
+    )
+    snap = store.snapshot()
+    assert meta.id in snap
+    snap_meta, snap_secret = snap[meta.id]
+    assert snap_meta.origin == "https://[fd00:db8::1]"
+    assert snap_secret == {"password": "secret-pw"}

@@ -47,7 +47,7 @@ def test_same_name_selects_pinned_connection_and_rebind_cancels_pending(
         )
     links = c.get(path).json()["connections"]
     assert len(links) == 2
-    second = next(l["grant"] for l in links.values() if l["url"] == endpoints[1])
+    second = next(conn["grant"] for conn in links.values() if conn["url"] == endpoints[1])
     call = {
         "action": "preview",
         "tool": "mcp.search_notes",
@@ -120,7 +120,7 @@ def test_github_mcp_is_pinned_to_account_endpoint_and_read_tools(api, monkeypatc
         )
     res = c.get(path)
     assert "fixture-" not in res.text
-    assert {l["account"] for l in res.json()["connections"].values()} == {
+    assert {conn["account"] for conn in res.json()["connections"].values()} == {
         "first",
         "second",
     }

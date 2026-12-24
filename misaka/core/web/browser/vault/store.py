@@ -17,6 +17,7 @@ Design notes:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -76,12 +77,26 @@ def normalize_otp_secret(value: str) -> str:
     """Accept a raw base32 seed or an ``otpauth://totp/...`` URI. Returns the canonical stored form:
     the bare uppercase base32 seed, followed by ``|digits|period|algo`` ONLY when the URI departs from
     the RFC 6238 defaults (6 / 30 / SHA1), so a plain seed stays a plain seed. Non-default parameters
-    are honoured, not dropped: an 8-digit or 60-second authenticator would otherwise get wrong codes."""
+    are honoured, not dropped: an 8-digit or 60-second authenticator would otherwise get wrong codes.
+    The canonical form itself is accepted too (idempotent), so re-validating a stored item on edit
+    keeps its non-default parameters."""
     value = (value or "").strip()
     if not value:
         return ""
     digits, period, algo = 6, 30, "SHA1"
-    if value.lower().startswith("otpauth://"):
+    if "|" in value:
+        canonical = re.fullmatch(r"([A-Za-z2-7]+)\|([0-9]+)\|([0-9]+)\|([A-Za-z0-9]+)", value)
+        if not canonical:
+            raise VaultError("authenticator key must be a base32 secret or an otpauth:// URI")
+        value, digits, period, algo = (
+            canonical[1],
+            int(canonical[2]),
+            int(canonical[3]),
+            canonical[4].upper(),
+        )
+        if digits not in (6, 7, 8) or period <= 0 or algo not in _OTP_ALGOS:
+            raise VaultError("unsupported authenticator parameters (digits 6-8, period > 0, SHA1/SHA256/SHA512)")
+    elif value.lower().startswith("otpauth://"):
         from urllib.parse import parse_qs, urlparse
         parsed = urlparse(value)
         if parsed.netloc.lower() != "totp":
@@ -125,6 +140,31 @@ def totp_now(seed: str, *, digits: int = 6, period: int = 30, at: float | None =
     return str(code).zfill(digits)
 
 
+def _serialized_ipv6(host: str) -> str:
+    """An IPv6 host the way a browser serializes it in ``location.origin`` (the URL standard): lowercase
+    hex groups without leading zeros, the first longest run of two or more zero groups as ``::``, and
+    never a dotted IPv4 tail (Python prints IPv4-mapped addresses dotted, a browser does not). So the
+    same address saved as ``[FD00:0DB8:0:0::1]`` and read from the page as ``[fd00:db8::1]`` compare
+    equal. A host that is not an address (a zone id) is kept as given."""
+    try:
+        packed = ipaddress.IPv6Address(host).packed
+    except ValueError:
+        return host
+    groups = [int.from_bytes(packed[i:i + 2], "big") for i in range(0, 16, 2)]
+    start, length, i = -1, 1, 0
+    while i < 8:
+        j = i
+        while j < 8 and groups[j] == 0:
+            j += 1
+        if j - i > length:
+            start, length = i, j - i
+        i = max(j, i + 1)
+    text = [f"{g:x}" for g in groups]
+    if start < 0:
+        return ":".join(text)
+    return ":".join(text[:start]) + "::" + ":".join(text[start + length:])
+
+
 def normalize_origin(url_or_origin: str) -> str:
     """Normalize a URL or origin to ``scheme://host[:port]``.
 
@@ -142,6 +182,8 @@ def normalize_origin(url_or_origin: str) -> str:
     host = (parts.hostname or "").lower()
     if not scheme or not host:
         raise VaultError(f"could not parse origin from {value!r}")
+    if ":" in host:
+        host = f"[{_serialized_ipv6(host)}]"
     try:
         port = parts.port
     except ValueError as exc:
@@ -372,6 +414,15 @@ class VaultStore:
                 if rec.get("id") == item_id:
                     return self._meta(rec)
         return None
+
+    def snapshot(self) -> dict[str, tuple[VaultItemMeta, dict[str, Any]]]:
+        """Every item's metadata and secret payload from ONE locked read, by id (server-side only, like
+        ``resolve_secret``): a fill checks the origin and resolves the secret from the same edit."""
+        with self._locked():
+            return {
+                str(rec.get("id")): (self._meta(rec), dict(rec.get("secret") or {}))
+                for rec in self._read_all()
+            }
 
     def resolve_secret(self, item_id: str) -> dict[str, Any]:
         """Resolve the decrypted secret payload for server-side use ONLY.

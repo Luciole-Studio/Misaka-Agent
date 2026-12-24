@@ -682,10 +682,7 @@ class CombinedAutocompleteProvider:
                     elif displayPrefix.startswith("/"):
                         # Absolute path - construct properly
                         dir = node_path.dirname(displayPrefix)
-                        if dir == "/":
-                            relativePath = f"/{name}"
-                        else:
-                            relativePath = f"{dir}/{name}"
+                        relativePath = f"/{name}" if dir == "/" else f"{dir}/{name}"
                     else:
                         relativePath = node_path.join(node_path.dirname(displayPrefix), name)
                         # path.join normalizes away ./ prefix, preserve it
