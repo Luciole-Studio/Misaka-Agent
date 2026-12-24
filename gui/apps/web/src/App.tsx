@@ -201,6 +201,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   const [marketTab, setMarketTab] = useState<string>()
   const [branch, setBranch] = useState<Message>()
   const [consent, authorize] = useState('')
+  const [pendingResend, setPendingResend] = useState<{ text: string; sourceIds: string[] } | null>(null)
   const show = (item: Modal) => {
     if (item) setNav(false)
     if (item !== 'branch') setBranch(undefined)
@@ -237,6 +238,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     setFirstSection('models')
     setLcmSession('')
     setMarketTab(undefined)
+    setPendingResend(null)
     show(null)
   }
   const current = focused.kind,
@@ -632,31 +634,60 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       lock.current = false
     }
   }
-  const target = JSON.stringify([
-    selectedMethods,
+  const computeTarget = (
+    bodyText: string,
+    sourceIds: string[],
+    sourceNames: string[],
+    modeValue: Mode,
+  ) =>
+    JSON.stringify([
+      selectedMethods,
+      bodyText,
+      summaryModel,
+      summaryCaps?.fingerprint,
+      setup.preferences?.stageGeneration?.summary,
+      localTarget,
+      once,
+      capability?.fingerprint,
+      setup.preferences?.generationSettings,
+      w,
+      active?.id,
+      active?.revision,
+      setup.provider,
+      setup.model,
+      provider?.baseUrl,
+      sourceIds,
+      sourceNames,
+      modeValue,
+    ])
+  const target = computeTarget(
     text,
-    summaryModel,
-    summaryCaps?.fingerprint,
-    setup.preferences?.stageGeneration?.summary,
-    localTarget,
-    once,
-    capability?.fingerprint,
-    setup.preferences?.generationSettings,
-    w,
-    active?.id,
-    active?.revision,
-    setup.provider,
-    setup.model,
-    provider?.baseUrl,
     picked,
     selection.map((d) => d.name),
     selectedMode,
-  ])
+  )
+  const isBlockedFor = (sourceIds: string[]) =>
+    !!setup.preferences?.localOnly ||
+    !!(localTarget && (localTarget !== setup.provider + '/' + setup.model || localTarget !== summaryModel)) ||
+    (supportsDesk && (!desk.data || !!desk.error) && sourceIds.length > 0) ||
+    sourceIds.some((sid) => desk.data?.localOnly?.includes(sid))
   const blocked =
     !!setup.preferences?.localOnly ||
     !!(localTarget && (localTarget !== setup.provider + '/' + setup.model || localTarget !== summaryModel)) ||
     selection.some((d) => desk.data?.localOnly?.includes(d.id))
-  const handoffChanged = consent !== target || !setup.configured || !!setupIssue || blocked
+  const confirmSelection = pendingResend
+    ? docs.filter((d) => pendingResend.sourceIds.includes(d.id))
+    : selection
+  const confirmTarget = pendingResend
+    ? computeTarget(
+        pendingResend.text,
+        pendingResend.sourceIds,
+        confirmSelection.map((d) => d.name),
+        selectedMode === 'extract' ? 'extract' : 'input',
+      )
+    : target
+  const confirmBlocked = pendingResend ? isBlockedFor(pendingResend.sourceIds) : blocked
+  const handoffChanged = consent !== confirmTarget || !setup.configured || !!setupIssue || confirmBlocked
   const inExample = current === 'example'
   const title = inExample
     ? examples[sampleIndex]?.title
@@ -795,7 +826,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !modal) setNav(false)
-      if (modal || !(e.metaKey || e.ctrlKey)) return
+      if (modal || !(e.metaKey || e.ctrlKey) || e.altKey) return
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault()
         show('search')
@@ -808,10 +839,31 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         e.preventDefault()
         newSession()
       }
+      if (!e.shiftKey && e.key.toLowerCase() === 'g' && caps('goals')) {
+        e.preventDefault()
+        setGoalCommand('')
+        if (w) show('goals')
+        else void accessProject('goals')
+      }
+      if (!e.shiftKey && e.key === ',' && !demo) {
+        e.preventDefault()
+        settings()
+      }
+      if (!e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        sidebar()
+      }
+      if (!e.shiftKey && e.key === '/') {
+        const composer = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+        if (composer) {
+          e.preventDefault()
+          composer.focus()
+        }
+      }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [modal, current, demo, w, focused.id])
+  }, [modal, current, demo, w, focused.id, fold, nav, narrow])
   useEffect(() => {
     if (!w || demo) {
       online(true)
@@ -1204,6 +1256,59 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     } catch (e) {
       noticeError(e)
       if (s) await refresh(paths.session(s.id), paths.sessions(s.workspaceId))
+    } finally {
+      lock.current = false
+      loading(false)
+    }
+  }
+  async function resendLastUserTurn(confirmed = false) {
+    if (!active || posting || lock.current || inExample || uploading || awaitingReceipt) return
+    const lastUser = [...msg].reverse().find((m) => m.role === 'user' && m.text.trim())
+    if (!lastUser) return
+    const resendMode: 'extract' | 'input' = selectedMode === 'extract' ? 'extract' : 'input'
+    const sourceIds =
+      pendingResend && confirmed
+        ? pendingResend.sourceIds
+        : lastUser.sourceIds?.length
+          ? lastUser.sourceIds.filter((sid) => docs.some((d) => d.id === sid))
+          : selection.map((s) => s.id)
+    const bodyText = pendingResend && confirmed ? pendingResend.text : lastUser.text
+    if (resendMode === 'extract' && !sourceIds.length) {
+      notice(tr('请先选择材料'), true)
+      show('library')
+      return
+    }
+    if (resendMode !== 'extract' && (!setup.configured || setupIssue)) {
+      settings()
+      return
+    }
+    if (resendMode === 'input' && isBlockedFor(sourceIds)) {
+      notice(
+        localTarget && !setup.preferences?.localOnly
+          ? tr('此项目仅可使用指定本机模型。请核对对话、压缩摘要模型与材料权限。')
+          : tr('项目或所选材料仅限本机阅读。请核对权限，或改用本地检索。'),
+        true,
+      )
+      return
+    }
+    if (resendMode === 'input' && !confirmed) {
+      const names = docs.filter((d) => sourceIds.includes(d.id)).map((d) => d.name)
+      setPendingResend({ text: bodyText, sourceIds })
+      authorize(computeTarget(bodyText, sourceIds, names, resendMode))
+      show('confirm')
+      return
+    }
+    close()
+    loading(true)
+    lock.current = true
+    try {
+      await command(active, resendMode, bodyText, sourceIds)
+      if (resendMode === 'input') {
+        setTemporary(undefined)
+      }
+    } catch (e) {
+      noticeError(e)
+      await refresh(paths.session(active.id), paths.sessions(active.workspaceId))
     } finally {
       lock.current = false
       loading(false)
@@ -2012,6 +2117,24 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
                   renderBranchAction={branchAction}
                   onCommand={command}
                   onNotice={notice}
+                  onNoticeError={noticeError}
+                  onRetryLast={() => void resendLastUserTurn()}
+                  onRegenerateLast={() => void resendLastUserTurn()}
+                  canGoals={caps('goals')}
+                  onOpenSettings={settings}
+                  onOpenGoals={() => {
+                    setGoalCommand('')
+                    void accessProject('goals')
+                  }}
+                  onOpenLibrary={() => show('library')}
+                  onReconnect={() =>
+                    void refresh(
+                      paths.setup,
+                      paths.projects,
+                      ...(w ? [paths.sessions(w)] : []),
+                      ...(focused.id ? [paths.session(focused.id)] : []),
+                    )
+                  }
                   onConfirmResume={() => {
                     setDraft('pending:' + focused.id, '')
                     checkTurn('')
@@ -2317,11 +2440,11 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
                 '{history}',
                 active?.messages.some((m) => m.mode !== 'extract') ? tr('、相关对话历史') : '',
               )
-              .replace('{materials}', selection.length ? tr('和下列材料的相关摘录') : '')}
+              .replace('{materials}', confirmSelection.length ? tr('和下列材料的相关摘录') : '')}
           </p>
-          {selection.length > 0 && (
+          {confirmSelection.length > 0 && (
             <ul className="explain">
-              {selection.map((d) => (
+              {confirmSelection.map((d) => (
                 <li key={d.id}>{d.name}</li>
               ))}
             </ul>
@@ -2334,7 +2457,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             <button
               className="primary"
               disabled={handoffChanged || busy || !live}
-              onClick={() => void send(true)}
+              onClick={() => (pendingResend ? void resendLastUserTurn(true) : void send(true))}
             >
               {tr('确认发送')}
             </button>
@@ -2558,7 +2681,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             <h3>{tr('4 继续上次的工作')}</h3>
             <p>
               {tr(
-                '按 Ctrl / ⌘ + K 找回草稿与归档对话。Alt + ↑ / ↓ 在本对话的问题和当前草稿间切换。Shift + Enter 换行。回答中写的下一条只留在本机，取回后可改写。停止回答只影响本条对话。',
+                '按 Ctrl / ⌘ + K 找回草稿与归档对话，Ctrl / ⌘ + G 打开持续目标，Ctrl / ⌘ + , 打开模型设置，Ctrl / ⌘ + B 切换侧栏，Ctrl / ⌘ + / 聚焦输入框。Alt + ↑ / ↓ 在本对话的问题和当前草稿间切换。Shift + Enter 换行。回答中写的下一条只留在本机，取回后可改写。停止回答只影响本条对话。',
               )}
             </p>
           </div>
