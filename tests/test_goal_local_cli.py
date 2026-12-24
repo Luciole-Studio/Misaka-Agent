@@ -89,22 +89,27 @@ def test_launch_local_research_calls_real_workflow_signature_and_handles_interru
         assert len(seen) == 1 and seen[0]["run_id"] == run_id and seen[0]["resume"] is False and seen[0]["has_progress"] is True
         out = capsys.readouterr().out
         assert "正在规划根节点" in out and "核对户数 → Sister 甲" in out
+        finished = goal_local._resolve_target(con, tmp_path, goal_local._workspace_id(tmp_path), created["id"])
+        assert finished["budgetSpent"] >= 1
+        assert finished["status"] == "achieved"
 
-        # Verify Ctrl+C safely pauses goal and requests stop on the run.
+        # Verify Ctrl+C safely pauses a running goal and requests stop on the run.
+        created2 = goal_local.create_and_confirm_local_goal(con, tmp_path, "继续梳理漕运史料")
+
         async def interrupted_run(con, cfg, spawner, *, run_id, poll_seconds=2.0, resume=False, progress=None):
             raise KeyboardInterrupt()
 
         monkeypatch.setattr(workflow, "run", interrupted_run)
         goal_local._launch_local_research(
             tmp_path,
-            "梳理清代漕运史料",
+            "继续梳理漕运史料",
             mode="standard",
             budget_cap=10,
             con=con,
-            goal_id=created["id"],
+            goal_id=created2["id"],
             resume_run_id=run_id,
         )
-        paused = goal_local._resolve_target(con, tmp_path, goal_local._workspace_id(tmp_path), created["id"])
+        paused = goal_local._resolve_target(con, tmp_path, goal_local._workspace_id(tmp_path), created2["id"])
         assert paused["status"] == "paused"
         assert runs.get(con, run_id)["status"] in {"stopping", "stopped", "paused", "running", "planning"}
     finally:

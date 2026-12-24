@@ -107,7 +107,7 @@ async def test_chat_mode_survives_pending_and_startup_retry(chat, board, tmp_pat
     if entry in {"picker", "retry"}:
         chat.result["answers"][research._APPROVAL_QUESTION] = label
     chat.fail_start = entry == "retry"
-    raw = "Fixture question" if entry == "direct" else "2" if entry == "pending" else ""
+    raw = "Fixture question" if entry == "direct" else "2" if entry == "pending" else "--config"
     await chat.command(raw, chat.ctx)
     if entry not in {"pending", "direct"}:
         assert [q["question"] for q in chat.questions] == [
@@ -142,7 +142,7 @@ async def test_dismissed_or_invalid_picker_does_not_arm_research(chat, board, ac
     chat.cfg["research_plan_approval"] = True
     chat.result = ({"answers": {research._APPROVAL_QUESTION: "whatever"}}
                    if action == "invalid" else {"action": action})
-    await chat.command("", chat.ctx)
+    await chat.command("--config", chat.ctx)
     assert await chat.part.input({"text": "Ordinary message", "source": "user"}, chat.ctx) == {"action": "continue"}
     assert runs.listing(board) == []
     assert chat.driven == []

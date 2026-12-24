@@ -249,7 +249,7 @@ async def chat(board, tmp_path, monkeypatch):
 
 async def _start(chat, answers):
     chat.result["answers"].update(answers)
-    await chat.command("", chat.ctx)
+    await chat.command("--config", chat.ctx)
     await chat.part.input({"text": "Why did it fail?", "source": "user"}, chat.ctx)
     await asyncio.wait_for(chat.started.wait(), 3)
     await asyncio.sleep(0.05)

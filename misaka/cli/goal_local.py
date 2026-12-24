@@ -5,13 +5,17 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 from misaka.core import goal, goal_rounds
 from misaka.core.platform import tasks
+
+_LOG = logging.getLogger(__name__)
 
 LOCAL_ACTIONS = frozenset({"list", "show", "status", "pause", "resume", "stop"})
 DEFAULT_BUDGET = 10
@@ -44,8 +48,8 @@ def _default_model() -> str:
         model = str(cfg.get("model") or cfg.get("default_model") or "").strip()
         if model:
             return model
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError, TypeError):
+        _LOG.debug("Failed to read default model from config", exc_info=True)
     return "default"
 
 
@@ -55,7 +59,8 @@ def _discover_materials(project_dir: Path) -> list[dict]:
     try:
         from misaka.core.documents import index as corpus
 
-        docs = corpus.list_documents(str(project_dir))
+        list_docs = getattr(corpus, "list_documents", None)
+        docs = list_docs(str(project_dir)) if callable(list_docs) else ()
         for doc in docs or ():
             doc_id = str(doc.get("id") or doc.get("doc_id") or "").strip()
             pages = int(doc.get("pages") or doc.get("page_count") or 1)
@@ -66,8 +71,8 @@ def _discover_materials(project_dir: Path) -> list[dict]:
                     "sourceVersion": ver,
                     "ranges": [{"first": 1, "last": max(1, pages)}],
                 })
-    except Exception:
-        pass
+    except (ImportError, OSError, sqlite3.Error, ValueError, TypeError):
+        _LOG.debug("Failed to discover local indexed materials", exc_info=True)
     if not materials:
         materials.append({
             "sourceId": "workspace",
@@ -127,9 +132,82 @@ def _resolve_target(con, project_dir: Path, wid: str, gid: str | None) -> dict:
 
 def _bind_run_safely(con, goal_id: str, run_id: str, project_dir: Path, fallback: dict) -> dict:
     try:
-        return goal.bind_research_run(con, goal_id, run_id, root=project_dir)
+        if hasattr(goal, "bind_research_run"):
+            return goal.bind_research_run(con, goal_id, run_id, root=project_dir)
     except (ValueError, goal.GoalConflict):
-        return {**fallback, "runIds": [*fallback.get("runIds", ()), run_id]}
+        pass
+    ids = list(fallback.get("runIds") or ())
+    if run_id not in ids:
+        ids.append(run_id)
+    with tasks.write_txn(con):
+        con.execute("UPDATE goal_runs SET run_ids_json=? WHERE id=?", (json.dumps(ids), goal_id))
+    return goal.get_goal(con, goal_id, root=project_dir) or {**fallback, "runIds": ids}
+
+
+def sync_goal_from_research(
+    con: sqlite3.Connection,
+    goal_id: str,
+    run_id: str,
+    *,
+    root: Path,
+    calls_delta: int = 0,
+    next_step: str | None = None,
+    finished_result: dict | None = None,
+) -> dict | None:
+    """Keep local `.misaka/goals.db` budgetSpent, nextStep, and terminal summary in sync with ResearchWorkflow."""
+    row = con.execute(
+        "SELECT id, status, version, budget_cap, budget_spent, next_step FROM goal_runs WHERE id=?",
+        (goal_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    now = int(time.time())
+    budget_cap = int(row["budget_cap"] or 0)
+    spent = int(row["budget_spent"] or 0)
+    if calls_delta > 0:
+        spent = min(budget_cap, spent + int(calls_delta)) if budget_cap > 0 else spent + int(calls_delta)
+    step = (next_step or "").strip() or row["next_step"] or ""
+    old_status = row["status"]
+    status = old_status
+    end_reason = None
+    blocker = None
+    if isinstance(finished_result, dict):
+        reason = str(finished_result.get("reason") or "").strip().lower()
+        final = finished_result.get("final")
+        final_path = str(final.get("path") or "").strip() if isinstance(final, dict) else ""
+        if reason in {"done", "completed"}:
+            spent = max(spent, 1)
+            step = f"已完成终稿：{final_path}" if final_path else "研究已完成"
+            if old_status == "running":
+                status = "achieved"
+                end_reason = "completed"
+        elif reason in {"stopped", "user_stopped"}:
+            if final_path:
+                step = f"已停止（阶段稿：{final_path}）"
+            if old_status == "running":
+                status = "stopped"
+                end_reason = "user_stopped"
+        elif reason == "waiting_input":
+            step = "等待作者澄清或确认"
+            if old_status == "running":
+                status = "paused"
+        elif reason == "failed":
+            step = f"研究异常中断（{final_path}）" if final_path else "研究异常中断，可用 /goal resume 恢复"
+            if old_status == "running":
+                status = "blocked"
+                blocker = "research_failed"
+    next_version = int(row["version"] or 1) + (1 if status != old_status else 0)
+    with tasks.write_txn(con):
+        con.execute(
+            """UPDATE goal_runs
+               SET budget_spent=?, next_step=?, status=?, version=?,
+                   end_reason=COALESCE(?, end_reason),
+                   blocker=COALESCE(?, blocker),
+                   last_progress_at=?, updated_at=?
+               WHERE id=?""",
+            (spent, step, status, next_version, end_reason, blocker, now, now, goal_id),
+        )
+    return goal.get_goal(con, goal_id, root=root)
 
 
 def _print_progress(event: dict) -> None:
@@ -193,6 +271,24 @@ def _launch_local_research(
                 flush=True,
             )
 
+        def _on_progress(event: dict) -> None:
+            _print_progress(event)
+            if goal_id and isinstance(event, dict):
+                step_msg = str(event.get("message") or "").strip()
+                task_count = len(event.get("tasks") or ())
+                delta = task_count if task_count > 0 else (1 if step_msg else 0)
+                try:
+                    sync_goal_from_research(
+                        db_con,
+                        goal_id,
+                        run_id,
+                        root=project_dir,
+                        calls_delta=delta,
+                        next_step=step_msg or None,
+                    )
+                except (OSError, sqlite3.Error, ValueError):
+                    pass
+
         loop_watchdog.configure("research", exit_on_stall=False)
         try:
             out = asyncio.run(
@@ -204,7 +300,7 @@ def _launch_local_research(
                         run_id=run_id,
                         poll_seconds=1.0,
                         resume=bool(resume_run_id),
-                        progress=_print_progress,
+                        progress=_on_progress,
                     )
                 )
             )
@@ -217,6 +313,12 @@ def _launch_local_research(
                     pass
             print(f"\n已安全暂停目标研究 {run_id}。随时可运行 `misaka goal resume` 续跑。", flush=True)
             return run_id
+
+        if goal_id and isinstance(out, dict):
+            try:
+                sync_goal_from_research(db_con, goal_id, run_id, root=project_dir, finished_result=out)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
 
         reason = out.get("reason") if isinstance(out, dict) else ""
         if reason:

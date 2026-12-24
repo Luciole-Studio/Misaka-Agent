@@ -123,7 +123,7 @@ def test_builtin_names_lists_every_bundled_built_in_extension():
     from misaka.extensions import builtin_names
 
     assert set(builtin_names()) == {
-        "llama.cpp", "codemode", "tool-search", "mcp", "coverage", "misaka_lcm", "reading", "vision",
+        "llama.cpp", "codemode", "tool-search", "mcp", "coverage", "goal", "misaka_lcm", "reading", "vision",
         "research_recovery", "windows_repair",
     }
 
