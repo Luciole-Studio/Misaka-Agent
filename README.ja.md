@@ -10,8 +10,8 @@
 <p align="center"><em>現前より大切なのは不在なんだから！ってミサカはミサカはあなたの頭をこつんと叩いてみたり。</em></p>
 
 <p align="center">
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.2"><img alt="Desktop GUI v0.6.2 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.6.2_Pilot-cb3862?style=flat-square"></a>
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.34" src="https://img.shields.io/badge/CLI_Release-v0.19.34-3b2e35?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.0"><img alt="Desktop GUI v0.7.0 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.7.0_Pilot-cb3862?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.35" src="https://img.shields.io/badge/CLI_Release-v0.19.35-3b2e35?style=flat-square"></a>
   <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>
@@ -19,7 +19,7 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · 日本語</p>
 
-**デスクトップアプリ公開トライアル（Windows / Linux / macOS）** · [Misaka Desktop 0.6.2 をダウンロード](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.2) · [クイックスタート（中国語）](docs/desktop/quickstart.md) · [デスクトップと同梱 CLI（中国語）](docs/desktop/release.md)
+**デスクトップアプリ公開トライアル（Windows / Linux / macOS）** · [Misaka Desktop 0.7.0 をダウンロード](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.0) · [クイックスタート（中国語）](docs/desktop/quickstart.md) · [デスクトップと同梱 CLI（中国語）](docs/desktop/release.md)
 
 新しいデスクトップワークベンチ（GUI）をぜひお試しください。Windows x64（`Setup.exe`）、Linux x64（`.deb` / `.AppImage`）、macOS Apple Silicon（`.dmg`）向けのプレリリース版を用意しています。ワークベンチ、同梱の `misaka` CLI、Python 実行環境が一体化されており、既存の CLI データとは独立して動作します。Windows・macOS 版は現在未署名のため初回起動時にシステムの許可が必要です。ご感想は [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues) へお寄せください。
 
@@ -51,7 +51,7 @@ MISAKAでは、コーディネーターの**Last Order**と一緒に問いを分
 
 ### <img src="assets/icons/desktop.svg" width="18" height="18" align="absmiddle" alt=""> 方法 1：デスクトップアプリ（GUI・おすすめ）
 
-[Misaka Desktop 0.6.2 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.2) からお使いの OS 向けインストーラ（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）をダウンロードしてください。ワークベンチと同梱 CLI、Python 実行環境がすべて含まれています。
+[Misaka Desktop 0.7.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.0) からお使いの OS 向けインストーラ（Windows x64 `Setup.exe`、Linux x64 `.deb` / `.AppImage`、macOS Apple Silicon `.dmg`）をダウンロードしてください。ワークベンチと同梱 CLI、Python 実行環境がすべて含まれています。
 
 ### <img src="assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> 方法 2：スタンドアロン CLI
 

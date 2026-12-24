@@ -10,8 +10,8 @@
 <p align="center"><em>More important than presence is absence! says Misaka Misaka, rapping you on the head.</em></p>
 
 <p align="center">
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.2"><img alt="Desktop GUI v0.6.2 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.6.2_Pilot-cb3862?style=flat-square"></a>
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.34" src="https://img.shields.io/badge/CLI_Release-v0.19.34-3b2e35?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.0"><img alt="Desktop GUI v0.7.0 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.7.0_Pilot-cb3862?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.35" src="https://img.shields.io/badge/CLI_Release-v0.19.35-3b2e35?style=flat-square"></a>
   <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>
@@ -19,7 +19,7 @@
 
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
 
-**Desktop GUI Pilot (Windows / Linux / macOS)** · [Download Misaka Desktop 0.6.2](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.2) · [Quick start (Chinese)](docs/desktop/quickstart.md) · [Desktop & bundled CLI](docs/desktop/release.md)
+**Desktop GUI Pilot (Windows / Linux / macOS)** · [Download Misaka Desktop 0.7.0](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.0) · [Quick start (Chinese)](docs/desktop/quickstart.md) · [Desktop & bundled CLI](docs/desktop/release.md)
 
 Try the new Misaka desktop workbench! Pre-release installers are available for Windows x64 (`Setup.exe`), Linux x64 (`.deb` / `.AppImage`), and macOS Apple Silicon (`.dmg`), each bundling the web workbench, a matching `misaka` CLI, and an isolated Python runtime without touching your standalone CLI data. Windows and macOS pilot builds are currently unsigned, so allow them on first launch; feedback is welcome in [Issues](https://github.com/Luciole-Studio/Misaka-Agent/issues).
 
@@ -55,7 +55,7 @@ the final report arrives in your project folder as a research article, every cit
 
 ### <img src="assets/icons/desktop.svg" width="18" height="18" align="absmiddle" alt=""> Option 1: Desktop GUI (recommended)
 
-Download the installer for your platform from [Misaka Desktop 0.6.2 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.6.2) (Windows x64 `Setup.exe`, Linux x64 `.deb` / `.AppImage`, macOS Apple Silicon `.dmg`). Each package includes the desktop workbench, a bundled `misaka` CLI, and the Python runtime. See [gui/README.md](gui/README.md) and [docs/desktop/release.md](docs/desktop/release.md).
+Download the installer for your platform from [Misaka Desktop 0.7.0 (Pilot)](https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.0) (Windows x64 `Setup.exe`, Linux x64 `.deb` / `.AppImage`, macOS Apple Silicon `.dmg`). Each package includes the desktop workbench, a bundled `misaka` CLI, and the Python runtime. See [gui/README.md](gui/README.md) and [docs/desktop/release.md](docs/desktop/release.md).
 
 ### <img src="assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> Option 2: Standalone CLI
 
