@@ -100,7 +100,7 @@ async def test_card_revocation_reaches_provider_payloads(sister, tmp_path, monke
     model = getBuiltinModel("anthropic", "claude-opus-5").model_copy(
         update={"promptCache": {"short": 300, "long": 3600}})
     assert anthropic_messages._getAnthropicCompat(model).supportsMidConvoSystemMessages
-    responses = getBuiltinModel("openai", "gpt-5")
+    responses = getBuiltinModel("openai", "gpt-5.4")
     compat = {**openai_responses._getCompat(responses), "supportsMidConvoSystemMessages": True}
     sent = []
     auth = AuthStorage.inMemory({"anthropic": {"type": "api_key", "key": "offline-test"}})
