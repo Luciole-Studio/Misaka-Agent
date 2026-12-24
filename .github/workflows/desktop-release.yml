@@ -31,11 +31,11 @@ jobs:
       PYTHONUTF8: "1"
       POWERSHELL_TELEMETRY_OPTOUT: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       - name: Reject tag drift and external GUI pin in the monorepo
@@ -58,13 +58,13 @@ jobs:
           $names = @($release.assets | ForEach-Object { $_.name })
           ConvertTo-Json -InputObject $names | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/assets.json"
           python scripts/build_desktop.py --verify-only --target "$env:DESKTOP_TARGET" --gui-dir gui --tag "$env:AGENT_TAG" --existing-assets "$env:RUNNER_TEMP/assets.json"
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.22"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: ${{ steps.pin.outputs.node }}
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: ${{ steps.pin.outputs.pnpm }}
       - uses: ilammy/msvc-dev-cmd@v1

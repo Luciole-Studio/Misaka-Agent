@@ -208,10 +208,7 @@ class KeybindingsManager:
 
     def matches(self, data: str, keybinding: Keybinding) -> bool:
         keys = self.keysById.get(keybinding, [])
-        for key in keys:
-            if matchesKey(data, key):
-                return True
-        return False
+        return any(matchesKey(data, key) for key in keys)
 
     def getKeys(self, keybinding: Keybinding) -> list[KeyId]:
         return [*self.keysById.get(keybinding, [])]

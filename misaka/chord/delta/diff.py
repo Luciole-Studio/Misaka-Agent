@@ -77,10 +77,7 @@ def equalJson(left: Any, right: Any) -> bool:
     if isinstance(left, list):
         if len(left) != len(right):
             return False
-        for index in range(len(left)):
-            if not equalJson(left[index], right[index]):
-                return False
-        return True
+        return all(equalJson(left[index], right[index]) for index in range(len(left)))
     if len(left) != len(right):
         return False
     for key in left:

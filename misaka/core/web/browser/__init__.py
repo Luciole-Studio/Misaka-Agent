@@ -95,12 +95,12 @@ class BrowserManager:
                 result.update(backend='local', routed_from=primary_kind, state_preserved=False,
                               warning='Private destination uses a separate session-owned local browser; cloud state is not copied')
             return result
-        except (asyncio.CancelledError, TimeoutError):
+        except (asyncio.CancelledError, TimeoutError) as exc:
             # A killed CLI waiter does not stop a command inside its daemon.
             # Stop the owned browser/tab before reporting cancellation.
             _, cancelled = await settle(asyncio.create_task(session.close()))
             if cancelled:
-                raise cancelled
+                raise cancelled from exc
             raise
         finally:
             self.active -= 1

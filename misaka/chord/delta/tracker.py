@@ -1529,10 +1529,7 @@ def hasReservedMutation(node: _OverlayNode) -> bool:
 
 
 def hasFoldedAncestor(node: _OverlayNode, folded: set[_OverlayNode]) -> bool:
-    for parent in _ancestors(node):
-        if parent in folded:
-            return True
-    return False
+    return any(parent in folded for parent in _ancestors(node))
 
 
 def hasPlacementAncestor(node: _OverlayNode) -> bool:

@@ -680,7 +680,7 @@ def _place_wrapper(launcher: Path, dest: Path, lines: list[str]) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(launcher, dest)
     dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    dest.with_name(dest.stem + ".wrap").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    dest.with_name(dest.stem + ".wrap").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def _wrap(exec_path: str, args: list[str], env: list[tuple[str, str]], prepend: list[str]) -> list[str]:
@@ -828,7 +828,7 @@ def _install_project(uv: Path, python: Path, *, desktop: bool = False) -> None:
             pin = f"cryptography=={WIN_ARM64_CRYPTOGRAPHY}"
             if pin not in rewritten:
                 raise SystemExit(f"windows-arm64 requirements did not pin {pin}")
-            requirements.write_text(rewritten, encoding="utf-8")
+            requirements.write_text(rewritten, encoding="utf-8", newline="\n")
             print(f"windows-arm64: {pin} wheel and vendored tiktoken win_arm64 wheel", flush=True)
         subprocess.check_call([*dependencies, "-r", str(requirements)], env=env)
         subprocess.check_call([*install, "--no-deps", str(ROOT)], cwd=ROOT, env=env)
@@ -837,7 +837,7 @@ def _install_project(uv: Path, python: Path, *, desktop: bool = False) -> None:
     print("uv export could not use the lock; installing misaka[providers] from the index", flush=True)
     if windows_arch == "arm64":
         constraint = requirements.with_name("windows-arm64-wheels.txt")
-        constraint.write_text(f"cryptography=={WIN_ARM64_CRYPTOGRAPHY}\n", encoding="utf-8")
+        constraint.write_text(f"cryptography=={WIN_ARM64_CRYPTOGRAPHY}\n", encoding="utf-8", newline="\n")
         subprocess.check_call([*dependencies, "-c", str(constraint), ".[providers]"], cwd=ROOT, env=env)
         return
     subprocess.check_call([*install, ".[providers]"], cwd=ROOT, env=env)
@@ -871,7 +871,7 @@ def _write_bundled(
             "",
         )
     )
-    (stage / "BUNDLED.txt").write_text(text, encoding="utf-8")
+    (stage / "BUNDLED.txt").write_text(text, encoding="utf-8", newline="\n")
 
 
 def _smoke(stage: Path, version: str, *, desktop: bool = False) -> None:
@@ -1320,13 +1320,13 @@ def render_distribution(archive_dir: Path, publish_dir: Path) -> None:
         raise SystemExit(f"missing archives for {', '.join(missing)}")
     publish_dir.mkdir(parents=True, exist_ok=True)
     lines = [f"{hashes[name]}  {_archive_filename(version, name)}" for name in TARGETS]
-    (publish_dir / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (publish_dir / "misaka.rb").write_text(render_homebrew(version, hashes), encoding="utf-8")
-    (publish_dir / "NOTES.md").write_text(render_notes(version), encoding="utf-8")
+    (publish_dir / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    (publish_dir / "misaka.rb").write_text(render_homebrew(version, hashes), encoding="utf-8", newline="\n")
+    (publish_dir / "NOTES.md").write_text(render_notes(version), encoding="utf-8", newline="\n")
     winget_root = publish_dir / "winget" / "manifests" / "l" / "Luciole-Studio" / "Misaka" / version
     winget_root.mkdir(parents=True, exist_ok=True)
     for filename, text in render_winget(version, hashes).items():
-        (winget_root / filename).write_text(text, encoding="utf-8")
+        (winget_root / filename).write_text(text, encoding="utf-8", newline="\n")
     print(f"wrote distribution files to {publish_dir}", flush=True)
 
 
@@ -1336,11 +1336,11 @@ def checked_in_distribution() -> None:
     hashes = placeholder_hashes()
     formula = ROOT / "release" / "homebrew" / "misaka.rb"
     formula.parent.mkdir(parents=True, exist_ok=True)
-    formula.write_text(render_homebrew(version, hashes), encoding="utf-8")
+    formula.write_text(render_homebrew(version, hashes), encoding="utf-8", newline="\n")
     winget_root = ROOT / "release" / "winget" / "manifests" / "l" / "Luciole-Studio" / "Misaka" / version
     winget_root.mkdir(parents=True, exist_ok=True)
     for filename, text in render_winget(version, hashes).items():
-        (winget_root / filename).write_text(text, encoding="utf-8")
+        (winget_root / filename).write_text(text, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None) -> int:

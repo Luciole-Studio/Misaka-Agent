@@ -337,7 +337,7 @@ class McpServerConnection:
                     raise
                 await self._dropClient(client)
                 self._markNeedsAuth()
-                raise RuntimeError(signInRequiredMessage(self.entry))
+                raise RuntimeError(signInRequiredMessage(self.entry)) from error
 
     async def reconnect(self) -> None:
         """Connect again with fresh credentials, for example after signing in."""
@@ -385,14 +385,14 @@ class McpServerConnection:
             self._stderrTail = None
             try:
                 return await self._connectOnce()
-            except Exception as error:  # noqa: BLE001 - upstream `catch (error)`: rethrown as the connect failure
+            except Exception as error:  # upstream `catch (error)`: rethrown as the connect failure
                 delay = retries[attempt] if attempt < len(retries) else None
                 if self._closed or delay is None or not isTransientError(error):
-                    raise self._connectFailed(error)
+                    raise self._connectFailed(error) from error
                 with contextlib.suppress(Exception):
                     await raceAbort(asyncio.sleep(delay / 1000), self._shutdown.signal)
                 if self._closed:
-                    raise self._connectFailed(error)
+                    raise self._connectFailed(error) from error
             attempt += 1
 
     async def _connectOnce(self) -> McpClient:

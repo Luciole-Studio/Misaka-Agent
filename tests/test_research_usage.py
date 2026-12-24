@@ -548,7 +548,8 @@ def test_legacy_estimate_does_not_absorb_a_run_that_left_the_window(tmp_path, mo
         a = Path(sessions.role_dir()) / "shared.jsonl"
         b = _session(Path(sessions.role_dir()) / "new.jsonl", {"type": "session", "id": "new-window"})
         ids = {}
-        for now, question in sorted(((1, "Run to report"), (other_started, "Run that leaves"))):
+        for ts, question in sorted(((1, "Run to report"), (other_started, "Run that leaves"))):
+            now = ts
             run_id = runs.create(con, workspace=str(tmp_path), question=question)["id"]
             runs.set_state(con, run_id, root_session=str(a))
             ids[question] = run_id

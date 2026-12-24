@@ -80,7 +80,7 @@ exclude = [
 extend-exclude = ["misaka/core/documents/pageindex/flash", "misaka/core/documents/pageindex/naming.py", "misaka/core/skills/assets", "misaka/core/skills/vendor", "tests/skills_hermes_native", "misaka/extensions/misaka_lcm/vendor", "misaka/extensions/misaka_lcm/native", "tests/hermes_lcm_native", "tests/web/fixtures", "scripts/check-windows-footguns.py"]
 
 [tool.ruff.lint]
-extend-select = ["ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "ASYNC251"]
+extend-select = ["ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "ASYNC251", "B007", "B904", "E721", "SIM110", "W292"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

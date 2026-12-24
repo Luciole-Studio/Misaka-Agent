@@ -91,8 +91,8 @@ def normalize_otp_secret(value: str) -> str:
         try:
             digits = int(qs.get("digits", digits))
             period = int(qs.get("period", period))
-        except ValueError:
-            raise VaultError("otpauth:// digits/period must be integers")
+        except ValueError as exc:
+            raise VaultError("otpauth:// digits/period must be integers") from exc
         algo = qs.get("algorithm", algo).upper().replace("-", "")
         if digits not in (6, 7, 8) or period <= 0 or algo not in _OTP_ALGOS:
             raise VaultError("unsupported otpauth:// parameters (digits 6-8, period > 0, SHA1/SHA256/SHA512)")

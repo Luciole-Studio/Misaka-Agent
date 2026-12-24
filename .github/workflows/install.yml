@@ -148,7 +148,7 @@ jobs:
       VERSION: ${{ needs.select.outputs.version }}
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install and run the bundled commands
         if: runner.os != 'Windows'
         shell: bash

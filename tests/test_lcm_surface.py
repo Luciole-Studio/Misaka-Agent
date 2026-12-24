@@ -558,7 +558,7 @@ async def test_randomized_traffic_keeps_every_promise(tmp_path, seed):
     project = tmp_path / "project"
     addresses = (LO, MOMO, KUROKO, SUB)
     contexts = {address: session(project, address) for address in addresses}
-    for address, ctx in contexts.items():
+    for ctx in contexts.values():
         for index in range(rng.randint(3, 25)):
             say(ctx, fuzz_text(rng), tick=index)
         ce.sync(ctx)

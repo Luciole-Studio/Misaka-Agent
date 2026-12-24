@@ -231,7 +231,7 @@ def _validate(args, allowed, required=()):
             ):
                 raise HTTPException(400, "请提供有限数值。")
         elif key in ("number", "page", "start"):
-            if type(value) != int or not 0 <= value <= 100_000_000:
+            if type(value) is not int or not 0 <= value <= 100_000_000:
                 raise HTTPException(400, "请核对材料编号与页码。")
         elif not isinstance(value, str) or len(value) > (
             24000 if key == "text" else 500

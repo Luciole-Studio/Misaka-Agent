@@ -24,7 +24,7 @@ async def test_input_loop_queues_a_steer_when_a_turn_started_in_between():
         except StopIteration:
             mode._shutdownFuture.set_result(None)
             await asyncio.sleep(0)
-            raise asyncio.CancelledError
+            raise asyncio.CancelledError from None
 
     class Session:
         isStreaming = True
