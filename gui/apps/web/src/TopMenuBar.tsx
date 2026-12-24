@@ -7,6 +7,7 @@ import {
   HelpCircle,
   History,
   Inbox,
+  Keyboard,
   LibraryBig,
   Palette,
   Settings as Cog,
@@ -52,6 +53,7 @@ export interface TopMenuBarProps {
   onOpenTutorial: () => void
   onOpenSettings: () => void
   onOpenTips: () => void
+  onOpenShortcuts?: () => void
 }
 
 export function TopMenuBar({
@@ -88,6 +90,7 @@ export function TopMenuBar({
   onOpenTutorial,
   onOpenSettings,
   onOpenTips,
+  onOpenShortcuts,
 }: TopMenuBarProps) {
   return (
     <AppBar
@@ -99,7 +102,7 @@ export function TopMenuBar({
       forward={onForward}
     >
       <Menu label={tr('文件')}>
-        <button onClick={onNewSession}>
+        <button onClick={onNewSession} title="Ctrl/⌘ + Shift + N">
           <SquarePen />
           {tr('新对话')}
         </button>
@@ -111,7 +114,7 @@ export function TopMenuBar({
           <FilePlus2 />
           {tr('导入材料')}
         </button>
-        <button onClick={onOpenLibrary}>
+        <button onClick={onOpenLibrary} title="Ctrl/⌘ + O">
           <LibraryBig />
           {tr('材料库')}
         </button>
@@ -124,7 +127,7 @@ export function TopMenuBar({
       </Menu>
       <Menu label={tr('研究')}>
         {canGoals && (
-          <button onClick={onOpenGoals}>
+          <button onClick={onOpenGoals} title="Ctrl/⌘ + G">
             <Target />
             {tr('持续目标')}
           </button>
@@ -153,7 +156,7 @@ export function TopMenuBar({
           <Palette />
           {tr('外观与主题')}
         </button>
-        <button onClick={onToggleSidebar}>
+        <button onClick={onToggleSidebar} title="Ctrl/⌘ + B">
           <SlidersHorizontal />
           {tr('切换侧栏')}
         </button>
@@ -174,7 +177,7 @@ export function TopMenuBar({
         {canMarket && <button onClick={onOpenMarket}>{tr('插件市场')}</button>}
         {canDrafts && <button onClick={onOpenManage}>{tr('项目与待办')}</button>}
         {supportsDesk && <button onClick={onOpenTutorial}>{tr('互动教程')}</button>}
-        <button onClick={onOpenSettings}>
+        <button onClick={onOpenSettings} title="Ctrl/⌘ + ,">
           <Cog />
           {tr('模型设置')}
         </button>
@@ -182,6 +185,12 @@ export function TopMenuBar({
           <Palette />
           {tr('外观与主题')}
         </button>
+        {onOpenShortcuts && (
+          <button onClick={onOpenShortcuts} title="Ctrl/⌘ + ?">
+            <Keyboard />
+            {tr('快捷键速查')}
+          </button>
+        )}
         <button onClick={onOpenTips}>
           <HelpCircle />
           {tr('使用指南')}

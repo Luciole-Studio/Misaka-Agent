@@ -114,6 +114,7 @@ import { ChatTranscript } from './ChatTranscript'
 import { useAppShortcuts } from './useAppShortcuts'
 import { ConfirmSendModal } from './ConfirmSendModal'
 import { ChatComposer } from './ChatComposer'
+import { ShortcutsModal } from './ShortcutsModal'
 
 type Modal =
   | 'goals'
@@ -135,6 +136,7 @@ type Modal =
   | 'pair'
   | 'inbox'
   | 'confirm'
+  | 'shortcuts'
   | 'tips'
   | 'demo'
   | 'projects'
@@ -836,6 +838,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     },
     onOpenSettings: settings,
     onToggleSidebar: () => sidebar(),
+    onOpenShortcuts: () => show('shortcuts'),
   })
   useEffect(() => {
     if (!w || demo) {
@@ -1775,6 +1778,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         onOpenTutorial={tutorial}
         onOpenSettings={settings}
         onOpenTips={() => show('tips')}
+        onOpenShortcuts={() => show('shortcuts')}
       />
       {nav && <button className="shade" aria-label={tr('收起导航')} onClick={() => setNav(false)} />}
       <SideNav
@@ -2056,6 +2060,15 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
                   onNoticeError={noticeError}
                   onRetryLast={() => void resendLastUserTurn()}
                   onRegenerateLast={() => void resendLastUserTurn()}
+                  onReuseQuestion={
+                    !awaitingReceipt && !busy && !uploading && !resume && live && (!onSession || !!active)
+                      ? (question) => {
+                          if (!text.trim()) setText(question)
+                          else if (text.trim() !== question.trim()) setText(text.trimEnd() + '\n\n' + question)
+                          focusComposer()
+                        }
+                      : undefined
+                  }
                   canGoals={caps('goals')}
                   onOpenSettings={settings}
                   onOpenGoals={() => {
@@ -2551,6 +2564,9 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             </div>
           )}
         </Dialog>
+      )}
+      {modal === 'shortcuts' && (
+        <ShortcutsModal canGoals={caps('goals')} demo={demo} onClose={close} />
       )}
       {modal === 'tips' && (
         <Dialog title={tr('使用指南')} close={close}>

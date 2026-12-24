@@ -1,5 +1,16 @@
-import type { ReactNode, RefObject } from 'react'
-import { ArrowRight, Clipboard, Compass, FileText, Pause, Play, RotateCcw, UserRound } from 'lucide-react'
+import { useEffect, useState, type ReactNode, type RefObject } from 'react'
+import {
+  ArrowDown,
+  ArrowRight,
+  Clipboard,
+  Compass,
+  CornerUpLeft,
+  FileText,
+  Pause,
+  Play,
+  RotateCcw,
+  UserRound,
+} from 'lucide-react'
 import type { ContextUsage, Interaction, Material, Message, Session } from './api'
 import { err, friendlyError, paths, refresh } from './api'
 import { MisakaLogo } from './community/MisakaLogo'
@@ -33,6 +44,7 @@ export interface ChatTranscriptProps {
   onNoticeError: (e: unknown) => void
   onRetryLast?: () => void
   onRegenerateLast?: () => void
+  onReuseQuestion?: (text: string) => void
   canGoals?: boolean
   onOpenSettings?: () => void
   onOpenGoals?: () => void
@@ -66,6 +78,7 @@ export function ChatTranscript({
   onNoticeError,
   onRetryLast,
   onRegenerateLast,
+  onReuseQuestion,
   canGoals = false,
   onOpenSettings,
   onOpenGoals,
@@ -74,6 +87,29 @@ export function ChatTranscript({
   onConfirmResume,
   sampleId,
 }: ChatTranscriptProps) {
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
+  useEffect(() => {
+    setShowScrollBottom(false)
+  }, [focusedId, sampleIndex, inExample, multi])
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowScrollBottom(distance > 160)
+  }
+
+  const scrollToBottom = () => {
+    const el = scrollRef.current
+    if (!el) return
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
+    setShowScrollBottom(false)
+  }
+
   const hasUserMessage = messages.some((m) => m.role === 'user' && m.text.trim())
   const lastAssistantIndex = (() => {
     for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
@@ -88,6 +124,7 @@ export function ChatTranscript({
       role={multi ? 'region' : undefined}
       aria-label={multi ? tr('多窗对照') : undefined}
       ref={scrollRef}
+      onScroll={handleScroll}
     >
       <article className={multi ? 'tile analysis prose' : 'prose'}>
         {inExample && (
@@ -113,6 +150,17 @@ export function ChatTranscript({
                   {docs.find((x) => x.id === d)?.name || tr('材料')}
                 </button>
               ))}
+              {!inExample && !posting && onReuseQuestion && m.text.trim() && (
+                <button
+                  type="button"
+                  className="message-branch"
+                  aria-label={tr('回填提问')}
+                  onClick={() => onReuseQuestion(m.text)}
+                >
+                  <CornerUpLeft />
+                  {tr('回填提问')}
+                </button>
+              )}
               {renderBranchAction(m, i)}
             </div>
           ) : (
@@ -244,6 +292,17 @@ export function ChatTranscript({
           </div>
         )}
       </article>
+      {showScrollBottom && !multi && (
+        <button
+          type="button"
+          className="scroll-bottom-btn"
+          aria-label={tr('回到底部')}
+          onClick={scrollToBottom}
+        >
+          <ArrowDown size={14} />
+          {tr('回到底部')}
+        </button>
+      )}
       {multi &&
         inExample &&
         examples[sampleIndex].docs.map((d, i) => (

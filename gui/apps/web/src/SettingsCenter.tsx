@@ -157,6 +157,24 @@ function Usage({ wid }: { wid: string }) {
   )
 }
 
+export function formatDoctorSummary(
+  report: import('./api').DoctorReport,
+  meta: { desktop: boolean; availableProviders: number; modelReady: boolean },
+): string {
+  const lines = [
+    `### Misaka Diagnostics Summary (v${report.version || 'unknown'})`,
+    `- Environment: ${meta.desktop ? 'Desktop' : 'Web'} (${report.platform || 'unknown'}, Python ${report.python || 'unknown'}) | Providers: ${meta.availableProviders} | Model ready: ${meta.modelReady ? 'yes' : 'no'}`,
+    `- Checks: ${report.counts.ok} ok, ${report.counts.warn} warn, ${report.counts.fail} fail`,
+    '',
+  ]
+  for (const c of report.checks) {
+    const tag = c.status === 'ok' ? 'OK' : c.status === 'warn' ? 'WARN' : 'FAIL'
+    const fix = c.fix ? ` (Hint: ${c.fix})` : ''
+    lines.push(`- [${tag}] ${c.id} (${c.label}): ${c.summary}${fix}`)
+  }
+  return lines.join('\n')
+}
+
 function DataTools({ setup, reload }: { setup: Setup; reload: () => Promise<void> }) {
   const [result, show] = useState('')
   const [doctorBusy, setDoctorBusy] = useState(false)
@@ -264,6 +282,28 @@ function DataTools({ setup, reload }: { setup: Setup; reload: () => Promise<void
         >
           {tr('复制诊断')}
         </button>
+        {doctorReport && (
+          <button
+            className="text-btn"
+            onClick={() => {
+              const summary = formatDoctorSummary(doctorReport, {
+                desktop: !!desktop,
+                availableProviders: setup.providers.length,
+                modelReady: setup.configured,
+              })
+              if (!navigator.clipboard?.writeText) {
+                show(tr('暂时无法复制，请手动选择上方结果。'))
+                return
+              }
+              void navigator.clipboard.writeText(summary).then(
+                () => show(tr('已复制环境自检摘要。')),
+                () => show(tr('暂时无法复制，请手动选择上方结果。')),
+              )
+            }}
+          >
+            {tr('复制自检摘要')}
+          </button>
+        )}
       </div>
       {doctorReport && (
         <ul className="hint" aria-label={tr('一键环境自检')}>

@@ -1397,3 +1397,66 @@ dialog {
   white-space: nowrap;
   font-size: 0.82rem;
 }
+.scroll-bottom-btn {
+  position: sticky;
+  bottom: 12px;
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  margin: 0 auto;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-0);
+  color: var(--text-main);
+  font-size: 0.85rem;
+  box-shadow: 0 4px 14px var(--shade);
+  z-index: 5;
+}
+.scroll-bottom-btn:hover {
+  border-color: var(--border-accent);
+}
+.shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 16px;
+}
+.shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts-row dt {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 0.92rem;
+}
+.shortcuts-row dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.shortcuts-row kbd {
+  display: inline-block;
+  min-width: 24px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-main);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  text-align: center;
+}
+.shortcuts-plus {
+  color: var(--muted);
+  margin: 0 2px;
+  font-size: 0.8rem;
+}

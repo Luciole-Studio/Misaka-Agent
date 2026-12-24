@@ -11,6 +11,7 @@ export interface AppShortcutsOptions {
   onOpenGoals: () => void
   onOpenSettings: () => void
   onToggleSidebar: () => void
+  onOpenShortcuts?: () => void
 }
 
 export function useAppShortcuts(options: AppShortcutsOptions) {
@@ -53,6 +54,10 @@ export function useAppShortcuts(options: AppShortcutsOptions) {
           e.preventDefault()
           composer.focus()
         }
+      }
+      if ((e.key === '?' || (e.shiftKey && e.key === '/')) && o.onOpenShortcuts) {
+        e.preventDefault()
+        o.onOpenShortcuts()
       }
     }
     window.addEventListener('keydown', onKeyDown)
