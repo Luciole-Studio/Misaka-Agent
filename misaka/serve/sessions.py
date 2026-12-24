@@ -78,7 +78,9 @@ class Turn:
             return []
         if self.owner is None:
             return ["abort"]
-        return ["abort", "resume" if self.paused else "pause"]
+        if self.paused:
+            return ["abort", "resume"]
+        return ["abort", "pause", "steer"]
 
 
 class Sessions:
@@ -345,13 +347,18 @@ class Sessions:
                 self.inbox.cancel(turn.sid)
                 self._changed(turn)
             if turn.owner:
-                operation = "abort_current" if aborting else command.action
-                await session_control.request(turn.owner, operation, turnId=turn.command.requestId)
+                if command.action == "steer":
+                    await session_control.request(
+                        turn.owner, "input", turnId=turn.command.requestId, text=command.text
+                    )
+                else:
+                    operation = "abort_current" if aborting else command.action
+                    await session_control.request(turn.owner, operation, turnId=turn.command.requestId)
             if aborting:
                 # The receipt stays accepted until the running worker has exited,
                 # including cancellation while it is still preparing the session.
                 turn.abort_id = command.requestId
-            else:
+            elif command.action in {"pause", "resume"}:
                 turn.paused = command.action == "pause"
             status, error = "completed", ""
         except (ValueError, OSError, TimeoutError, KeyError):

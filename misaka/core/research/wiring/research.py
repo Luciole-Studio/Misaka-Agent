@@ -889,6 +889,18 @@ class ResearchPart:
             except (ValueError, RuntimeError) as error:
                 ctx.ui.notify(str(error), "error")
 
+        def _sync_goal_footer(ctx, target):
+            set_status = getattr(getattr(ctx, "ui", None), "setStatus", None)
+            if not callable(set_status):
+                return
+            if not target or target.get("status") not in {"running", "paused", "waiting_decision", "blocked"}:
+                set_status("goal", None)
+                return
+            obj = str(target.get("objective") or "").strip().replace("\n", " ")
+            title = obj[:26] + ("…" if len(obj) > 26 else "")
+            badge = {"running": "●", "paused": "⏸", "waiting_decision": "?", "blocked": "!"}.get(target["status"], "●")
+            set_status("goal", f"{badge} 目标: {title} ({target.get('budgetSpent', 0)}/{target.get('budgetCap', 0)})")
+
         async def local_goal_handler(raw, ctx):
             from pathlib import Path
             from misaka.cli import goal_local
@@ -910,6 +922,7 @@ class ResearchPart:
                 if cmd in {"show", "status"}:
                     gid = parts[1] if len(parts) > 1 else None
                     target = goal_local._resolve_target(gcon, root, wid, gid)
+                    _sync_goal_footer(ctx, target)
                     lines = [goal_local._describe_local(target)]
                     run_ids = target.get("runIds") or []
                     if run_ids:
@@ -926,6 +939,7 @@ class ResearchPart:
                         if cmd == "pause"
                         else goal_core.stop_goal(gcon, target["id"], root=root, reason="user_stopped")
                     )
+                    _sync_goal_footer(ctx, updated)
                     run_ids = updated.get("runIds") or []
                     if run_ids:
                         active_run = _find_run(con, run_ids[-1], workspace, active=True)
@@ -939,6 +953,7 @@ class ResearchPart:
                     gid = parts[1] if len(parts) > 1 else None
                     target = goal_local._resolve_target(gcon, root, wid, gid)
                     updated = goal_core.resume_goal(gcon, target["id"], root=root)
+                    _sync_goal_footer(ctx, updated)
                     run_ids = updated.get("runIds") or []
                     if run_ids:
                         rid, task = resume_driver(
@@ -982,6 +997,7 @@ class ResearchPart:
                     origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
                 ))
                 goal_local._bind_run_safely(gcon, confirmed["id"], str(run["id"]), root, confirmed)
+                _sync_goal_footer(ctx, confirmed)
                 self.session.moments.send_message(
                     {"customType": "research-discipline", "display": True,
                      "content": f"持续目标 {confirmed['id']} 已启动（研究 {run['id']}），当前按范围内自动执行推进。",
@@ -1031,11 +1047,27 @@ class ResearchPart:
         self._cleanup = cleanup
         self.panel_reopen = None
         self._launch = launch
+        self._sync_goal_footer = _sync_goal_footer
 
     def attach(self, session):
         self.session = session
 
     async def session_start(self, event, ctx):
+        try:
+            from pathlib import Path
+            from misaka.cli import goal_local
+            from misaka.core import goal as goal_core
+
+            root = Path(_workspace(ctx)).resolve()
+            if (root / ".misaka" / "goals.db").exists():
+                gcon = goal_local.connect(root)
+                try:
+                    current = goal_core.current_goal(gcon, goal_local._workspace_id(root), root=root)
+                    self._sync_goal_footer(ctx, current)
+                finally:
+                    gcon.close()
+        except Exception:  # noqa: BLE001
+            pass
         pending = self._settle_orphans(ctx)
         ticket, self.panel_reopen = self.panel_reopen, None
         if ticket:

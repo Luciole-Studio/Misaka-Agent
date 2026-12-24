@@ -5219,4 +5219,37 @@ export const dictionary: Record<string, [string, string]> = {
     'Persistent goal started and running automatically within scope.',
     '継続目標を開始しました。範囲内で自動実行中です。',
   ],
+  当前持续目标: ['Active persistent goal', '進行中の継続目標'],
+  继续目标: ['Resume goal', '目標を再開'],
+  查看详情: ['Details', '詳細を見る'],
+  '已将插话内容送入当前轮次。': [
+    'Steering note sent into the active turn.',
+    '現在のターンに割り込み指示を送信しました。',
+  ],
+  '输入补充或纠偏内容：回车排到下一条自动发送，或点“直接插话”立即介入…': [
+    'Type a follow-up or course correction: press Enter to auto-send next, or click "Steer now" to intervene…',
+    '補足や軌道修正を入力：Enter で次の送信予約、または「今すぐ割り込む」で即座に介入…',
+  ],
+  '先写下一条，回车后将在本轮回答结束时自动发送…': [
+    'Draft the next message; press Enter to auto-send once this reply finishes…',
+    '次のメッセージを入力：Enter でこの応答の終了後に自動送信されます…',
+  ],
+  '已排队 · 回答结束后自动发送': [
+    'Queued · sends automatically when reply finishes',
+    '予約済み · 応答終了後に自動送信',
+  ],
+  '本机待发 · 可随时发送或移除': [
+    'Ready locally · send or remove anytime',
+    'ローカル待機中 · いつでも送信・削除可能',
+  ],
+  '可直接插话介入当前轮次，或排到下一条自动发送': [
+    'Steer the active turn immediately, or queue to auto-send next',
+    '現在のターンに直接割り込むか、次の自動送信に予約できます',
+  ],
+  '排到下一条后，将在回答结束时自动发送': [
+    'Queued messages send automatically once this reply finishes',
+    '予約したメッセージはこの応答の終了後に自動送信されます',
+  ],
+  直接插话: ['Steer now', '今すぐ割り込む'],
+  待决策: ['Waiting for decision', '判断待ち'],
 }

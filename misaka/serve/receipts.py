@@ -23,7 +23,7 @@ from misaka.serve.generation import Settings
 class SessionCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     requestId: Identifier
-    action: Literal["input", "extract", "pause", "resume", "abort"]
+    action: Literal["input", "extract", "pause", "resume", "abort", "steer"]
     ownerInstanceId: Identifier
     revision: int = Field(ge=0)
     text: str = Field(default="", max_length=32000)
@@ -54,6 +54,11 @@ class SessionCommand(BaseModel):
                 raise ValueError("Missing text or materials")
             if len(set(self.sourceIds)) != len(self.sourceIds):
                 raise ValueError("Duplicate material")
+        elif self.action == "steer":
+            if not self.text.strip():
+                raise ValueError("Missing text")
+            if self.sourceIds:
+                raise ValueError("Unexpected payload")
         elif self.text or self.sourceIds:
             raise ValueError("Unexpected payload")
         return self

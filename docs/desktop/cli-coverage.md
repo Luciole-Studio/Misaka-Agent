@@ -195,6 +195,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | research | `--choice=deep,finish`、`--depth`、`--desk`、`--diagnostics`、`--followups`、`--from-run`、`--json`、`--limits`、`--max-nodes`、`--mode=standard,deep`、`--node`、`--parallel`、`--request-id`、`--resume`、`--revisions`、`--runner-key`、`--sister-parallel`、`--stop`、`--tell`、`--to` |
 | research --desk | `--auto-plan`、`--deep`、`--desk`、`--json`、`--native`、`--request-id`、`--resume`、`--stop` |
 | serve | `--desktop`、`--host=127.0.0.1`、`--port`、`--ui-dir` |
+| setup | `--full` |
 | skills | `--as`、`--bundled-dir`、`--category`、`--consolidate`、`--dir`、`--dry-run`、`--expected-digest`、`--force`、`--optional-dir`、`--repo`、`--restore`、`--source` |
 | task | `--body`、`--body-file`、`--delete`、`--model`、`--needs`、`--priority`、`--reviewer`、`--to` |
 | trace analyze | `--by=card,phase,context`、`--csv`、`--json` |
