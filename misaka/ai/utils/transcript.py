@@ -142,9 +142,20 @@ def toToolDeclaration(tool: Any) -> Tool:
     )
 
 
+def _canonical_json(value: Any) -> Any:
+    """Recursively sort mapping keys while strictly preserving list order and scalar semantics."""
+    if isinstance(value, dict):
+        return {k: _canonical_json(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_canonical_json(item) for item in value]
+    return value
+
+
 def declarationsEqual(left: Any, right: Any) -> bool:
-    """Compare the JSON interface without changing the provider's actual object order."""
-    return _serialize(toToolDeclaration(left)) == _serialize(toToolDeclaration(right))
+    """Compare the JSON interface deterministically without altering list order or runtime payloads."""
+    left_norm = jsonStringify(_canonical_json(jsonParse(_serialize(toToolDeclaration(left)))))
+    right_norm = jsonStringify(_canonical_json(jsonParse(_serialize(toToolDeclaration(right)))))
+    return left_norm == right_norm
 
 
 @dataclass(slots=True)

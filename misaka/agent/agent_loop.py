@@ -538,6 +538,22 @@ async def _streamAssistantResponse(
         )
     )
 
+    try:
+        from misaka.core.prefix_attribution import observe_context_prefix
+
+        scope_key = str(getattr(config, "sessionId", None) or id(context))
+        model_key = f"{getattr(config.model, 'provider', '')}/{getattr(config.model, 'id', '')}"
+        diff = observe_context_prefix(scope_key, model_key, llmContext, request_id=request_id)
+        context_event(
+            "context_prefix_diff",
+            status=diff.kind,
+            reason=diff.first_changed_section,
+            previous_request_id=diff.previous_request_id,
+            counts=diff.as_counts(),
+        )
+    except Exception:  # noqa: BLE001 - observation must never affect model requests
+        pass
+
     # Resolve API key (important for expiring tokens)
     resolvedApiKey = (
         await maybe_await(config.getApiKey(config.model.provider)) if config.getApiKey else None

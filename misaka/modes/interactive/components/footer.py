@@ -215,6 +215,15 @@ class FooterComponent:
             statsParts.append(f"W{formatTokens(usageTotals.cacheWrite)}")
         if (usageTotals.cacheRead > 0 or usageTotals.cacheWrite > 0) and latestCacheHitRate is not None:
             statsParts.append(f"CH{toFixed(latestCacheHitRate, 1)}%")
+        try:
+            from misaka.core.prefix_attribution import latest_prefix_diff
+
+            sid = str(self.session.sessionManager.getSessionId() or "")
+            diff = latest_prefix_diff(sid) if sid else None
+            if diff is not None and diff.kind not in {"first_request", "append_only"}:
+                statsParts.append(theme.fg("warning", f"Δ{diff.kind}"))
+        except Exception:  # noqa: BLE001
+            pass
 
         # Kimi Coding is subscription-backed despite using API-key authentication.
         usingSubscription = (

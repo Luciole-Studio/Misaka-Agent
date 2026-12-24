@@ -5252,4 +5252,5 @@ export const dictionary: Record<string, [string, string]> = {
   ],
   直接插话: ['Steer now', '今すぐ割り込む'],
   待决策: ['Waiting for decision', '判断待ち'],
+  '缓存命中 {rate}%': ['Cache hit {rate}%', 'キャッシュヒット {rate}%'],
 }
