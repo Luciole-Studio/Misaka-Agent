@@ -1665,7 +1665,7 @@ def format_rename_popup(title, editor, rect):
     total = sum(_wcwidth(t) for t in labels) + 2 * (len(labels) - 1)
     x, y = inner_x + max(0, (inner_w - total) // 2), 4
     hits = []
-    for (hint, label, action), text in zip(buttons, labels):
+    for (_hint, _label, action), text in zip(buttons, labels):
         if action == "save":
             canvas.put(x, y, text, fg=hui.panel_contrast_fg(), bg=hui.ACCENT, bold=True, clip=inner_x + inner_w)
         else:

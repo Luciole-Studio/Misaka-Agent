@@ -21,20 +21,20 @@ jobs:
       PYTHONUTF8: '1'
       MISAKA_TELEMETRY: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.22"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24.24.0"
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: "11.25.0"
       - name: Install locked dependencies
@@ -70,7 +70,7 @@ jobs:
           # which blocks FUSE-mounted AppImage Chromium namespace sandboxes (SUID is unavailable on FUSE).
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           xvfb-run -a ./Misaka-Desktop-*-linux-x64.AppImage --misaka-verify-install
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: desktop-linux-x64-awaiting-signature
           if-no-files-found: error

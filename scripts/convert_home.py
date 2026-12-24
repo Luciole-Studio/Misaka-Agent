@@ -258,7 +258,7 @@ def rewrite_paths(root: Path, *, apply: bool) -> tuple[int, int]:
                 if not mode & 0o200:
                     path.chmod(mode | 0o200)
                 try:
-                    path.write_text(rewritten, encoding="utf-8")
+                    path.write_text(rewritten, encoding="utf-8", newline="\n")
                 finally:
                     if not mode & 0o200:
                         path.chmod(mode)
@@ -298,7 +298,7 @@ def refresh_readmes(root: Path, *, apply: bool) -> list[Path]:
             pass
         touched.append(path)
         if apply:
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
     return touched
 
 
@@ -318,7 +318,7 @@ def _merge_into_settings(settings_path: Path, key: str, value) -> None:
         return
     document[key] = value
     settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings_path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    settings_path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
 
 def _split_web(document: dict) -> tuple[dict, dict]:

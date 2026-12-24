@@ -73,7 +73,7 @@ async def _transient(primary, task):
                 if not policy._should_retry_same_provider(task, retry_error, ''):
                     raise
                 last_error = retry_error
-        raise last_error
+        raise last_error from None
 
 
 async def recover(primary, *, task, base_url, temperature, max_tokens, extra_body=None,
@@ -171,4 +171,4 @@ async def _recover_provider(primary, *, task, base_url, temperature, max_tokens,
             response = await fallback(remaining_error)
             if response is not None:
                 return response
-        raise remaining_error
+        raise remaining_error from None

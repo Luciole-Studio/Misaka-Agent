@@ -186,7 +186,7 @@ def scan(facets):
         lines += section("All facets together", "all", 0, ALL_GROUPS, together) + [""]
     if len(facets) > 2:
         lines.append("## Pairs")
-        for (kind, pair, group), (data, _error) in results.items():
+        for (kind, pair, _group), (data, _error) in results.items():
             if kind == "pair":
                 i, j = pair
                 lines.append(f"{facets[i][0]} × {facets[j][0]}: "

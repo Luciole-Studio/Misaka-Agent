@@ -184,7 +184,7 @@ async def beginReload(
         host.reloadEnded()
         if not isRejection(error):
             raise
-        raise reloadError(error)
+        raise reloadError(error) from error
 
 
 def endReload(host: HostImpl) -> None:
@@ -271,7 +271,7 @@ class Reload:
             await self.rollback()
             if not isRejection(error):
                 raise
-            raise reloadError(error)
+            raise reloadError(error) from error
 
     def summary(self) -> ReloadReport:
         """What a successful prepare will commit (a child sends it with its vote)."""
@@ -638,9 +638,9 @@ class Reload:
                 return report
 
             return holdPublications(step)
-        except Exception as error:  # noqa: BLE001 - a failed install fails the host
+        except Exception as error:  # a failed install fails the host
             self.host.fail(error)
-            raise reloadError(error)
+            raise reloadError(error) from error
 
     def _publish(self) -> ReloadReport:
         host = self.host

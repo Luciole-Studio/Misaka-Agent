@@ -597,7 +597,7 @@ async def awaitReady(ref: RefCore, signals: Sequence[AbortSignal], ms: float) ->
         ref.release()
         reason = linked.signal.reason
         if isRejection(error) and isinstance(reason, ChordError) and reason.reason == "ready_timeout":
-            raise reason
+            raise reason from error
         raise
     finally:
         clearTimeout(timer)
@@ -1242,7 +1242,7 @@ class ObjectImpl:
                     ref.gone(error)
                 if not isRejection(cause):
                     raise
-                raise error
+                raise error from cause
             for ref in list(self.refs):
                 ref.live()
             self._maybeIdle()

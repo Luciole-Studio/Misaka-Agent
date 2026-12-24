@@ -442,7 +442,7 @@ def test_zotero_authorization_and_wire_shapes(api, monkeypatch):
     assert not seen
     c.post(path, json={"action": "cancel", "id": op["id"], "digest": op["digest"]})
     assert not seen
-    for i in range(2):
+    for _ in range(2):
         op = c.post(path, json=draft).json()
         submit = c.post(
             path, json={"action": "confirm", "id": op["id"], "digest": op["digest"]}

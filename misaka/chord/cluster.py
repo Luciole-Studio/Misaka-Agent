@@ -114,9 +114,9 @@ async def runClusterReload(host: HostImpl, plugins: Sequence[PluginRef], options
             )
             try:
                 report = await vote
-            except Exception as error:  # noqa: BLE001 - every refusal names its child
+            except Exception as error:  # every refusal names its child
                 cause = reloadError(error)
-                raise ChordError(cause.code, f"{name}: {cause.message}", {"cause": cause, "reason": cause.reason})
+                raise ChordError(cause.code, f"{name}: {cause.message}", {"cause": cause, "reason": cause.reason}) from error
             return name, report
 
         local = [False]

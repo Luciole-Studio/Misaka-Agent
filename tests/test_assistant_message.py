@@ -116,7 +116,7 @@ def test_empty_failure_diagnostic_omits_implicit_context_and_preserves_whitespac
         try:
             raise ConnectionResetError("reset by peer")
         except ConnectionResetError:
-            raise RuntimeError("")
+            raise RuntimeError("")  # noqa: B904 - intentionally tests implicit exception context
     except RuntimeError as outer:
         recordEmptyProviderFailureDiagnostic(message, outer)
 

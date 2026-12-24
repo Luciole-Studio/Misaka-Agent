@@ -162,7 +162,7 @@ def test_edit_and_write_send_an_office_package_to_the_office_tool():
     directory = tempfile.mkdtemp()
 
     async def run():
-        for factory, tool, params in (
+        for factory, _tool, params in (
             (createWriteToolDefinition, "write", {"path": "r.docx", "content": "x"}),
             (createEditToolDefinition, "edit",
              {"path": "r.docx", "edits": [{"oldText": "a", "newText": "b"}]}),

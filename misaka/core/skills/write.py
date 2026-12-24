@@ -190,7 +190,7 @@ def _remove_tree(path):
     if path.is_symlink() or path.is_file():
         path.unlink()
     elif path.is_dir():
-        for root, dirs, _files in os.walk(path):
+        for root, _dirs, _files in os.walk(path):
             if not Path(root).is_symlink():
                 os.chmod(root, stat.S_IMODE(os.stat(root).st_mode) | 0o700)
         shutil.rmtree(path)

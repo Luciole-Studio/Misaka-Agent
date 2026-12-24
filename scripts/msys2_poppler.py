@@ -78,7 +78,7 @@ def stage(dest: Path, cache: Path) -> str:
             version = package["version"]
     if not version:
         raise SystemExit("MSYS2 poppler package was not in the dependency closure")
-    (dest / "VERSION").write_text(version + "\n", encoding="utf-8")
+    (dest / "VERSION").write_text(version + "\n", encoding="utf-8", newline="\n")
     return version
 
 
