@@ -7,10 +7,17 @@ function count(n: number | null) {
 
 export function UsageDetails({ usage }: { usage?: StudyUsage }) {
   if (!usage) return null
+  const promptTotal = (usage.input ?? 0) + (usage.cacheRead ?? 0)
+  const cacheRate =
+    promptTotal > 0 && (usage.cacheRead ?? 0) > 0
+      ? ((usage.cacheRead! / promptTotal) * 100).toFixed(1)
+      : null
   return (
     <details className="desk-caption study-usage">
       <summary>
         {tr('已确认用量')} {count(usage.total)} tokens
+        {cacheRate && <> · {tr('缓存命中 {rate}%').replace('{rate}', cacheRate)}</>}
+        {usage.estimatedCostUsd != null && <> · USD {Number(usage.estimatedCostUsd.toPrecision(4))}</>}
         {usage.unknown > 0 && <> · {tr('用量未知 {count} 次').replace('{count}', count(usage.unknown))}</>}
         {usage.inFlight > 0 && <> · {tr('在途 {count} 次').replace('{count}', count(usage.inFlight))}</>}
       </summary>

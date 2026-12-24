@@ -199,7 +199,8 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | skills | `--as`、`--bundled-dir`、`--category`、`--consolidate`、`--dir`、`--dry-run`、`--expected-digest`、`--force`、`--optional-dir`、`--repo`、`--restore`、`--source` |
 | task | `--body`、`--body-file`、`--delete`、`--model`、`--needs`、`--priority`、`--reviewer`、`--to` |
 | trace analyze | `--by=card,phase,context`、`--csv`、`--json` |
-| trace show | `--json` |
+| trace last | `--prefix` |
+| trace show | `--json`、`--prefix` |
 | uninstall | `--data`、`--dry-run`、`--full`、`--yes` |
 | update | `--apply` |
 | usage | `--limit`、`--run` |

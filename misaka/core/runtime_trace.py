@@ -83,6 +83,7 @@ _ALWAYS_OBSERVED = {
     "context_retrieval",
     "context_citations",
     "context_lcm_result",
+    "context_prefix_diff",
 }
 _CITATION = re.compile(r"\[(lcm:\d+:\d+-\d+|\d+:\d+)\]")
 

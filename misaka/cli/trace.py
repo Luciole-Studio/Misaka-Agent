@@ -28,13 +28,15 @@ def parser_options(parser):
     show = commands.add_parser("show", help="Show one recorded run or session")
     show.add_argument("run_id")
     show.add_argument("--json", action="store_true")
+    show.add_argument("--prefix", action="store_true", help="Show per-request prefix diff attribution summary")
     analysis = commands.add_parser("analyze", help="Group confirmed usage and request changes")
     analysis.add_argument("run_id")
     analysis.add_argument("--by", choices=("card", "phase", "context"), default="context")
     output = analysis.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
     output.add_argument("--csv", action="store_true", help="Export one metadata row per logical request")
-    commands.add_parser("last", help="Show the most recently updated trace")
+    last = commands.add_parser("last", help="Show the most recently updated trace")
+    last.add_argument("--prefix", action="store_true", help="Show per-request prefix diff attribution summary")
 
 
 def _folder_matches_trace(folder, run_id):
@@ -324,6 +326,20 @@ def run(argv):
         return 0
     if getattr(args, "json", False):
         print(json.dumps(data, ensure_ascii=True))
+        return 0
+    if getattr(args, "prefix", False):
+        diffs = [ev for ev in data["events"] if ev.get("event") == "context_prefix_diff"]
+        print(f"Prefix attribution for {run_id} ({len(diffs)} requests)")
+        if not diffs:
+            print("  No context_prefix_diff records found for this trace.")
+            return 0
+        for idx, ev in enumerate(diffs, 1):
+            counts = ev.get("counts") or {}
+            preserved = counts.get("preserved_prefix_messages", 0)
+            total = counts.get("total_messages", 0)
+            changed_at = counts.get("first_changed_index")
+            loc = f" section={ev.get('reason')}" + (f" index={changed_at}" if changed_at is not None else "")
+            print(f"  #{idx} {ev.get('status', 'unknown')} ({preserved}/{total} msgs preserved){loc}")
         return 0
     print(f"Runtime trace {run_id} ({data['recording']})")
     if data["recording"] == "unavailable":
