@@ -84,19 +84,19 @@ def _session_limits_text(limits):
         parts.append(f"output limit {limits['max_output_tokens']:,} tokens")
     return "".join(f" | {part}" for part in parts)
 USAGE = (
-    "Usage: /research [--mode standard|deep] [--diagnostics] [--depth N] [--parallel N] [--sister-parallel N] [--followups N] [--revisions N] [--max-nodes N] [QUESTION]\n"
-    "       Standard research uses one node, 1–3 cards and a risk-based final review.\n"
+    "Usage: /research [--config] [--mode standard|deep] [--diagnostics] [--depth N] [--parallel N] [--sister-parallel N] [--followups N] [--revisions N] [--max-nodes N] [QUESTION]\n"
+    "       直接输入 /research 将按当前默认配置（精简研究，范围内自动执行）等待你的研究问题；\n"
+    "       如需交互式调整全部参数（深度、并发、审批、压缩阈值等），请运行 /research --config。\n"
     "       /research --from-run RUN_ID [QUESTION]   new deep research linked to a finished report\n"
     "       /research choose RUN_ID REQUEST_ID deep|finish   answer a pending branch decision\n"
     f"       Deep research and explicit graph options (depth defaults to {runs.DEFAULT_LIMITS['max_depth']}, LO parallelism to "
     f"{runs.DEFAULT_LIMITS['parallel']}, Sister cards per LO to {runs.DEFAULT_LIMITS['sister_parallel']}, follow-up rounds per node to "
     f"{runs.DEFAULT_LIMITS['max_followups']}, revisions per node to {runs.DEFAULT_LIMITS['max_revisions']}, nodes to "
     f"{runs.DEFAULT_LIMITS['max_nodes']}).\n"
-    "       Bare /research lets you pick these and plan approval; your next message is the question.\n"
     "       Require approval: each plan (root, node, follow-up) and each reconciliation of the graph waits for your go-ahead.\n"
     "       Automatic: accepted plans proceed without that extra wait; genuine clarification, and a plan that\n"
     "       reframes the question, still wait for you.\n"
-    "       The choice is saved for this run, including resume. The default comes from settings.json research.plan_approval (true).\n"
+    "       The choice is saved for this run, including resume. The default comes from settings.json research.plan_approval (false).\n"
     "       Options precede QUESTION. A question may start with a number: a bare leading number is the depth\n"
     "       only when nothing but options follows it (/research 3, /research 3 --parallel 2 QUESTION).\n"
     "       --parallel limits LO nodes.\n"
@@ -205,10 +205,15 @@ def parse_command(raw):
         line = words[1].strip() if len(words) > 1 else ""
         words = line.split(None, 1)
     explicit = bool(words)
+    config_requested = False
     selected = {}
     while words:
         option, separator, value = words[0].partition("=")
-        if option == "--diagnostics":
+        if option == "--config":
+            if separator or config_requested:
+                raise ValueError("--config is a flag and may be supplied once.")
+            config_requested = True
+        elif option == "--diagnostics":
             if separator or "diagnostics" in selected:
                 raise ValueError("--diagnostics is a flag and may be supplied once.")
             selected["diagnostics"] = True
@@ -239,7 +244,10 @@ def parse_command(raw):
     from_run = selected.pop("from_run", None)
     limits = modes.for_start(selected, _cfg(), from_run=from_run)
     return {"action": "activate", "limits": limits,
-            "explicit": explicit, "question": line, **({"from_run": from_run} if from_run else {})}
+            "explicit": explicit and not config_requested,
+            "question": line,
+            **({"config": True} if config_requested else {}),
+            **({"from_run": from_run} if from_run else {})}
 
 
 def _parse_tell(rest):
@@ -588,6 +596,31 @@ class ResearchPart:
             return rid, task
 
         async def resume_request(spec, ctx):
+            action = spec.get("action") if isinstance(spec, dict) else None
+            if action == "goal_is_active":
+                return {"active": bool(starts or drivers)}
+            if action == "goal_status":
+                rid = str(spec.get("run_id") or "")
+                ws = str(spec.get("workspace") or _workspace(ctx))
+                return {"status": await asyncio.to_thread(_status, con, rid, ws) if rid else ""}
+            if action == "goal_stop":
+                rid = str(spec.get("run_id") or "")
+                ws = str(spec.get("workspace") or _workspace(ctx))
+                stop_goal_research(rid, ws, ctx)
+                return {"stopped": True, "run_id": rid}
+            if action == "goal_resume":
+                rid, task = resume_goal_research(str(spec.get("run_id") or ""), ctx)
+                return {"run_id": rid, "already_running": task is None}
+            if action == "goal_start":
+                rid = await start_goal_research(
+                    goal_id=str(spec.get("goal_id") or ""),
+                    objective=str(spec.get("objective") or ""),
+                    workspace=str(spec.get("workspace") or _workspace(ctx)),
+                    budget_cap=int(spec.get("budget_cap") or 10),
+                    ctx=ctx,
+                )
+                return {"run_id": rid}
+
             rid = spec.get("run_id")
             if not isinstance(rid, str) or not rid.startswith("r_") or spec.get("user_confirmed") is not True:
                 raise ValueError("A structured Research resume requires a run ID and explicit user confirmation.")
@@ -803,14 +836,14 @@ class ResearchPart:
                     return
 
                 if not ctx.isIdle():
-                    ctx.ui.notify("The current turn is still running. Enter /research after it finishes.", "error")
+                    ctx.ui.notify("当前对话仍在输出，请等待本轮结束后再输入 /research。", "error")
                     return
                 if starts or drivers:
-                    ctx.ui.notify("A research run is already active in this window; stop it before starting another.", "info")
+                    ctx.ui.notify("当前窗口已有进行中的研究，请先用 /research stop 停止后再开启新研究。", "info")
                     return
-                if pending["choice"] is not None and not spec["explicit"]:
+                if pending["choice"] is not None and not spec["explicit"] and not spec.get("config"):
                     pending["choice"] = None
-                    ctx.ui.notify("Research mode closed.", "info")
+                    ctx.ui.notify("已退出研究模式。", "info")
                     return
                 choice = {"limits": spec["limits"], "plan_approval": planner.plan_waits_for_user(_cfg()),
                           "session": {}, "workspace": _workspace(ctx)}
@@ -819,11 +852,7 @@ class ResearchPart:
                         modes.prior_report, con, spec["from_run"], choice["workspace"])
                     choice["from_run"] = previous["id"]
                     spec["question"] = spec["question"] or previous["question"]
-                if spec.get("question"):
-                    pending["choice"] = None
-                    start_question(spec["question"], choice, ctx)
-                    return
-                if not spec["explicit"]:
+                if spec.get("config"):
                     selected = await ctx.ui.custom(
                         lambda tui, _theme, keybindings, done: AskUserQuestionComponent(
                             mode_questions(choice["limits"]["mode"], _cfg().get("token_cap")),
@@ -877,152 +906,84 @@ class ResearchPart:
                     limits = modes.for_start({"mode": chosen_mode, **{k: v for k, v in picked.items() if v is not None}}, _cfg())
                     choice.update(limits={key: limits[key] for key in (*_OPTIONS.values(), "mode")},
                                   session=session_overrides.clean(limits))
+                if spec.get("question"):
+                    pending["choice"] = None
+                    start_question(spec["question"], choice, ctx)
+                    return
                 pending["choice"] = choice
-                ctx.ui.notify(
-                    f"Research mode enabled | {_limits_text(choice['limits'])} | "
-                    f"plan approval {'required' if choice['plan_approval'] else 'automatic'}"
-                    f"{_session_limits_text(choice['session'])} | "
-                    f"workspace {choice['workspace']}. Your next regular message becomes the "
-                    "research question; this Last Order writes the brief and root plan together.",
-                    "info",
-                )
+                approval_zh = "每步确认" if choice["plan_approval"] else "范围内自动执行"
+                mode_zh = "深度研究" if choice["limits"].get("mode") == "deep" else "精简研究"
+                if not spec["explicit"] and not spec.get("config"):
+                    ctx.ui.notify(
+                        f"已进入研究模式（{mode_zh} · {approval_zh} · 工作区 {choice['workspace']}）。"
+                        "直接发送研究问题即可开始；如需自定义深度/并发/审批参数请用 /research --config 或 /research --mode deep。",
+                        "info",
+                    )
+                else:
+                    ctx.ui.notify(
+                        f"Research mode enabled | {_limits_text(choice['limits'])} | "
+                        f"plan approval {'required' if choice['plan_approval'] else 'automatic'}"
+                        f"{_session_limits_text(choice['session'])} | "
+                        f"workspace {choice['workspace']}. Your next regular message becomes the "
+                        "research question; this Last Order writes the brief and root plan together.",
+                        "info",
+                    )
             except (ValueError, RuntimeError) as error:
                 ctx.ui.notify(str(error), "error")
 
-        def _sync_goal_footer(ctx, target):
-            set_status = getattr(getattr(ctx, "ui", None), "setStatus", None)
-            if not callable(set_status):
-                return
-            if not target or target.get("status") not in {"running", "paused", "waiting_decision", "blocked"}:
-                set_status("goal", None)
-                return
-            obj = str(target.get("objective") or "").strip().replace("\n", " ")
-            title = obj[:26] + ("…" if len(obj) > 26 else "")
-            badge = {"running": "●", "paused": "⏸", "waiting_decision": "?", "blocked": "!"}.get(target["status"], "●")
-            set_status("goal", f"{badge} 目标: {title} ({target.get('budgetSpent', 0)}/{target.get('budgetCap', 0)})")
+        def has_active_research() -> bool:
+            return bool(starts or drivers)
 
-        async def local_goal_handler(raw, ctx):
-            from pathlib import Path
-            from misaka.cli import goal_local
-            from misaka.core import goal as goal_core
+        def research_status_text(run_id: str, workspace: str) -> str:
+            return _status(con, run_id, workspace)
+
+        def stop_goal_research(run_id: str, workspace: str, ctx) -> None:
+            active_run = _find_run(con, run_id, workspace, active=True)
+            if active_run and active_run["status"] in runs.ACTIVE:
+                runs.request_stop(con, active_run["id"])
+                if runs.driverless(active_run):
+                    launch(active_run["id"], ctx, settling=True)
+
+        def resume_goal_research(run_id: str, ctx):
+            return resume_driver(
+                {"action": "resume", "run_id": run_id},
+                ctx,
+                acknowledge=lambda r: ctx.ui.notify(f"已接管持续目标研究 {r}。", "info"),
+            )
+
+        async def start_goal_research(*, goal_id: str, objective: str, workspace: str, budget_cap: int, ctx) -> str:
             from misaka.core.research.actions import ResearchSpec, start_research
 
-            workspace = _workspace(ctx)
-            root = Path(workspace).resolve()
-            text = str(raw or "").strip()
-            parts = text.split()
-            wid = goal_local._workspace_id(root)
-            gcon = goal_local.connect(root)
-            try:
-                if not parts or parts[0] == "list":
-                    summary = goal_local._describe_local(goal_core.list_goals(gcon, wid, root=root))
-                    ctx.ui.notify(summary, "info")
-                    return
-                cmd = parts[0]
-                if cmd in {"show", "status"}:
-                    gid = parts[1] if len(parts) > 1 else None
-                    target = goal_local._resolve_target(gcon, root, wid, gid)
-                    _sync_goal_footer(ctx, target)
-                    lines = [goal_local._describe_local(target)]
-                    run_ids = target.get("runIds") or []
-                    if run_ids:
-                        run_status = await asyncio.to_thread(_status, con, run_ids[-1], workspace)
-                        if run_status:
-                            lines.append(run_status)
-                    ctx.ui.notify("\n".join(lines), "info")
-                    return
-                if cmd in {"pause", "stop"}:
-                    gid = parts[1] if len(parts) > 1 else None
-                    target = goal_local._resolve_target(gcon, root, wid, gid)
-                    updated = (
-                        goal_core.pause_goal(gcon, target["id"], root=root, reason="user_paused")
-                        if cmd == "pause"
-                        else goal_core.stop_goal(gcon, target["id"], root=root, reason="user_stopped")
-                    )
-                    _sync_goal_footer(ctx, updated)
-                    run_ids = updated.get("runIds") or []
-                    if run_ids:
-                        active_run = _find_run(con, run_ids[-1], workspace, active=True)
-                        if active_run and active_run["status"] in runs.ACTIVE:
-                            runs.request_stop(con, active_run["id"])
-                            if runs.driverless(active_run):
-                                launch(active_run["id"], ctx, settling=True)
-                    ctx.ui.notify(goal_local._describe_local(updated), "info")
-                    return
-                if cmd == "resume":
-                    gid = parts[1] if len(parts) > 1 else None
-                    target = goal_local._resolve_target(gcon, root, wid, gid)
-                    updated = goal_core.resume_goal(gcon, target["id"], root=root)
-                    _sync_goal_footer(ctx, updated)
-                    run_ids = updated.get("runIds") or []
-                    if run_ids:
-                        rid, task = resume_driver(
-                            {"action": "resume", "run_id": run_ids[-1]},
-                            ctx,
-                            acknowledge=lambda r: ctx.ui.notify(f"已接管持续目标研究 {r}。", "info"),
-                        )
-                        if task is None:
-                            ctx.ui.notify(f"持续目标 {updated['id']}（研究 {rid}）已在当前会话运行中。", "info")
-                        else:
-                            ctx.ui.notify(f"已恢复持续目标 {updated['id']}，正在继续推进研究 {rid}。", "info")
-                        return
-                    ctx.ui.notify(goal_local._describe_local(updated), "info")
-                    return
-
-                if not ctx.isIdle():
-                    ctx.ui.notify("当前对话仍在输出，请等待本轮结束后再输入 /goal。", "error")
-                    return
-                if starts or drivers:
-                    ctx.ui.notify("当前窗口已有进行中的研究，请先用 /goal pause 或 /goal stop 暂停/停止。", "info")
-                    return
-
-                confirmed = goal_local.create_and_confirm_local_goal(
-                    gcon,
-                    root,
-                    text,
-                    mode="standard",
-                    budget_cap=goal_local.DEFAULT_BUDGET,
-                    closeout_reserve=goal_local.DEFAULT_RESERVE,
-                )
-                cfg = _cfg()
-                limits = modes.for_start(
-                    {"mode": "standard", "plan_approval": False, "max_calls": goal_local.DEFAULT_BUDGET},
-                    cfg,
-                )
-                run = await start_research(ResearchSpec(
-                    con=con,
-                    workspace=workspace,
-                    question=text,
-                    limits={**limits, "plan_approval": False},
-                    origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
-                ))
-                goal_local._bind_run_safely(gcon, confirmed["id"], str(run["id"]), root, confirmed)
-                _sync_goal_footer(ctx, confirmed)
-                self.session.moments.send_message(
-                    {"customType": "research-discipline", "display": True,
-                     "content": f"持续目标 {confirmed['id']} 已启动（研究 {run['id']}），当前按范围内自动执行推进。",
-                     "details": {"run_id": run["id"], "goal_id": confirmed["id"]}},
-                    {"deliverAs": "followUp", "triggerTurn": False},
-                )
-                launch(run["id"], ctx)
-                ctx.ui.notify(
-                    f"已启动持续目标 {confirmed['id']}（研究 {run['id']}）· 范围内自动执行。"
-                    "随时可用 /goal status 查看进度，/goal pause 暂停，/goal stop 停止。",
-                    "info",
-                )
-            finally:
-                gcon.close()
+            cfg = _cfg()
+            limits = modes.for_start(
+                {"mode": "standard", "plan_approval": False, "max_calls": budget_cap},
+                cfg,
+            )
+            run = await start_research(ResearchSpec(
+                con=con,
+                workspace=workspace,
+                question=objective,
+                limits={**limits, "plan_approval": False},
+                origin_session=getattr(getattr(ctx, "sessionManager", None), "sessionId", None),
+            ))
+            self.session.moments.send_message(
+                {"customType": "research-discipline", "display": True,
+                 "content": f"持续目标 {goal_id} 已启动（研究 {run['id']}），当前按范围内自动执行推进。",
+                 "details": {"run_id": run["id"], "goal_id": goal_id}},
+                {"deliverAs": "followUp", "triggerTurn": False},
+            )
+            launch(run["id"], ctx)
+            return str(run["id"])
 
         self.commands.append(CoreCommand(
             "research", "Start a persistent Research Workflow run, or check, stop, close, or resume one.", command,
             request_handler=resume_request,
         ))
-        from misaka.cli.goal import slash
-        self.commands.append(CoreCommand(
-            "goal",
-            "Start or manage a persistent local research goal: /goal <objective> | status | pause | resume | stop | connect.",
-            slash(local_handler=local_goal_handler),
-        ))
+        self.has_active_research = has_active_research
+        self.research_status_text = research_status_text
+        self.stop_goal_research = stop_goal_research
+        self.resume_goal_research = resume_goal_research
+        self.start_goal_research = start_goal_research
 
         async def cleanup(_event, _ctx):
             startup_tasks = list(starts)
@@ -1047,27 +1008,11 @@ class ResearchPart:
         self._cleanup = cleanup
         self.panel_reopen = None
         self._launch = launch
-        self._sync_goal_footer = _sync_goal_footer
 
     def attach(self, session):
         self.session = session
 
     async def session_start(self, event, ctx):
-        try:
-            from pathlib import Path
-            from misaka.cli import goal_local
-            from misaka.core import goal as goal_core
-
-            root = Path(_workspace(ctx)).resolve()
-            if (root / ".misaka" / "goals.db").exists():
-                gcon = goal_local.connect(root)
-                try:
-                    current = goal_core.current_goal(gcon, goal_local._workspace_id(root), root=root)
-                    self._sync_goal_footer(ctx, current)
-                finally:
-                    gcon.close()
-        except Exception:  # noqa: BLE001
-            pass
         pending = self._settle_orphans(ctx)
         ticket, self.panel_reopen = self.panel_reopen, None
         if ticket:

@@ -15,7 +15,7 @@ from misaka.core import goal_rounds
 from misaka.core.extensions.types import ToolDefinition
 
 
-def _read_scoped_goal(con, goal_id: str) -> dict[str, Any] | None:
+def read_scoped_goal(con, goal_id: str) -> dict[str, Any] | None:
     row = con.execute(
         """SELECT id, workspace_id, objective, status, version,
                   authorization_active, budget_cap, budget_spent,
@@ -42,6 +42,18 @@ def _read_scoped_goal(con, goal_id: str) -> dict[str, Any] | None:
         "budgetRemaining": max(0, budget_cap - budget_spent),
         "unknownReceipts": int(row["unknown_receipts"] or 0),
     }
+
+
+_read_scoped_goal = read_scoped_goal
+
+
+def is_substantive_tool_event(event: Mapping[str, Any]) -> bool:
+    """Pi pi-goal rule: count only non-error top-level non-meta tool executions."""
+    return (
+        event.get("toolName") not in {"get_goal", "propose_goal_update"}
+        and not event.get("isError")
+        and not event.get("parentToolCallId")
+    )
 
 
 def _text_result(payload: dict[str, Any]) -> dict[str, Any]:
@@ -82,8 +94,7 @@ def create_goal_extension(
 
         def on_tool_execution_end(event, _ctx):
             nonlocal tools_used
-            if (event.get("toolName") not in {"get_goal", "propose_goal_update"}
-                    and not event.get("isError") and not event.get("parentToolCallId")):
+            if is_substantive_tool_event(event):
                 tools_used += 1
 
         def on_agent_before_settle(event, _ctx):

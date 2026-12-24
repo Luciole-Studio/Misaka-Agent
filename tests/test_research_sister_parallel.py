@@ -100,7 +100,7 @@ async def test_chat_saves_and_displays_sister_limit(board, tmp_path, monkeypatch
         if entry == "direct":
             await command(options + " Fixture question", ctx)
         else:
-            await command("" if entry == "picker" else options, ctx)
+            await command("--config" if entry == "picker" else options, ctx)
             await command("status", ctx)
             assert "LO parallelism 1 | Sister cards per LO 8" in notices[-1]
             assert await part.input({"text": "Fixture question", "source": "user"}, ctx) == {"action": "handled"}
@@ -115,7 +115,7 @@ async def test_chat_saves_and_displays_sister_limit(board, tmp_path, monkeypatch
         await asyncio.sleep(0)
         assert len(driven) == 1
         assert runs.limits(driven[0]) == {"max_depth": 2, "parallel": 1, "sister_parallel": 8, "max_followups": 0,
-                                         "max_revisions": 2, "max_nodes": 30, "plan_approval": True, "mode": "deep"}
+                                         "max_revisions": 2, "max_nodes": 30, "plan_approval": False, "mode": "deep"}
         assert "LO parallelism 1 | Sister cards per LO 8" in research._status(board, driven[0]["id"], str(tmp_path))
         if entry == "picker":
             assert len(questions) == 10

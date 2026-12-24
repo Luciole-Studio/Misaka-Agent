@@ -140,8 +140,8 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 - 内置　`/clone`、`/compact`、`/copy`、`/export`、`/fork`、`/hotkeys`、`/import`、`/login`、`/logout`、`/model`、`/name`、`/new`、`/quit`、`/reload`、`/resume`、`/scoped-models`、`/session`、`/settings`、`/share`、`/thinking`、`/tree`、`/trust`
 - 本地　`/board`、`/clear`
 - 直接分派　`/debug`、`/new --carry`
-- 核心　`/agents`、`/commit`、`/create`、`/goal`、`/learn`、`/refine`、`/reload-skills`、`/remove`、`/research`、`/sister`、`/skill`、`/skill-mode`
-- 随包扩展　`/lcm`、`/lcm-settings`、`/llama`、`/mcp`、`/read`
+- 核心　`/agents`、`/commit`、`/create`、`/learn`、`/refine`、`/reload-skills`、`/remove`、`/research`、`/sister`、`/skill`、`/skill-mode`
+- 随包扩展　`/goal`、`/lcm`、`/lcm-settings`、`/llama`、`/mcp`、`/read`
 
 ## 动态名称来源
 
