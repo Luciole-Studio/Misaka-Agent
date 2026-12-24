@@ -101,7 +101,7 @@ export function SideNav({
   return (
     <nav className="side" aria-label={tr('项目与对话')}>
       <div className="side-head">
-        <button className="new" onClick={onNewSession}>
+        <button className="new" onClick={onNewSession} title="Ctrl/⌘ + Shift + N">
           <SquarePen />
           {tr('新对话')}
         </button>
@@ -136,7 +136,7 @@ export function SideNav({
           ),
         )}
         {canGoals && (
-          <button className="navrow" onClick={onOpenGoals}>
+          <button className="navrow" onClick={onOpenGoals} title="Ctrl/⌘ + G">
             <Target />
             {tr('持续目标')}
           </button>
@@ -229,7 +229,7 @@ export function SideNav({
         </details>
       </div>
       <div className="navfoot">
-        <button onClick={onOpenSettings}>
+        <button onClick={onOpenSettings} title="Ctrl/⌘ + ,">
           <Cog />
           {tr('设置')}
         </button>
