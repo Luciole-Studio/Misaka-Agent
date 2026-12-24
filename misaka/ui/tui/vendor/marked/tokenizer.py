@@ -946,10 +946,7 @@ class _Tokenizer:
                     if prevCapZero == cap[0]:
                         break
                 text = cap[0]
-                if cap[1] == "www.":
-                    href = "http://" + cap[0]
-                else:
-                    href = cap[0]
+                href = "http://" + cap[0] if cap[1] == "www." else cap[0]
             return Token(
                 type="link",
                 raw=cap[0],

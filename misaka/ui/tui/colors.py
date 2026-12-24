@@ -39,7 +39,7 @@ type ColorMixSpace = Literal["srgb"]
 
 @dataclass(slots=True)
 class OklchChannels:
-    l: float
+    l: float  # noqa: E741 - matches upstream OklchChannels.l field name
     c: float
     h: float
 
@@ -183,8 +183,8 @@ def srgbToLinear(value: float) -> float:
 
 def linearSrgbToOklab(rgb: _Vector) -> _Vector:
     """Linear sRGB [r, g, b] (0-1) to Oklab [L, a, b]."""
-    l, m, s = _multiply(LINEAR_SRGB_TO_LMS, rgb)
-    return _multiply(LMS_TO_LAB, (math.cbrt(l), math.cbrt(m), math.cbrt(s)))
+    lms_l, lms_m, lms_s = _multiply(LINEAR_SRGB_TO_LMS, rgb)
+    return _multiply(LMS_TO_LAB, (math.cbrt(lms_l), math.cbrt(lms_m), math.cbrt(lms_s)))
 
 
 def rgbToOklab(color: RgbColor) -> _Vector:
@@ -193,8 +193,8 @@ def rgbToOklab(color: RgbColor) -> _Vector:
 
 
 def colorToOklch(color: Color) -> OklchChannels:
-    l, a, b = rgbToOklab(colorToRgb(color))
-    return OklchChannels(l=l, c=math.hypot(a, b), h=((math.atan2(b, a) * 180) / math.pi + 360) % 360)
+    lightness, a, b = rgbToOklab(colorToRgb(color))
+    return OklchChannels(l=lightness, c=math.hypot(a, b), h=((math.atan2(b, a) * 180) / math.pi + 360) % 360)
 
 
 def colorToHex(color: Color) -> str:

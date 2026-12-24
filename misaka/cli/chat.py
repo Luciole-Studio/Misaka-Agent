@@ -108,10 +108,7 @@ def launch(who, model=None, cont=False, pick=False, session=None, read_only=Fals
     cfg = current_config()
     prof, _model_default = assembly(who, cfg)
     sess = sessions.chat_dir(who, os.getcwd())
-    if who:
-        title = f"MISAKA · {who}"
-    else:
-        title = "MISAKA · Last Order"
+    title = f"MISAKA · {who}" if who else "MISAKA · Last Order"
     from misaka.core.skills.vendor.startup import _normalize_skills
     from misaka.core.wiring import role_session_setup
 
