@@ -1,19 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LoaderCircle, RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react'
+import { LoaderCircle, RefreshCw, AlertTriangle } from 'lucide-react'
 import { Dialog, Alert } from './Panels'
 import { api, err, id, paths, ServiceError, url, useGet, type Material, type Setup, type Study } from './api'
 import { tr } from './locale'
 import { credentialInDraft } from './recovery'
-import { approvalPolicyLabel, waitingReasonLabel } from './Study'
-import { UsageDetails } from './StudyUsage'
 import {
   buildInitialSelections,
   canConfirmGoal,
   canVerifyGoal,
-  formatSummaryValue,
-  formatUnixTime,
-  formatVerifiedAnswer,
-  goalEventLabel,
   hasUnknownReceipts,
   parseAcceptanceLines,
   parseGoalCommand,
@@ -26,6 +20,9 @@ import {
   type PageSelection,
 } from './goalHelpers'
 import { GoalVerification } from './GoalVerification'
+import { GoalCreateForm } from './GoalCreateForm'
+import { GoalAuthDialog } from './GoalAuthDialog'
+import { GoalDetailView } from './GoalDetailView'
 
 type PanelMode = 'view' | 'create' | 'edit' | 'confirm' | 'verify'
 type PromptAction = 'pause' | 'resume' | 'stop' | 'revoke' | 'clear'
@@ -864,84 +861,26 @@ export function GoalPanel({
       )}
 
       {mode === 'create' && (
-        <form onSubmit={(e) => void submitCreate(e)} className="service-current goal-form">
-          <h3>{tr('新建目标')}</h3>
-          <p className="hint">{tr('创建后需由你显式确认授权范围，不会自动开始运行或产生调用。')}</p>
-          <fieldset disabled={mutationsDisabled}>
-            <label>
-              {tr('目标内容')}
-              <textarea
-                rows={3}
-                maxLength={8000}
-                value={objective}
-                onChange={(e) => setObjective(e.target.value)}
-                placeholder={tr('填写需要持续推进的目标')}
-              />
-            </label>
-            <label>
-              {tr('预算上限')}
-              <input
-                type="number"
-                step="1"
-                min="0"
-                value={budgetCapText}
-                onChange={(e) => setBudgetCapText(e.target.value)}
-              />
-            </label>
-            <details>
-              <summary>{tr('更多')}</summary>
-              <label>
-                {tr('验收标准（每行一条）')}
-                <textarea
-                  rows={3}
-                  value={acceptanceText}
-                  onChange={(e) => setAcceptanceText(e.target.value)}
-                  placeholder={tr('可以留空')}
-                />
-              </label>
-              <label>
-                {tr('必答项（可选，每行一条）')}
-                <textarea rows={2} value={requiredText} onChange={(e) => setRequiredText(e.target.value)} />
-              </label>
-              <label>
-                {tr('收尾预留')}
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={reserveText}
-                  onChange={(e) => setReserveText(e.target.value)}
-                />
-              </label>
-            </details>
-            {quickStartScope.scope && (
-              <p className="hint">
-                {tr('将自动使用当前项目 {count} 份可用材料，并在授权范围内自动推进（仅改题、扩材、加预算或外发时询问）。').replace(
-                  '{count}',
-                  String(quickStartMaterialCount),
-                )}
-              </p>
-            )}
-            <div className="foot">
-              <button type="button" className="secondary" onClick={() => setMode('view')}>
-                {tr('取消')}
-              </button>
-              <button type="submit" className={quickStartScope.scope ? 'secondary' : 'primary'}>
-                {busy ? tr('处理中…') : tr('创建目标')}
-              </button>
-              {quickStartScope.scope && (
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!canQuickStart}
-                  onClick={() => void submitCreateAndStart()}
-                >
-                  {busy ? tr('处理中…') : tr('确认并开始')}
-                </button>
-              )}
-            </div>
-          </fieldset>
-        </form>
+        <GoalCreateForm
+          objective={objective}
+          onChangeObjective={setObjective}
+          budgetCapText={budgetCapText}
+          onChangeBudgetCapText={setBudgetCapText}
+          acceptanceText={acceptanceText}
+          onChangeAcceptanceText={setAcceptanceText}
+          requiredText={requiredText}
+          onChangeRequiredText={setRequiredText}
+          reserveText={reserveText}
+          onChangeReserveText={setReserveText}
+          mutationsDisabled={mutationsDisabled}
+          busy={busy}
+          hasQuickStart={Boolean(quickStartScope.scope)}
+          quickStartMaterialCount={quickStartMaterialCount}
+          canQuickStart={canQuickStart}
+          onCancel={() => setMode('view')}
+          onSubmit={(e) => void submitCreate(e)}
+          onQuickStart={() => void submitCreateAndStart()}
+        />
       )}
 
       {mode === 'edit' && activeGoal && (
@@ -994,320 +933,52 @@ export function GoalPanel({
       )}
 
       {mode === 'confirm' && activeGoal && (
-        <form onSubmit={(e) => void submitConfirm(e)} className="service-current goal-form">
-          <h3>
-            <ShieldCheck size={16} /> {tr('确认授权')}
-          </h3>
-          <strong>{activeGoal.objective}</strong>
-          {!!activeGoal.acceptance.length && <p>{activeGoal.acceptance.join(' · ')}</p>}
-          {!!activeGoal.requiredAnswers?.length && (
-            <p>
-              {tr('必答项')} · {activeGoal.requiredAnswers.join(' · ')}
-            </p>
-          )}
-          <p className="hint">{tr('确认后将在此范围内自动研究。预算与收尾预留均按模型调用次数计算。')}</p>
-          {draftStale && (
-            <div role="alert" className="error">
-              <span>{tr('目标版本已更新，授权草稿已过期。')}</span>{' '}
-              <button type="button" className="text-btn" onClick={syncDraftWithLatest}>
-                {tr('采用最新版本')}
-              </button>
-            </div>
-          )}
-
-          <fieldset disabled={mutationsDisabled}>
-            <div className="row" style={{ gap: 12 }}>
-              <label>
-                {tr('预算上限')}
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={budgetCapText}
-                  onChange={(e) => setBudgetCapText(e.target.value)}
-                />
-              </label>
-              <span className="hint">
-                {tr('已用预算')} {activeGoal.budgetSpent}
-              </span>
-            </div>
-
-            <div>
-              <strong>{tr('选择材料与页码范围')}</strong>
-              {docs.length === 0 ? (
-                <p className="hint">{tr('当前项目暂无可选材料。')}</p>
-              ) : (
-                <div className="doclist">
-                  {docs.map((doc) => {
-                    const sel = selections[doc.id] ?? {
-                      selected: false,
-                      first: '1',
-                      last: String(Math.max(1, doc.pages || 1)),
-                    }
-                    const isBlocked = blockedSet.has(doc.id)
-                    const unversioned = !doc.sourceVersion?.trim()
-                    return (
-                      <div className="doc" key={doc.id} style={{ flexWrap: 'wrap', gap: 8 }}>
-                        <label className="row" style={{ gap: 6, flex: 1 }}>
-                          <input
-                            type="checkbox"
-                            aria-label={tr('授权材料 {name}').replace('{name}', doc.name)}
-                            checked={sel.selected}
-                            onChange={(e) => updateDocSelection(doc.id, { selected: e.target.checked })}
-                          />
-                          <span>{doc.name}</span>
-                        </label>
-                        <small className="hint">
-                          {unversioned
-                            ? tr('缺少版本')
-                            : tr('版本 {version}').replace('{version}', doc.sourceVersion!)}
-                          {isBlocked ? ' · ' + tr('仅限本机或已阻止') : ''}
-                          {' · '}
-                          {tr('共 {pages} 页').replace('{pages}', String(doc.pages))}
-                        </small>
-                        {sel.selected && (
-                          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                            <label>
-                              {tr('起始页')}
-                              <input
-                                type="number"
-                                aria-label={tr('{name} 起始页').replace('{name}', doc.name)}
-                                min={1}
-                                max={doc.pages || undefined}
-                                value={sel.first}
-                                onChange={(e) => updateDocSelection(doc.id, { first: e.target.value })}
-                                style={{ width: 72 }}
-                              />
-                            </label>
-                            <label>
-                              {tr('结束页')}
-                              <input
-                                type="number"
-                                aria-label={tr('{name} 结束页').replace('{name}', doc.name)}
-                                min={1}
-                                max={doc.pages || undefined}
-                                value={sel.last}
-                                onChange={(e) => updateDocSelection(doc.id, { last: e.target.value })}
-                                style={{ width: 72 }}
-                              />
-                            </label>
-                            {engine === 'native' && (
-                              <label className="row" style={{ gap: 6 }}>
-                                <input
-                                  type="checkbox"
-                                  aria-label={tr('先交成员查阅') + ' ' + doc.name}
-                                  checked={memberFirstIds.includes(doc.id)}
-                                  onChange={(e) => toggleMemberFirst(doc.id, e.target.checked)}
-                                />
-                                <span>{tr('先交成员查阅')}</span>
-                              </label>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <strong>{tr('选择参与成员')}</strong>
-              {setup.sisters.length === 0 ? (
-                <p className="hint">{tr('暂无可选协作者，仅使用总管模型。')}</p>
-              ) : (
-                <div className="doclist">
-                  {setup.sisters.map((memberId) => {
-                    const model = setup.sisterModels?.[memberId]?.trim() || ''
-                    return (
-                      <div className="doc" key={memberId}>
-                        <label className="row" style={{ gap: 6, flex: 1 }}>
-                          <input
-                            type="checkbox"
-                            aria-label={tr('授权成员 {name}').replace('{name}', memberId)}
-                            checked={members.includes(memberId)}
-                            onChange={() => toggleMember(memberId)}
-                          />
-                          <span>{memberId}</span>
-                        </label>
-                        <small className={model ? 'hint' : 'error'}>
-                          {model ? tr('接收模型 {model}').replace('{model}', model) : tr('缺少模型配置')}
-                        </small>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-
-            <details className="explain" open={engine === 'native' || nativeDowngradeBlocked}>
-              <summary>{tr('高级选项')}</summary>
-              <div className="row" style={{ gap: 12, marginTop: 8 }}>
-                <label>
-                  {tr('收尾预留')}
-                  <input
-                    type="number"
-                    step="1"
-                    min="0"
-                    value={reserveText}
-                    onChange={(e) => {
-                      setReserveText(e.target.value)
-                      if (!Number.isSafeInteger(e.target.valueAsNumber) || e.target.valueAsNumber <= 0)
-                        setAllowCloseout(false)
-                    }}
-                  />
-                </label>
-              </div>
-              {(supportsNative || engine === 'native' || nativeDowngradeBlocked) && (
-                <div style={{ marginTop: 8 }}>
-                  <label>
-                    {tr('调度引擎')}
-                    <select
-                      aria-label={tr('调度引擎')}
-                      value={engine}
-                      disabled={nativeDowngradeBlocked}
-                      onChange={(e) => {
-                        const next = e.target.value === 'native' ? 'native' : ''
-                        setEngine(next)
-                        if (next === 'native') setAllowCloseout(false)
-                        if (next !== 'native') setMemberFirstIds([])
-                      }}
-                    >
-                      <option value="">{tr('研究台默认调度')}</option>
-                      <option value="native" disabled={!supportsNative}>
-                        {tr('原生调度')}
-                      </option>
-                    </select>
-                  </label>
-                  {engine === 'native' && (
-                    <>
-                      <p className="hint">
-                        {tr('原生调度需勾选全部已配置协作者并开启定向补证，且最多支持 3 名协作者。')}
-                      </p>
-                      <p className="hint">
-                        {tr('总管先看其余材料拟定计划，附录由成员先查阅。汇合时总管可查阅全部材料。')}
-                      </p>
-                      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                        {!supplement && (
-                          <label className="row" style={{ gap: 6 }}>
-                            <input
-                              type="checkbox"
-                              checked={supplement}
-                              onChange={(e) => setSupplement(e.target.checked)}
-                            />
-                            {tr('开启定向补证以启用原生调度')}
-                          </label>
-                        )}
-                        {setup.sisters.length <= 3 &&
-                          setup.sisters.length >= nativeMinMembers &&
-                          nativeMissingMembers && (
-                            <button
-                              type="button"
-                              className="text-btn"
-                              onClick={() => setMembers([...setup.sisters])}
-                            >
-                              {tr('勾选全部已配置协作者')}
-                            </button>
-                          )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </details>
-
-            <label>
-              {tr('研究模式')}
-              <select value={deep ? 'deep' : 'standard'} onChange={(e) => setDeep(e.target.value === 'deep')}>
-                <option value="standard">{tr('标准研究')}</option>
-                <option value="deep">{tr('深度研究')}</option>
-              </select>
-            </label>
-            <label>
-              <input type="checkbox" checked={supplement} onChange={(e) => setSupplement(e.target.checked)} />
-              {tr('允许在预算和授权范围内追加定向补证与复核')}
-            </label>
-            {offerCloseout && (
-              <>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={allowCloseout}
-                    aria-describedby="goal-closeout-description"
-                    onChange={(e) => setAllowCloseout(e.target.checked)}
-                  />
-                  {tr('允许使用收尾预留')}
-                </label>
-                <span className="hint" id="goal-closeout-description">
-                  {tr('终稿因输出上限被截断时，可从预留额度中再调用一次模型，断点续写。此次调用不使用工具。')}
-                </span>
-              </>
-            )}
-            <div className="explain">
-              <strong>{tr('授权范围核对')}</strong>
-              <p>
-                {tr('总管模型')}：{setup.coordinatorModel?.trim() || tr('缺少模型配置')}
-              </p>
-              {modelFingerprints && Object.keys(modelFingerprints).map((ref) => (
-                <p key={ref}>{ref} · {setup.modelCapabilities?.[ref]?.endpoint || tr('缺少模型配置')}</p>
-              ))}
-              <p>
-                {tr('调度引擎')}：{engine === 'native' ? tr('原生调度') : tr('研究台默认调度')}
-              </p>
-              <p>
-                {tr('工具与模式')} · {tr('只读材料')} · {deep ? tr('深度研究') : tr('标准研究')}
-              </p>
-              <p>
-                {tr('已选协作者')}：
-                {members.length
-                  ? members
-                      .map((m) => `${m} (${setup.sisterModels?.[m]?.trim() || tr('缺少模型配置')})`)
-                      .join('、')
-                  : tr('无')}
-              </p>
-              <p>
-                {tr('已选材料与版本')}：
-                {docs.filter((d) => selections[d.id]?.selected).length
-                  ? docs
-                      .filter((d) => selections[d.id]?.selected)
-                      .map((d) => {
-                        const sel = selections[d.id]
-                        const suffix =
-                          engine === 'native' && memberFirstIds.includes(d.id)
-                            ? `（${tr('先交成员查阅')}）`
-                            : ''
-                        return `${d.name} [${d.sourceVersion?.trim() || tr('缺少版本')}] p.${sel.first}-${sel.last}${suffix}`
-                      })
-                      .join('；')
-                  : tr('无')}
-              </p>
-            </div>
-
-            {confirmIssues.length > 0 && (
-              <ul className="error" aria-label={tr('授权校验问题')}>
-                {confirmIssues.map((issue, idx) => (
-                  <li key={idx}>{tr(issue)}</li>
-                ))}
-              </ul>
-            )}
-
-            <div className="foot">
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  setMode('view')
-                  setDraftBase(null)
-                }}
-              >
-                {tr('取消')}
-              </button>
-              <button type="submit" className="primary" disabled={!canSubmitConfirm}>
-                {busy ? tr('处理中…') : tr('提交授权')}
-              </button>
-            </div>
-          </fieldset>
-        </form>
+        <GoalAuthDialog
+          activeGoal={activeGoal}
+          docs={docs}
+          setup={setup}
+          blockedSet={blockedSet}
+          draftStale={draftStale}
+          mutationsDisabled={mutationsDisabled}
+          busy={busy}
+          budgetCapText={budgetCapText}
+          onChangeBudgetCapText={setBudgetCapText}
+          selections={selections}
+          onUpdateDocSelection={updateDocSelection}
+          engine={engine}
+          onChangeEngine={(next) => {
+            setEngine(next)
+            if (next === 'native') setAllowCloseout(false)
+            if (next !== 'native') setMemberFirstIds([])
+          }}
+          memberFirstIds={memberFirstIds}
+          onToggleMemberFirst={toggleMemberFirst}
+          members={members}
+          onToggleMember={toggleMember}
+          onSelectAllMembers={setMembers}
+          supportsNative={supportsNative}
+          nativeDowngradeBlocked={nativeDowngradeBlocked}
+          nativeMinMembers={nativeMinMembers}
+          nativeMissingMembers={nativeMissingMembers}
+          reserveText={reserveText}
+          onChangeReserveText={setReserveText}
+          deep={deep}
+          onChangeDeep={setDeep}
+          supplement={supplement}
+          onChangeSupplement={setSupplement}
+          offerCloseout={offerCloseout}
+          allowCloseout={allowCloseout}
+          onChangeAllowCloseout={setAllowCloseout}
+          modelFingerprints={modelFingerprints}
+          confirmIssues={confirmIssues}
+          canSubmitConfirm={canSubmitConfirm}
+          onSyncDraftWithLatest={syncDraftWithLatest}
+          onCancel={() => {
+            setMode('view')
+            setDraftBase(null)
+          }}
+          onSubmit={(e) => void submitConfirm(e)}
+        />
       )}
 
       {mode === 'verify' && activeGoal && (
@@ -1375,260 +1046,25 @@ export function GoalPanel({
       )}
 
       {activeGoal && mode === 'view' && (
-        <section aria-label={tr('目标详情')} className="service-current">
-          <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <h3>{activeGoal.objective}</h3>
-            <span className="hint">
-              {STATUS_LABELS[activeGoal.status] ?? activeGoal.status}
-              {activeGoal.bound ? ' · ' + tr('当前绑定') : ''}
-              {' · '}
-              {activeGoal.authorizationActive ? tr('授权有效') : tr('授权未激活')}
-            </span>
-          </div>
-
-          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <button
-              type="button"
-              className="secondary"
-              disabled={mutationsDisabled || ['achieved', 'bounded_closeout'].includes(activeGoal.status)}
-              onClick={() => openEdit(activeGoal)}
-            >
-              {tr('编辑目标')}
-            </button>
-            {canConfirmGoal(activeGoal) && (
-              <button
-                type="button"
-                className="primary"
-                disabled={mutationsDisabled}
-                onClick={() => openConfirm(activeGoal)}
-              >
-                {tr('确认授权')}
-              </button>
-            )}
-            {canVerifyGoal(activeGoal) && (
-              <button
-                type="button"
-                className="primary"
-                disabled={mutationsDisabled}
-                onClick={() => openVerify(activeGoal)}
-              >
-                {tr('核验目标')}
-              </button>
-            )}
-            {(Object.keys(ACTION_LABELS) as PromptAction[])
-              .filter((action) => available(activeGoal, action))
-              .map((action) => (
-                <button
-                  key={action}
-                  type="button"
-                  className={action === 'clear' ? 'text-btn' : 'secondary'}
-                  disabled={mutationsDisabled}
-                  onClick={() => setPromptAction(action)}
-                >
-                  {ACTION_LABELS[action]}
-                </button>
-              ))}
-          </div>
-
-          {activeGoal.authScope?.materials?.length || activeGoal.authScope?.engine === 'native' ? (
-            <details>
-              <summary>{tr('授权范围核对')}</summary>
-              <p>
-                {tr('调度引擎')}：
-                {activeGoal.authScope.engine === 'native' ? tr('原生调度') : tr('研究台默认调度')}
-                {typeof activeGoal.authScope.allowSupplement === 'boolean'
-                  ? ` · ${tr('定向补证')}：${activeGoal.authScope.allowSupplement ? tr('已允许') : tr('未允许')}`
-                  : ''}
-                {activeGoal.authScope.allowCloseout === true && ` · ${tr('允许使用收尾预留')}`}
-              </p>
-              <p>
-                {activeGoal.authScope.models.join(' · ')} · {activeGoal.authScope.tools.join(' · ')} ·{' '}
-                {activeGoal.authScope.mode}
-              </p>
-              {Object.entries(activeGoal.authScope.memberModels ?? {}).map(([name, model]) => (
-                <p key={name}>
-                  {name} · {model}
-                </p>
-              ))}
-              {activeGoal.authScope.materials.map((m) => (
-                <p key={m.sourceId}>
-                  {docs.find((d) => d.id === m.sourceId)?.name ?? m.sourceId} · {m.sourceVersion} ·{' '}
-                  {m.ranges.map((r) => r.first + '–' + r.last).join('、')}
-                  {activeGoal.authScope?.memberFirstSourceIds?.includes(m.sourceId)
-                    ? ` · ${tr('先交成员查阅')}`
-                    : ''}
-                </p>
-              ))}
-            </details>
-          ) : null}
-          {activeGoal.authScope?.engine === 'native' && nativeStudyMismatchOrError && (
-            <Alert text={tr('研究状态暂不可用或与当前目标不匹配。')} />
+        <GoalDetailView
+          activeGoal={activeGoal}
+          docs={docs}
+          statusLabels={STATUS_LABELS}
+          actionLabels={ACTION_LABELS}
+          availableActions={(Object.keys(ACTION_LABELS) as PromptAction[]).filter((action) =>
+            available(activeGoal, action),
           )}
-          {activeGoal.authScope?.engine === 'native' && validNativeStudy && (
-            <div className="explain" aria-label={tr('原生研究审批状态')}>
-              <UsageDetails usage={validNativeStudy.budget?.usage} />
-              <p>
-                <strong>{tr('原生调度')}</strong> · {approvalPolicyLabel(validNativeStudy.limits?.planApproval)}
-                {waitingReasonLabel(validNativeStudy.waitingReason)
-                  ? ` · ${waitingReasonLabel(validNativeStudy.waitingReason)}`
-                  : ''}
-              </p>
-              <p className="hint">
-                {tr('待处理审批')}：{validNativeStudy.reviews?.length ?? 0} · {tr('研究分支')}：
-                {validNativeStudy.nodes?.length ?? 0} · {tr('成员异议')}：
-                {validNativeStudy.memberObjections?.length ?? 0}
-              </p>
-              <p className="hint">{tr('此研究已由原生调度接管，请在原生研究视图中查看进度与执行控制。')}</p>
-            </div>
-          )}
-          {hasUnknownReceipts(activeGoal.unknownReceipts) && (
-            <Alert text={tr('此目标存在未知回执，确认授权前请先核对。')} />
-          )}
-
-          {!!activeGoal.acceptance.length && (
-            <div>
-              <strong>{tr('验收标准')}</strong>
-              <ul>
-                {activeGoal.acceptance.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="explain">
-            <p>
-              {tr('调用次数')}：{activeGoal.budgetSpent} / {activeGoal.budgetCap} ·{' '}
-              {tr('剩余预算')}：{activeGoal.budgetRemaining}
-            </p>
-            {activeGoal.lastProgressAt ? (
-              <p>
-                {tr('最近进展')}：{formatUnixTime(activeGoal.lastProgressAt)}
-                {activeGoal.lastProgressKind ? ` (${goalEventLabel(activeGoal.lastProgressKind)})` : ''}
-              </p>
-            ) : null}
-            {activeGoal.blocker && (
-              <p>
-                {tr('阻塞原因')}：{goalEventLabel(activeGoal.blocker)}
-              </p>
-            )}
-            {activeGoal.nextStep && (
-              <p>
-                {tr('下一步')}：{activeGoal.nextStep}
-              </p>
-            )}
-            {activeGoal.endReason && (
-              <p>
-                {tr('结束原因')}：{goalEventLabel(activeGoal.endReason)}
-              </p>
-            )}
-            {activeGoal.inFlightOnStop ? (
-              <p>
-                {tr('停止时在途请求')}：{formatSummaryValue(activeGoal.inFlightOnStop)}
-              </p>
-            ) : null}
-            {formatSummaryValue(activeGoal.completedItems) ? (
-              <p>
-                {tr('已完成项')}：{formatSummaryValue(activeGoal.completedItems)}
-              </p>
-            ) : null}
-            {formatSummaryValue(activeGoal.pendingItems) ? (
-              <p>
-                {tr('待处理项')}：{formatSummaryValue(activeGoal.pendingItems)}
-              </p>
-            ) : null}
-            {!!activeGoal.requiredAnswers?.length && (
-              <p>
-                {tr('必答项')} · {activeGoal.requiredAnswers.join(' · ')}
-              </p>
-            )}
-            {!!activeGoal.verifiedAnswers?.length && (
-              <div>
-                <strong>{tr('已核验的回答')}</strong>
-                <ul>
-                  {activeGoal.verifiedAnswers.map((entry, idx) => {
-                    const formatted = formatVerifiedAnswer(entry)
-                    return (
-                      <li key={`${formatted.id}-${idx}`}>
-                        <span>{formatted.id}</span>
-                        {formatted.artifactId ? ` · ${tr('产出')}：${formatted.artifactId}` : ''}
-                        {formatted.basis ? ` · ${tr('依据')}：${formatted.basis}` : ''}
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-            )}
-            <details>
-              <summary>{tr('运行详情')}</summary>
-              <p>
-                {tr('目标版本')}：v{activeGoal.version} · {tr('授权版本')}：{activeGoal.authVersion} ·{' '}
-                {tr('收尾预留')}：{activeGoal.closeoutReserve}
-                {typeof activeGoal.stalledRounds === 'number'
-                  ? ` · ${tr('停滞轮数')}：${activeGoal.stalledRounds}`
-                  : ''}
-                {activeGoal.ownerInstanceId ? ` · ${tr('实例')}：${activeGoal.ownerInstanceId}` : ''}
-              </p>
-            {activeGoal.taskIds?.length > 0 && (
-              <p>
-                {tr('关联任务')}：{activeGoal.taskIds.join('、')}
-              </p>
-            )}
-            {formatSummaryValue(activeGoal.evidenceVersions) ? (
-              <p>
-                {tr('证据版本')}：{formatSummaryValue(activeGoal.evidenceVersions)}
-              </p>
-            ) : null}
-            {formatSummaryValue(activeGoal.manuscriptVersions) ? (
-              <p>
-                {tr('稿件版本')}：{formatSummaryValue(activeGoal.manuscriptVersions)}
-              </p>
-            ) : null}
-            </details>
-          </div>
-
-          {activeGoal.runIds?.length > 0 && (
-            <div>
-              <strong>{tr('关联研究')}</strong>
-              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                {activeGoal.runIds.map((runId) => (
-                  <div key={runId} className="row" style={{ gap: 6 }}>
-                    <button type="button" className="text-btn" onClick={() => openRun(runId)}>
-                      {runId}
-                    </button>
-                    {activeGoal.authScope?.engine === 'native' &&
-                      openStudy &&
-                      runId === latestNativeRunId &&
-                      !!validNativeStudy && (
-                        <button type="button" className="secondary" onClick={() => openStudy(runId)}>
-                          {tr('打开研究图')}
-                        </button>
-                      )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {activeGoal.history?.length > 0 && (
-            <details>
-              <summary>
-                {tr('历史记录')} ({activeGoal.history.length})
-              </summary>
-              <ul>
-                {activeGoal.history.map((entry, idx) => (
-                  <li key={idx}>
-                    <strong>{goalEventLabel(entry.event)}</strong> ({tr('授权版本')} {entry.authVersion}) —{' '}
-                    {entry.objective}
-                    {entry.acceptance?.length > 0 && (
-                      <div className="hint">{entry.acceptance.join('；')}</div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </section>
+          mutationsDisabled={mutationsDisabled}
+          nativeStudyMismatchOrError={nativeStudyMismatchOrError}
+          validNativeStudy={validNativeStudy}
+          latestNativeRunId={latestNativeRunId}
+          onOpenEdit={openEdit}
+          onOpenConfirm={openConfirm}
+          onOpenVerify={openVerify}
+          onPromptAction={setPromptAction}
+          onOpenRun={openRun}
+          onOpenStudy={openStudy}
+        />
       )}
     </Dialog>
   )
