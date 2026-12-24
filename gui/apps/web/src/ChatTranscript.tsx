@@ -1,7 +1,7 @@
 import type { ReactNode, RefObject } from 'react'
-import { ArrowRight, Clipboard, Compass, FileText, Pause, Play, UserRound } from 'lucide-react'
+import { ArrowRight, Clipboard, Compass, FileText, Pause, Play, RotateCcw, UserRound } from 'lucide-react'
 import type { ContextUsage, Interaction, Material, Message, Session } from './api'
-import { err, paths, refresh } from './api'
+import { err, friendlyError, paths, refresh } from './api'
 import { MisakaLogo } from './community/MisakaLogo'
 import { examples } from './examples'
 import { UsageLine } from './GenerationControls'
@@ -30,6 +30,14 @@ export interface ChatTranscriptProps {
   renderBranchAction: (message: Message, index: number) => ReactNode
   onCommand: (session: Session, action: string) => Promise<void>
   onNotice: (text: string, bad?: boolean) => void
+  onNoticeError: (e: unknown) => void
+  onRetryLast?: () => void
+  onRegenerateLast?: () => void
+  canGoals?: boolean
+  onOpenSettings?: () => void
+  onOpenGoals?: () => void
+  onOpenLibrary?: () => void
+  onReconnect?: () => void
   onConfirmResume: () => void
   sampleId: (sampleIndex: number, docIndex: number) => string
 }
@@ -55,9 +63,25 @@ export function ChatTranscript({
   renderBranchAction,
   onCommand,
   onNotice,
+  onNoticeError,
+  onRetryLast,
+  onRegenerateLast,
+  canGoals = false,
+  onOpenSettings,
+  onOpenGoals,
+  onOpenLibrary,
+  onReconnect,
   onConfirmResume,
   sampleId,
 }: ChatTranscriptProps) {
+  const hasUserMessage = messages.some((m) => m.role === 'user' && m.text.trim())
+  const lastAssistantIndex = (() => {
+    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+      if (messages[idx].role !== 'user') return idx
+    }
+    return -1
+  })()
+  const activeFriendly = active?.error ? friendlyError(active.error) : null
   return (
     <div
       className={multi ? 'tile-grid scroll' : 'scroll thread'}
@@ -109,6 +133,22 @@ export function ChatTranscript({
               >
                 <Clipboard />
               </button>
+              {!inExample &&
+                !posting &&
+                hasUserMessage &&
+                i === lastAssistantIndex &&
+                lastAssistantIndex === messages.length - 1 &&
+                onRegenerateLast && (
+                  <button
+                    type="button"
+                    className="message-branch"
+                    aria-label={tr('重新生成')}
+                    onClick={onRegenerateLast}
+                  >
+                    <RotateCcw />
+                    {tr('重新生成')}
+                  </button>
+                )}
               {renderBranchAction(m, i)}
             </div>
           ),
@@ -136,7 +176,7 @@ export function ChatTranscript({
                     <button
                       className="secondary"
                       key={a}
-                      onClick={() => void onCommand(active, a).catch((e) => onNotice(err(e), true))}
+                      onClick={() => void onCommand(active, a).catch((e) => onNoticeError(e))}
                     >
                       {a === 'pause' ? <Pause /> : <Play />}
                       {a === 'pause' ? tr('暂停') : tr('继续')}
@@ -146,7 +186,45 @@ export function ChatTranscript({
             <RichText text={active?.preview || ''} sources={picked} onRead={onRead} />
           </div>
         )}
-        {active?.error && <Alert text={active.error} />}
+        {activeFriendly && (
+          <div className="ask">
+            <Alert text={activeFriendly.text} />
+            {((!inExample && !posting && hasUserMessage && !!onRetryLast) ||
+              (activeFriendly.action === 'settings' && !!onOpenSettings) ||
+              (activeFriendly.action === 'goals' && canGoals && !!onOpenGoals) ||
+              (activeFriendly.action === 'library' && !!onOpenLibrary) ||
+              (activeFriendly.action === 'retry' && !!onReconnect)) && (
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                {!inExample && !posting && hasUserMessage && onRetryLast && (
+                  <button type="button" className="secondary" onClick={onRetryLast}>
+                    <RotateCcw size={14} />
+                    {tr('重试上一条')}
+                  </button>
+                )}
+                {activeFriendly.action === 'settings' && onOpenSettings && (
+                  <button type="button" className="text-btn" onClick={onOpenSettings}>
+                    {tr('打开模型设置')}
+                  </button>
+                )}
+                {activeFriendly.action === 'goals' && canGoals && onOpenGoals && (
+                  <button type="button" className="text-btn" onClick={onOpenGoals}>
+                    {tr('查看持续目标')}
+                  </button>
+                )}
+                {activeFriendly.action === 'library' && onOpenLibrary && (
+                  <button type="button" className="text-btn" onClick={onOpenLibrary}>
+                    {tr('打开材料库')}
+                  </button>
+                )}
+                {activeFriendly.action === 'retry' && onReconnect && (
+                  <button type="button" className="text-btn" onClick={onReconnect}>
+                    {tr('重新连接')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {asks
           .filter((a) => a.sessionId === focusedId)
           .map((a) => (

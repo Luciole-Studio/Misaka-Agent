@@ -10,6 +10,13 @@ export const dictionary: Record<string, [string, string]> = {
     '環境チェックを実行できません。ローカルサービスが起動しているか確認してください。',
   ],
   '建议：': ['Suggestion: ', '推奨対処：'],
+  重新生成: ['Regenerate', '再生成'],
+  重试上一条: ['Retry last message', '直前の質問を再試行'],
+  请先选择材料: ['Select materials first', '先に資料を選択してください'],
+  '按 Ctrl / ⌘ + K 找回草稿与归档对话，Ctrl / ⌘ + G 打开持续目标，Ctrl / ⌘ + , 打开模型设置，Ctrl / ⌘ + B 切换侧栏，Ctrl / ⌘ + / 聚焦输入框。Alt + ↑ / ↓ 在本对话的问题和当前草稿间切换。Shift + Enter 换行。回答中写的下一条只留在本机，取回后可改写。停止回答只影响本条对话。': [
+    'Press Ctrl / ⌘ + K to search drafts and archived chats, Ctrl / ⌘ + G for Goals, Ctrl / ⌘ + , for Model Settings, Ctrl / ⌘ + B to toggle the sidebar, and Ctrl / ⌘ + / to focus the composer. Use Alt + ↑ / ↓ to jump between questions and your draft. Shift + Enter adds a newline. Queued messages stay local and editable. Stopping only affects this conversation.',
+    'Ctrl / ⌘ + K で下書きやアーカイブを検索、Ctrl / ⌘ + G で継続目標、Ctrl / ⌘ + , でモデル設定、Ctrl / ⌘ + B でサイドバー切替、Ctrl / ⌘ + / で入力欄へ移動できます。Alt + ↑ / ↓ で質問と下書きを移動、Shift + Enter で改行します。待機中のメッセージはローカルに保存され編集可能です。停止はこの会話のみに適用されます。',
+  ],
   首次请求: ['First request', '初回リクエスト'],
   前缀复用: ['Prefix reused', 'プレフィックス再利用'],
   切换模型: ['Model changed', 'モデル変更'],
