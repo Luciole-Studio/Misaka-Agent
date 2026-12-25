@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/tag/desktop-pilot-v0.7.2"><img alt="Desktop GUI v0.7.2 Pilot" src="https://img.shields.io/badge/Desktop_GUI-v0.7.2_Pilot-cb3862?style=flat-square"></a>
-  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.37" src="https://img.shields.io/badge/CLI_Release-v0.19.37-3b2e35?style=flat-square"></a>
+  <a href="https://github.com/Luciole-Studio/Misaka-Agent/releases/latest"><img alt="CLI Release v0.19.38" src="https://img.shields.io/badge/CLI_Release-v0.19.38-3b2e35?style=flat-square"></a>
   <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/Platforms-macOS_%7C_Linux_%7C_Windows-594750?style=flat-square">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-4a5d73?style=flat-square">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-6b5b63?style=flat-square"></a>

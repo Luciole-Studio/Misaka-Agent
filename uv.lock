@@ -905,7 +905,7 @@ ws = [
 
 [[package]]
 name = "misaka"
-version = "0.19.37"
+version = "0.19.38"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },
