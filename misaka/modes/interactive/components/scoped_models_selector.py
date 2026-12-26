@@ -9,7 +9,7 @@ import asyncio
 import inspect
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from misaka.ai.types import Model
 from misaka.modes.interactive.model_search import ModelSearchItem, getModelSearchText
@@ -32,6 +32,7 @@ from .keybinding_hints import keyDisplayText
 type EnabledIds = list[str] | None
 
 _UNSET: object = object()
+_callbackTasks: set[asyncio.Task[Any]] = set()
 
 
 def _invoke_callback(callback_result: object) -> None:
@@ -42,7 +43,9 @@ def _invoke_callback(callback_result: object) -> None:
     except RuntimeError:
         asyncio.run(callback_result)
     else:
-        loop.create_task(callback_result)
+        task = loop.create_task(callback_result)
+        _callbackTasks.add(task)
+        task.add_done_callback(_callbackTasks.discard)
 
 
 def isEnabled(enabledIds: EnabledIds, id: str) -> bool:

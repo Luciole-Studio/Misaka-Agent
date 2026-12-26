@@ -108,6 +108,16 @@ class Attempt:
         self._midline = False
         self._held = self._nudged = self._continued = False
         self._idle_ends = False
+        self._bg_tasks = set()
+
+    def _spawn(self, coro):
+        tasks = getattr(self, "_bg_tasks", None)
+        if tasks is None:
+            tasks = self._bg_tasks = set()
+        task = asyncio.ensure_future(coro)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return task
 
     def _print(self, text):
         if self.out is not None:
@@ -134,7 +144,7 @@ class Attempt:
         """Ctrl-C: end the running turn; the card keeps running and the session waits."""
         if self.busy:
             self._print("[cancelling this turn]")
-            asyncio.ensure_future(self._cancel())
+            self._spawn(self._cancel())
         else:
             self._print(f"[{self.name} is idle; close the pane or stop the card to end it]")
 
@@ -145,7 +155,7 @@ class Attempt:
         self.stopping = True
         self.wake.set()
         if self.busy:
-            asyncio.ensure_future(self._cancel(force=True))
+            self._spawn(self._cancel(force=True))
 
     async def _cancel(self, force=False):
         with contextlib.suppress(AcpError):
@@ -488,6 +498,13 @@ class Attempt:
 
     async def close(self):
         try:
+            bg = getattr(self, "_bg_tasks", None)
+            if bg:
+                pending = list(bg)
+                bg.clear()
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
             if self.client is not None:
                 await self.client.close()
             if self.transcript is not None:

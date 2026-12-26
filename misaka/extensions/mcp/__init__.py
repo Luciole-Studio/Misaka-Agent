@@ -735,7 +735,9 @@ def createMcpExtension(options: McpExtensionOptions | None = None) -> ExtensionF
                 ]
                 if len(ready) == 0 or signal_aborted(signal):
                     return
-                allReady: asyncio.Future[Any] = asyncio.ensure_future(asyncio.wait([attempt for _server, attempt in ready]))
+                allReady: asyncio.Future[Any] = asyncio.ensure_future(  # noqa: RUF006 - held in racing until wait() settles and cancelled in finally
+                    asyncio.wait([attempt for _server, attempt in ready])
+                )
                 racing: set[asyncio.Future[Any]] = {allReady}
                 aborting = asyncio.ensure_future(wait_for_abort(signal)) if signal is not None else None
                 if aborting is not None:

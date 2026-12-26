@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
 import time
@@ -24,6 +25,18 @@ from misaka.mcp.oauth.flow import authorizeMcp
 from misaka.mcp.oauth.provider import McpOAuthProvider, MemoryOAuthStateStore
 
 from . import desk_connectors, preferences
+
+_logger = logging.getLogger(__name__)
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+def _discard_background_task(task: asyncio.Task[None]) -> None:
+    _background_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _logger.debug("MCP OAuth listener cleanup failed: %s", exc, exc_info=exc)
 
 
 @contextmanager
@@ -256,7 +269,9 @@ async def start(request, wid, account):
 
     def expired():
         if pending.pop(ticket, None):
-            asyncio.create_task(listener.close())
+            task = asyncio.create_task(listener.close())
+            _background_tasks.add(task)
+            task.add_done_callback(_discard_background_task)
 
     asyncio.get_running_loop().call_later(185, expired)
     return {"url": url, "ticket": ticket}

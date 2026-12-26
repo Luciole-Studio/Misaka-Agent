@@ -1256,6 +1256,7 @@ class NetworkPart:
         self.commands = []
         self.receive_notifications = receive_notifications
         self._pending_watch = None
+        self._bg_tasks: set[asyncio.Task] = set()
         self.runtime = SisterRuntime(None, _con, _cfg)
         collector = ToolCollector()
         _install(collector, self.runtime)
@@ -1265,22 +1266,40 @@ class NetworkPart:
         self.session = session
         self.runtime.session = session
 
+    def _spawn(self, coro):
+        tasks = getattr(self, "_bg_tasks", None)
+        if tasks is None:
+            tasks = self._bg_tasks = set()
+        task = asyncio.ensure_future(coro)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return task
+
     async def session_start(self, event, ctx):
         if not self.receive_notifications:
             return
         await self._resume_briefing(event, ctx)
         await self._settle_orphans()
-        asyncio.ensure_future(self._collect_pending(ctx))
+        self._spawn(self._collect_pending(ctx))
         self._pending_watch = asyncio.ensure_future(self._watch_pending(ctx))
 
     async def before_agent_start(self, event, ctx):
         if self.receive_notifications and event.get("messageType", "user") == "user":
-            asyncio.ensure_future(self._collect_pending(ctx))
+            self._spawn(self._collect_pending(ctx))
 
     async def session_shutdown(self, event, ctx):
+        pending = []
         if self._pending_watch is not None:
-            self._pending_watch.cancel()
+            pending.append(self._pending_watch)
             self._pending_watch = None
+        bg = getattr(self, "_bg_tasks", None)
+        if bg:
+            pending.extend(bg)
+            bg.clear()
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await self.runtime.close()
 
     async def _watch_pending(self, ctx):

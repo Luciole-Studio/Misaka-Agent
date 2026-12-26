@@ -255,8 +255,9 @@ async def test_a_write_that_is_aborted_returns_aborted(env: NodeExecutionEnv, tm
         await asyncio.sleep(0.01)
         cancellable.cancel()
 
-    asyncio.ensure_future(abortSoon())
+    abort_task = asyncio.ensure_future(abortSoon())
     result = await env.writeFile("big.bin", bytes(300 * 1024 * 1024), cancellable.context)
+    await abort_task
     assert result["ok"] is False
     assert result["error"].code == "aborted"
 

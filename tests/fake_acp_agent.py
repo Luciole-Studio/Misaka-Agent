@@ -33,6 +33,7 @@ class Agent:
         self.mcp = None
         self.stack = contextlib.AsyncExitStack()
         self.session = None
+        self._tasks: set[asyncio.Task] = set()
 
     def send(self, message):
         sys.stdout.write(json.dumps(message) + "\n")
@@ -136,7 +137,9 @@ class Agent:
             await self.connect(params.get("mcpServers"))
             self.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
         elif method == "session/prompt":
-            asyncio.ensure_future(self.turn(message))
+            task = asyncio.ensure_future(self.turn(message))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
         elif method == "session/cancel":
             log("cancel")
             self.cancel.set()

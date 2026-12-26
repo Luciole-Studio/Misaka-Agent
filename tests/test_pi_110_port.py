@@ -221,6 +221,8 @@ async def test_agent_settled_reports_whether_the_run_was_aborted(tmp_path):
 
         started = asyncio.Event()
 
+        stream_tasks: set[asyncio.Task] = set()
+
         def waitForAbort(model, _context, options=None):
             output = AssistantMessageEventStream()
             message = _assistant([TextContent(text="")]).model_copy(
@@ -234,7 +236,9 @@ async def test_agent_settled_reports_whether_the_run_was_aborted(tmp_path):
                 output.push(ErrorEvent(reason="aborted", error=aborted))
                 output.end()
 
-            asyncio.ensure_future(run())
+            task = asyncio.ensure_future(run())
+            stream_tasks.add(task)
+            task.add_done_callback(stream_tasks.discard)
             return output
 
         session.agent.streamFunction = waitForAbort
