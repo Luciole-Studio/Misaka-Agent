@@ -14,7 +14,7 @@ class Terminal:
 
     async def input(self, title):
         print(title, file=sys.stderr, flush=True)
-        return input().strip()
+        return input().strip()  # noqa: ASYNC250 - standalone single-task CLI prompt; to_thread(input) blocks non-daemon shutdown on Ctrl-C
 
     async def select(self, title, choices):
         for index, choice in enumerate(choices, 1):

@@ -1065,6 +1065,15 @@ def _isWebSocketSessionExpired(entry: _CachedWebSocketConnection) -> bool:
     return int(time.time() * 1000) - entry.createdAt >= _SESSION_WEBSOCKET_MAX_AGE_MS
 
 
+_silentCloseTasks: set[asyncio.Task[Any]] = set()
+
+
+def _discardSilentCloseTask(task: asyncio.Task[Any]) -> None:
+    _silentCloseTasks.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 def _closeWebSocketSilently(socket: Any, code: int = 1000, reason: str = "done") -> None:
     try:
         result = socket.close(code, reason)
@@ -1080,7 +1089,9 @@ def _closeWebSocketSilently(socket: Any, code: int = 1000, reason: str = "done")
         except Exception:  # noqa: BLE001 - as above
             return
     else:
-        loop.create_task(result)
+        task = loop.create_task(result)
+        _silentCloseTasks.add(task)
+        task.add_done_callback(_discardSilentCloseTask)
 
 
 def _scheduleSessionWebSocketExpiry(sessionId: str, accountId: str, entry: _CachedWebSocketConnection) -> None:
