@@ -23,7 +23,7 @@ def localeSortKey(value: str) -> tuple[tuple[int, ...], tuple[tuple[int, ...], .
     primary: list[int] = []
     secondary: list[tuple[int, ...]] = []
     tertiary: list[int] = []
-    for char in value:
+    for char in unicodedata.normalize("NFC", value):
         decomposed = unicodedata.normalize("NFD", char)
         base = decomposed[0]
         folded = base.lower()
