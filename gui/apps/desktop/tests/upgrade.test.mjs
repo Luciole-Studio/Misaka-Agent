@@ -8,6 +8,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 const installer = readFileSync(new URL("../build/installer.nsi", import.meta.url), "utf8");
 
+test("only the fresh program directory gets sandbox read access before extraction", () => {
+  const create = installer.indexOf("CreateDirectoryW");
+  const grant = installer.indexOf('"$SYSDIR\\icacls.exe" "$Stage" /grant "*S-1-15-2-1:(OI)(CI)(RX)"');
+  const extract = installer.indexOf("File /r");
+  assert.ok(create >= 0 && create < grant && grant < extract);
+  assert.match(installer.slice(create, grant), /StrCmp \$0 0 prepareFailed/);
+  assert.equal(installer.match(/icacls\.exe/gi)?.length, 1);
+  assert.match(installer.slice(grant, extract), /Pop \$0\s+ClearErrors\s+$/);
+});
+
+test("self-check reports the child status without changing the installer exit code", () => {
+  const check = installer.slice(installer.indexOf("--misaka-verify-install"), installer.indexOf("passed:"));
+  assert.match(check, /StrCpy \$2 43\s+IntFmt \$ProbeCode "0x%08X" \$0/);
+  assert.match(check, /StrCmp \$ProbeCode "0x80000003"/);
+  assert.match(check, /SetErrorLevel \$2\s+Abort/);
+  assert.equal(installer.match(/^LangString SandboxHint /gm)?.length, 3);
+});
+
 function profileFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "旧版 用户 "));
   t.after(() => rmSync(root, { recursive: true, force: true }));

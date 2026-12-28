@@ -61,6 +61,11 @@ LangString Unsigned ${LANG_JAPANESE} "未署名の試用版です。配布元と
 !insertmacro Messages ${LANG_SIMPCHINESE} "仅安装给当前用户。请先退出 Misaka，下一步可选择程序目录。安装和卸载都会保留用户资料、项目和设置。" "启动 Misaka" "需要 64 位 Windows。" "请选择本机磁盘中的应用目录，不能使用磁盘根目录或覆盖已有构建。" "安装检查未通过。原版本和项目已保留。" "部分应用文件仍被占用，卸载尚未完成。请退出 Misaka 后重试。"
 !insertmacro Messages ${LANG_JAPANESE} "現在のユーザーのみにインストールします。事前に Misaka を終了してください。次の画面で保存先を選択できます。文書と設定は維持されます。" "Misaka を起動" "64 ビット版 Windows が必要です。" "ローカルの別のフォルダーを選択してください。" "起動確認に失敗しました。以前のバージョンと文書は維持されます。" "一部のファイルが使用中です。Misaka を終了して再試行してください。"
 
+LangString SandboxHint ${LANG_ENGLISH} "Windows folder permissions may prevent startup. Try the default installation folder or another location."
+LangString SandboxHint ${LANG_SIMPCHINESE} "Windows 目录权限可能阻止了程序启动。请尝试使用默认安装目录或其他目录。"
+LangString SandboxHint ${LANG_JAPANESE} "Windows のフォルダー権限が起動を妨げている可能性があります。既定のインストール先か別のフォルダーをお試しください。"
+
+Var ProbeCode
 Var Base
 Var SlotPath
 Var Stage
@@ -119,9 +124,16 @@ Section "Misaka"
   IfErrors prepareFailed
   Delete "$Stage"
   IfErrors prepareFailed
+  ; Never grant access to an existing directory, even if the temporary name was reused.
+  System::Call 'kernel32::CreateDirectoryW(w "$Stage", p 0) i .r0'
+  StrCmp $0 0 prepareFailed
   StrCpy $INSTDIR "$Stage"
   SetOutPath "$INSTDIR"
-  IfErrors prepareFailed
+  IfErrors failed
+  ; Electron checks sandbox access to icudtl.dat. Let the probe decide if the grant fails.
+  nsExec::Exec '"$SYSDIR\icacls.exe" "$Stage" /grant "*S-1-15-2-1:(OI)(CI)(RX)"'
+  Pop $0
+  ClearErrors
   File /r "${PAYLOAD}\*.*"
   IfErrors failed
   StrCpy $2 42
@@ -130,6 +142,7 @@ Section "Misaka"
   IfErrors failed
   StrCmp $0 0 passed
   StrCpy $2 43
+  IntFmt $ProbeCode "0x%08X" $0
   failed:
     SetOutPath "$TEMP"
     ; Only names from the packaged payload are eligible, never the chosen base.
@@ -139,7 +152,12 @@ Section "Misaka"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
   prepareFailed:
-    MessageBox MB_ICONSTOP "$(FailedCheck)" /SD IDOK
+    StrCmp $ProbeCode "" showFailure
+    StrCmp $ProbeCode "0x80000003" 0 +2
+      StrCpy $ProbeCode "$ProbeCode$\r$\n$(SandboxHint)"
+    StrCpy $ProbeCode "$\r$\n$ProbeCode"
+  showFailure:
+    MessageBox MB_ICONSTOP "$(FailedCheck)$ProbeCode" /SD IDOK
     SetErrorLevel $2
     Abort
   passed:
