@@ -73,7 +73,7 @@ def _fetch(identifier, sources):
     return bundle
 
 
-def _install(identifier, *, sources, category='', force=False, update=False, bundle=None):
+def _install(identifier, *, sources, category='', force=False, update=False, bundle=None, scan_confirmed=False):
     from .vendor import skillevaluator_scan as tier1
     from .vendor import skills_hub as hub
     from .vendor import skills_hub_install as native
@@ -117,7 +117,8 @@ def _install(identifier, *, sources, category='', force=False, update=False, bun
         "fresh": True,
     }
     scan.scan_provenance = provenance
-    allowed, reason = guard.should_allow_install(scan, force=force)
+    # Store approval covers the reviewed bundle, never replacement of local edits.
+    allowed, reason = guard.should_allow_install(scan, force=force or scan_confirmed)
     try:
         advisory = tier1.run_tier1_scan(stage) if tier1.tier1_advisory_enabled() else tier1.Tier1Report(available=False, error='disabled')
     except Exception as error:  # noqa: BLE001 - advisory dependency failures never bypass or replace enforcement
@@ -225,7 +226,10 @@ def _run(operation, name, **kw):
         return {'success': True, 'updates': install.check_for_skill_updates(sources=_sources(sources))}
     if operation == 'hub-install':
         identifier = kw['bundle'].identifier if kw.get('bundle') is not None else name
-        return _install(identifier, sources=_sources(sources), category=kw.get('category', ''), force=kw.get('force', False), bundle=kw.get('bundle'))
+        return _install(
+            identifier, sources=_sources(sources), category=kw.get('category', ''),
+            force=kw.get('force', False), bundle=kw.get('bundle'), scan_confirmed=kw.get('scan_confirmed', False),
+        )
     if operation == 'hub-update':
         record = hub.HubLockFile().get_installed(name)
         if not record:
@@ -233,7 +237,11 @@ def _run(operation, name, **kw):
         path = install._resolve_lock_install_path(record['install_path'], name)
         if path.exists() and guard.content_hash(path) != record['content_hash'] and not kw.get('force'):
             raise ValueError('Local Skill was edited; explicit force is required to overwrite it.')
-        return _install(record['identifier'], sources=[src for src in _sources(sources) if install._source_matches(src, record['source'])], force=kw.get('force', False), update=True, bundle=kw.get('bundle'))
+        return _install(
+            record['identifier'], sources=[src for src in _sources(sources) if install._source_matches(src, record['source'])],
+            force=kw.get('force', False), update=True, bundle=kw.get('bundle'),
+            scan_confirmed=kw.get('scan_confirmed', False),
+        )
     if operation == 'hub-uninstall':
         ok, message = install.uninstall_skill(name)
         return {'success': ok, 'message': message}

@@ -974,7 +974,7 @@ def _install_item(root: Path, wid: str, cmd: InstallBody) -> dict[str, Any]:
             target_arg,
             scope=scope,
             actor="user_store",
-            force=bool(inspected["requiresTrustConfirm"] and cmd.trustConfirmed),
+            scan_confirmed=bool(inspected["requiresTrustConfirm"] and cmd.trustConfirmed),
             bundle=bundle,
         )
         if not res.get("success"):

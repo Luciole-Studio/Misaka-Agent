@@ -191,7 +191,7 @@ def test_user_store_install_bypasses_agent_forbid_gate_but_honors_off_and_blocke
 
 
 def test_privileged_skill_requires_digest_confirmation_then_enables_in_one_step(store_service):
-    client, _, _, base = store_service
+    client, root, wid, base = store_service
     catalog = client.get(f"{base}/catalog").json()
     script_item = next(i for i in catalog["items"] if i["source"] == "bundled" and i["hasScripts"])
 
@@ -223,6 +223,25 @@ def test_privileged_skill_requires_digest_confirmation_then_enables_in_one_step(
     body = ok.json()
     assert body["installed"] is True
     assert body["enabled"] is True
+
+    # Approving the incoming scripts does not authorize overwriting local work.
+    scope = store._scope(root, wid)
+    target = store._installed_global_map(scope)[body["name"]]["path"] / "SKILL.md"
+    original = target.read_bytes()
+    edited = original + b"\nLocal notes\n"
+    target.write_bytes(edited)
+    update = client.post(f"{base}/install", json={
+        "id": script_item["id"], "action": "update", "trustConfirmed": True, "digest": inspected["digest"],
+    })
+    assert update.status_code == 409, update.text
+    assert target.read_bytes() == edited
+
+    # The CLI retains its separate explicit force option under the normal write gate.
+    layers.write_skills_config({**layers.load_skills_config(), "skill_write_mode": "allow"})
+    _, bundle = store._inspect_item(root, wid, script_item["id"])
+    result = store.distribution.execute("hub-update", body["name"], scope=scope, bundle=bundle, force=True)
+    assert result["success"], result
+    assert target.read_bytes() == original
 
 
 def test_local_only_blocks_online_search_and_upstream_stubs(store_service, monkeypatch):
