@@ -13,7 +13,8 @@ import {
   type Workspace,
   type Setup,
 } from './api'
-import type { Catalog, MethodChoice } from './Marketplace'
+import type { MethodChoice } from './Marketplace'
+import { useWorkspaceSkills, workspaceMarketPath } from './useWorkspaceSkills'
 import type { DeskRun } from './desk/service'
 import { useLocale, tr } from './locale'
 import './commands.css'
@@ -85,9 +86,9 @@ export function useCommandMenu(
   const [pins, setPins] = useState(getPins)
   const panel = useRef<HTMLDivElement>(null)
   const w = c?.workspace || ''
-  const path = '/workspaces/' + url(w) + '/market'
+  const path = workspaceMarketPath(w)
   const actions = useGet<{ actions: Action[] }>(paths.actions(w, c?.session?.id || ''), !!c)
-  const methods = useGet<Catalog>(path, !!c && !!w && !!current)
+  const skills = useWorkspaceSkills(w, !!c && !!w && !!current)
   const links = useGet<{ connections: Record<string, { name: string; account?: string; url?: string }> }>(
     path + '/tools',
     !!c && !!w && current?.kind === '@',
@@ -132,8 +133,8 @@ export function useCommandMenu(
     list.push(...entries.filter((e) => ['doc.add', 'connections', 'team'].includes(e.id)))
   } else {
     list.push(...selected, ...entries.filter((e) => !pins.includes(e.id)))
-    for (const m of methods.data?.catalog || []) {
-      const inst = methods.data?.installed[m.id]
+    for (const m of skills.catalog) {
+      const inst = skills.installedMap[m.id]
       if (!inst?.enabled) continue
       list.push({
         id: 'method',

@@ -486,16 +486,23 @@ def pending_integrity_error(item, *, file_id=None):
     return None
 
 
-def evaluate_gate():
-    """Return the configured write decision and a user-facing explanation."""
+def evaluate_gate(*, actor: str = "agent"):
+    """Return the configured write decision and a user-facing explanation.
+
+    ``actor="user_store"`` represents an explicit human click inside Desktop Store UI:
+    it bypasses the agent-oriented ``forbid`` / ``ask`` staging gates while still
+    honoring a global ``off`` kill switch.
+    """
     mode = write_mode()
-    if mode == "allow":
-        return "allow", ""
     if mode == "off":
         return "off", (
             "Skill writing is disabled globally by the user. Do not retry or bypass the gate with shell or file tools. "
             "Only the user may enable it again."
         )
+    if actor == "user_store":
+        return "allow", ""
+    if mode == "allow":
+        return "allow", ""
     return "stage", (
         f"Skill writing is pending user review (skill_write_mode={mode}); nothing was written to the live skill tree. "
         "The user can inspect it with `misaka skills pending` and approve it with `misaka skills approve <id>`."

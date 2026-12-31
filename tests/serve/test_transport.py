@@ -271,6 +271,19 @@ def test_tickets_and_tokens_do_not_cross_instances(client):
     assert client.get("/api/hello", headers=session).status_code == 401
 
 
+@pytest.mark.parametrize("method", ["DELETE", "PUT", "PATCH"])
+def test_json_write_limit(client, method):
+    from starlette.responses import JSONResponse
+
+    async def read_body(request):
+        return JSONResponse({"size": len(await request.body())})
+
+    client.app.add_route("/api/v1/test-limit", read_body, methods=[method])
+    session = pair(client, client.app.state.auth.issue_code())
+    body = (b"x" * 524288 for _ in range(3))
+    assert client.request(method, "/api/v1/test-limit", headers=session, content=body).status_code == 413
+
+
 def test_reject_oversized_or_malformed_pair_body(client):
     assert client.post("/api/pair", json={"code": "x" * 8192}).status_code == 413
     chunks = (b"x" * 512 for _ in range(16))

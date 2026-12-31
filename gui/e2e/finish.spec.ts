@@ -43,7 +43,9 @@ test('UI fonts are local, cover all three languages and remain legible at narrow
     ),
   ).toBe(true)
   expect(remoteFonts).toEqual([])
-  for (const group of ['.side-head', '.navfoot', '.label', '.composer-bar', '.top']) {
+  await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+  await page.locator('.samples summary').click()
+  for (const group of ['.side-brand', '.navfoot', '.label', '.composer-bar', '.top']) {
     await expect(page.locator(group).first()).toHaveCSS('display', 'flex')
   }
   expect(
@@ -54,13 +56,14 @@ test('UI fonts are local, cover all three languages and remain legible at narrow
   ).toBeGreaterThanOrEqual(13)
   expect(
     await page
-      .locator('.project-picker svg')
+      .locator('.project-switcher-btn svg')
       .first()
       .evaluate((el) => el.getBoundingClientRect().width),
   ).toBeGreaterThanOrEqual(16)
-  await page.getByRole('button', { name: '外观与主题', exact: true }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '舒适', exact: true }).click()
   await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
   for (const width of [390, 820, 1024, 1366]) {
     await page.setViewportSize({ width, height: 710 })
     expect(await page.locator('.mode').evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(38)
@@ -73,7 +76,7 @@ test('UI fonts are local, cover all three languages and remain legible at narrow
 
 test('eight palettes preserve readable text and controls', async ({ page }) => {
   await page.goto(preview)
-  await page.getByRole('button', { name: '外观与主题', exact: true }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
   const dialog = page.getByRole('dialog')
   for (const brightness of ['深色', '浅色']) {
     await dialog.getByRole('button', { name: brightness, exact: true }).click()

@@ -48,7 +48,7 @@ test('community welcome, appearance and text size survive reload', async ({ page
   await expect(page.locator('.welcome-card')).toHaveCSS('width', '672px')
   await expect(page.locator('.hero,.landscape,.card-art')).toHaveCount(0)
   await page.getByLabel('研究问题').fill('一段不应遗失的草稿')
-  await page.getByRole('button', { name: '外观与主题', exact: true }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: '浅色', exact: true }).click()
   for (const option of ['经典默认', '天空', '森林绿', '羊皮纸']) {

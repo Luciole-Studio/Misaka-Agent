@@ -12,6 +12,7 @@ import {
   Search,
 } from 'lucide-react'
 import { api, cache, err, paths, url, useGet, type Setup } from './api'
+import { useWorkspaceSkills, workspaceMarketPath } from './useWorkspaceSkills'
 import { Dialog } from './Panels'
 import { Connections } from './MarketConnections'
 import { SkillDiscovery, useRecommendations, type Discovery } from './SkillDiscovery'
@@ -45,7 +46,7 @@ export type Catalog = {
   installed: Record<string, Installed>
   history: (MethodChoice & { action: string; at: string })[]
 }
-const marketPath = (w: string) => '/workspaces/' + url(w) + '/market'
+const marketPath = workspaceMarketPath
 const coordinatorRole = '总管'
 const roleText = (role: string) => (role === coordinatorRole ? tr(coordinatorRole) : role)
 const available = (entry: Installed | undefined, roles: string[]) =>
@@ -62,14 +63,14 @@ export function MethodPicker({
   value?: MethodChoice | null
   onChange: (m: MethodChoice | null) => void
 }) {
-  const { data, error, refetch } = useGet<Catalog>(marketPath(w), !!w)
+  const { data, storeData, catalog: catalogList, installedMap, error, refetch } = useWorkspaceSkills(w)
   const roles = [coordinatorRole, ...members]
-  const options = data?.catalog.filter((m) => available(data.installed[m.id], roles)) ?? []
+  const options = catalogList.filter((m) => available(installedMap[m.id], roles))
   const current = options.find((m) => m.id === value?.id)
-  const item = current && data?.installed[current.id]
+  const item = current && installedMap[current.id]
   const stale =
     value &&
-    data &&
+    (data || storeData) &&
     (!item ||
       item.version !== value.version ||
       !roles.includes(value.role) ||
@@ -77,7 +78,7 @@ export function MethodPicker({
       (value.digest && item.digest !== value.digest))
   function choose(id: string, target?: string) {
     const method = options.find((m) => m.id === id)
-    const entry = data?.installed[id]
+    const entry = installedMap[id]
     onChange(
       method && entry
         ? {
@@ -122,7 +123,7 @@ export function MethodPicker({
             )}
             {options.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.title} · {data?.installed[m.id].version.slice(0, 10)}
+                {m.title} · {(installedMap[m.id]?.version ?? '').slice(0, 10)}
               </option>
             ))}
           </select>
@@ -164,49 +165,48 @@ export function SkillPicker({
   initial,
   onChoose,
   close,
+  inline = false,
 }: {
   w: string
   initial: MethodChoice[]
-  onChoose: (method: MethodChoice) => void
+  onChoose: (method: MethodChoice, needsResearch: boolean) => void
   close: () => void
+  inline?: boolean
 }) {
-  const { data, error, refetch } = useGet<Catalog>(marketPath(w), !!w)
-  const choices = (data?.catalog || []).flatMap((method) => {
-    const installed = data?.installed[method.id]
-    return installed?.enabled
-      ? [
-          {
-            id: method.id,
-            title: method.title,
-            role: installed.role || coordinatorRole,
-            version: installed.version,
-            digest: installed.digest,
-            research:
-              !!method.requires?.length || (!!installed.role && installed.role !== coordinatorRole),
-          },
-        ]
-      : []
-  })
-  return (
-    <Dialog title={tr('使用研究方法')} close={close} wide>
+  const { data, catalog, installedMap, error, refetch } = useWorkspaceSkills(w)
+  const choices: Array<MethodChoice & { research: boolean }> = []
+  for (const method of catalog) {
+    const installed = installedMap[method.id]
+    if (!installed?.enabled) continue
+    choices.push({
+      id: method.id,
+      title: method.title,
+      role: installed.role || coordinatorRole,
+      version: installed.version,
+      digest: installed.digest,
+      research: !!method.requires?.length || (!!installed.role && installed.role !== coordinatorRole),
+    })
+  }
+  const content = (
+    <>
       <p className="explain">{tr('只列出此项目已启用的方法。选择后填入输入框，不会调用模型。')}</p>
       {error && <p role="alert">{err(error)}</p>}
       {data && !choices.length && (
         <p className="hint">{tr('没有已启用的方法，请先到插件市场安装或启用。')}</p>
       )}
       <div className="doclist method-list">
-        {choices.map((method) => (
+        {choices.map(({ research, ...method }) => (
           <button
             key={method.id}
             className="result"
             disabled={initial.some((item) => item.id === method.id)}
-            onClick={() => onChoose(method)}
+            onClick={() => onChoose(method, research)}
           >
             <span>
               <b>{method.title}</b>
               <small>
                 {method.version} · {method.role}
-                {method.research ? ' · ' + tr('用于研究计划') : ' · ' + tr('用于对话')}
+                {research ? ' · ' + tr('用于研究计划') : ' · ' + tr('用于对话')}
               </small>
             </span>
             <ChevronRight />
@@ -221,6 +221,13 @@ export function SkillPicker({
           {tr('完成')}
         </button>
       </div>
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('使用研究方法')} close={close} wide>
+      {content}
     </Dialog>
   )
 }
@@ -279,7 +286,7 @@ export function Marketplace({ w, close, onImport, connectionsFirst, initialConne
   )
 }
 
-function MarketContent({
+export function MarketContent({
   w,
   onImport,
   connectionsFirst,

@@ -83,6 +83,26 @@ export type Usagetrace = {
   [k: string]: unknown
 } | null
 export type Workspaceid4 = string
+export type Localonly = boolean
+export type Onlineblocked = boolean
+export type Remoteerror = string
+export type Args = string[]
+export type Category = string
+export type Command = string
+export type Description2 = string
+export type Key = string
+export type Label1 = string
+export type Secret = boolean
+export type Envfields = McpEnvField[]
+export type Id2 = string
+export type Name = string
+export type Offlinecompatible = boolean
+export type Offlinenote = string
+export type Transport = 'local' | 'streamable-http' | 'stdio'
+export type Url = string
+export type Version = string
+export type Servers = McpRegistryEntry[]
+export type Templates = McpRegistryEntry[]
 export type Requestid2 = string
 export type Status2 = 'accepted' | 'completed' | 'rejected' | 'unknown'
 export type Read = number
@@ -96,12 +116,12 @@ export type Confirmation1 = boolean
 export type Note = string
 export type Executionmode = 'read' | 'preview-confirm' | 'confirmed-receipt' | 'oauth' | 'interactive' | 'restricted'
 export type Guipath = string
-export type Id2 = string
+export type Id3 = string
 export type Choices = string[]
-export type Description2 = string
-export type Name = string
+export type Description3 = string
+export type Name1 = string
 export type Required = boolean
-export type Secret = boolean
+export type Secret1 = boolean
 export type Type = 'string' | 'integer' | 'boolean' | 'object' | 'array'
 export type Parameters1 = ParameterSpec[]
 export type Permission2 = 'local-read' | 'local-write' | 'external-read' | 'external-write' | 'oauth' | 'restricted'
@@ -113,7 +133,7 @@ export type Mcp = OperationSpec[]
 export type Accounts = string[]
 export type Credentialstorage = 'system-vault' | 'local-reference' | 'none'
 export type Defaultaccess1 = 'read-only'
-export type Id3 = 'github' | 'notion' | 'obsidian' | 'zotero' | 'folder' | 'generic'
+export type Id4 = 'github' | 'notion' | 'obsidian' | 'zotero' | 'folder' | 'generic'
 export type Offline = 'local-only' | 'unavailable'
 export type Recovery1 = string
 export type Tools = string[]
@@ -124,7 +144,7 @@ export type Web = OperationSpec[]
 export type Writeflow = string[]
 export type Allowedactions = string[]
 export type Error = string
-export type Id4 = string
+export type Id5 = string
 export type Role = 'user' | 'assistant'
 export type Sourceids = string[]
 export type Text = string
@@ -135,6 +155,111 @@ export type Revision1 = number
 export type State = 'idle' | 'working' | 'error' | 'paused'
 export type Title = string
 export type Workspaceid5 = string
+export type Account = string
+export type Args1 = string[]
+export type Command1 = string
+export type Confirmdigest = string
+export type Cwd = string | null
+export type Name2 = string
+export type Offlinenote1 = string
+export type Secretenvkeys = string[]
+export type Lasterror = string
+export type Pid = number | null
+export type Startedat = number | null
+export type State1 = 'running' | 'stopped' | 'crashed'
+export type Stderr = string
+export type Categories = string[]
+export type Builtin = number
+export type Bundledoffline = number
+export type Bundledscripts = number
+export type Enabled = number
+export type Installed = number
+export type Optionaltotal = number
+export type Upstreamstubs = number
+export type Category1 = string
+export type Description4 = string
+export type Digest = string
+export type Enabled1 = boolean
+export type Example = string
+export type Hasscripts = boolean
+export type Id6 = string
+export type Inputs = string
+export type Installed1 = boolean
+export type Isupstreamstub = boolean
+export type Latest = string
+export type Name3 = string
+export type Origin = string
+export type Previous = string | null
+export type Repo = string
+export type Requires = string[]
+export type Requirestrustconfirm = boolean
+export type Role1 = string
+export type Scriptfiles = string[]
+export type Scriptnotice = string
+export type Source = 'builtin' | 'bundled' | 'community'
+export type Tags = string[]
+export type Title1 = string
+export type Trusttier = 'builtin' | 'bundled_offline' | 'community_text_only' | 'community_privileged' | 'blocked'
+export type Version1 = string
+export type Items = StoreItem[]
+export type Localonly1 = boolean
+export type Role2 = string
+export type Storage = string
+export type Workspaceid6 = string
+export type Writemode = string
+export type Description5 = string
+export type Digest1 = string
+export type Files = string[]
+export type Category2 = string
+export type Description6 = string
+export type File = string
+export type Line = number
+export type Patternid = string
+export type Severity = string
+export type Findings = StoreFinding[]
+export type Hasscripts1 = boolean
+export type Id7 = string
+export type Isupstreamstub1 = boolean
+export type Name4 = string
+export type Preview1 = string
+export type Requires1 = string[]
+export type Requirestrustconfirm1 = boolean
+export type Scansummary = string
+export type Scanverdict = string
+export type Scriptfiles1 = string[]
+export type Scriptnotice1 = string
+export type Source1 = 'builtin' | 'bundled' | 'community'
+export type Title2 = string
+export type Trusttier1 = 'builtin' | 'bundled_offline' | 'community_text_only' | 'community_privileged' | 'blocked'
+export type Accent = string
+export type Bg = string
+export type Danger = string | null
+export type Fg = string
+export type Info = string | null
+export type Sidebar = string | null
+export type Success = string | null
+export type Surface = string | null
+export type Warning = string | null
+export type Codefont = string
+export type Accentonsurface0 = number
+export type Mutedonsurface0 = number
+export type Onaccentonaccent = number
+export type Passed = boolean
+export type Textonsurface0 = number
+export type Warnings = string[]
+export type Description7 = string
+export type Group = 'builtin' | 'community' | 'custom'
+export type Id8 = string
+export type Label2 = string
+export type Sourceformat = string
+export type Uifont = string
+export type Custom = ThemeRecord[]
+export type Maxcustom = number
+export type Presets = ThemeRecord[]
+export type Totalpresets = number
+export type Detectedformat = 'misaka-v1' | 'dsh-json' | 'ghostty'
+export type Saved = boolean
+export type Mode = 'light' | 'dark'
 
 export interface GuiContract {
   change: Change
@@ -144,9 +269,17 @@ export interface GuiContract {
   lcmPlan: LCMPlan
   lcmReceipt: LCMReceipt
   lcmUsage: LCMUsage
+  mcpRegistry: McpRegistryResponse
   receipt: Receipt
   serviceCatalog: ServiceCatalog
   snapshot: Snapshot
+  stdioMcpSpec: StdioMcpSpec
+  stdioMcpStatus: StdioMcpStatus
+  storeCatalog: StoreCatalog
+  storeInspect: StoreInspectResult
+  themeCatalog: ThemeCatalogResponse
+  themeImport: ThemeImportResponse
+  themePreview: ThemePreviewResponse
 }
 export interface Change {
   kind: Kind
@@ -249,6 +382,32 @@ export interface LCMUsage {
 export interface Usage {
   [k: string]: unknown
 }
+export interface McpRegistryResponse {
+  localOnly: Localonly
+  onlineBlocked: Onlineblocked
+  remoteError?: Remoteerror
+  servers: Servers
+  templates: Templates
+}
+export interface McpRegistryEntry {
+  args?: Args
+  category?: Category
+  command?: Command
+  description: Description2
+  envFields?: Envfields
+  id: Id2
+  name: Name
+  offlineCompatible?: Offlinecompatible
+  offlineNote?: Offlinenote
+  transport: Transport
+  url?: Url
+  version?: Version
+}
+export interface McpEnvField {
+  key: Key
+  label: Label1
+  secret?: Secret
+}
 export interface Receipt {
   requestId: Requestid2
   status: Status2
@@ -276,7 +435,7 @@ export interface OperationSpec {
   cost: CostSpec
   executionMode: Executionmode
   guiPath: Guipath
-  id: Id2
+  id: Id3
   parameters: Parameters1
   permission: Permission2
   recipients: Recipients
@@ -291,17 +450,17 @@ export interface CostSpec {
 }
 export interface ParameterSpec {
   choices?: Choices
-  description?: Description2
-  name: Name
+  description?: Description3
+  name: Name1
   required?: Required
-  secret?: Secret
+  secret?: Secret1
   type: Type
 }
 export interface ProviderCapability {
   accounts: Accounts
   credentialStorage: Credentialstorage
   defaultAccess: Defaultaccess1
-  id: Id3
+  id: Id4
   offline: Offline
   recovery: Recovery1
   tools: Tools
@@ -310,7 +469,7 @@ export interface ProviderCapability {
 export interface Snapshot {
   allowedActions: Allowedactions
   error?: Error
-  id: Id4
+  id: Id5
   messages: Messages
   ownerInstanceId: Ownerinstanceid1
   preview?: Preview
@@ -323,4 +482,164 @@ export interface Message {
   role: Role
   sourceIds?: Sourceids
   text: Text
+}
+export interface StdioMcpSpec {
+  account: Account
+  args?: Args1
+  command: Command1
+  confirmDigest: Confirmdigest
+  cwd?: Cwd
+  name: Name2
+  offlineNote?: Offlinenote1
+  publicEnv?: Publicenv
+  secretEnvKeys?: Secretenvkeys
+}
+export interface Publicenv {
+  [k: string]: string
+}
+export interface StdioMcpStatus {
+  lastError?: Lasterror
+  pid?: Pid
+  startedAt?: Startedat
+  state: State1
+  stderr?: Stderr
+}
+export interface StoreCatalog {
+  categories: Categories
+  counts: StoreCounts
+  items: Items
+  localOnly: Localonly1
+  scope: StoreScope
+  writeMode: Writemode
+}
+export interface StoreCounts {
+  builtin: Builtin
+  bundledOffline: Bundledoffline
+  bundledScripts: Bundledscripts
+  enabled: Enabled
+  installed: Installed
+  optionalTotal: Optionaltotal
+  upstreamStubs: Upstreamstubs
+}
+export interface StoreItem {
+  category: Category1
+  description: Description4
+  digest?: Digest
+  enabled?: Enabled1
+  example?: Example
+  hasScripts?: Hasscripts
+  id: Id6
+  inputs?: Inputs
+  installed?: Installed1
+  isUpstreamStub?: Isupstreamstub
+  latest?: Latest
+  name: Name3
+  origin: Origin
+  previous?: Previous
+  repo?: Repo
+  requires?: Requires
+  requiresTrustConfirm?: Requirestrustconfirm
+  role?: Role1
+  scriptFiles?: Scriptfiles
+  scriptNotice?: Scriptnotice
+  source: Source
+  tags?: Tags
+  title: Title1
+  trustTier: Trusttier
+  version?: Version1
+}
+export interface StoreScope {
+  role: Role2
+  storage: Storage
+  workspaceId: Workspaceid6
+}
+export interface StoreInspectResult {
+  description: Description5
+  digest: Digest1
+  files?: Files
+  findings?: Findings
+  hasScripts?: Hasscripts1
+  id: Id7
+  isUpstreamStub?: Isupstreamstub1
+  name: Name4
+  preview?: Preview1
+  requires?: Requires1
+  requiresTrustConfirm?: Requirestrustconfirm1
+  scanSummary?: Scansummary
+  scanVerdict: Scanverdict
+  scriptFiles?: Scriptfiles1
+  scriptNotice?: Scriptnotice1
+  source: Source1
+  title: Title2
+  trustTier: Trusttier1
+}
+export interface StoreFinding {
+  category: Category2
+  description: Description6
+  file: File
+  line: Line
+  patternId: Patternid
+  severity: Severity
+}
+export interface ThemeCatalogResponse {
+  custom: Custom
+  maxCustom: Maxcustom
+  presets: Presets
+  totalPresets: Totalpresets
+}
+export interface ThemeRecord {
+  anchors: Anchors
+  codeFont?: Codefont
+  contrast: Contrast
+  description?: Description7
+  group: Group
+  id: Id8
+  label: Label2
+  sourceFormat?: Sourceformat
+  tokens: Tokens
+  uiFont?: Uifont
+}
+export interface Anchors {
+  [k: string]: ThemeModeAnchors
+}
+export interface ThemeModeAnchors {
+  accent: Accent
+  bg: Bg
+  danger?: Danger
+  fg: Fg
+  info?: Info
+  sidebar?: Sidebar
+  success?: Success
+  surface?: Surface
+  warning?: Warning
+}
+export interface Contrast {
+  [k: string]: ThemeContrastReport
+}
+export interface ThemeContrastReport {
+  accentOnSurface0: Accentonsurface0
+  mutedOnSurface0: Mutedonsurface0
+  onAccentOnAccent: Onaccentonaccent
+  passed: Passed
+  textOnSurface0: Textonsurface0
+  warnings?: Warnings
+}
+export interface Tokens {
+  [k: string]: {
+    [k: string]: string
+  }
+}
+export interface ThemeImportResponse {
+  detectedFormat: Detectedformat
+  saved: Saved
+  theme: ThemeRecord
+}
+export interface ThemePreviewResponse {
+  anchors: ThemeModeAnchors
+  contrast: ThemeContrastReport
+  mode: Mode
+  tokens: Tokens1
+}
+export interface Tokens1 {
+  [k: string]: string
 }

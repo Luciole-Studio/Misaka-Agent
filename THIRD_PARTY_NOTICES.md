@@ -386,3 +386,33 @@ by those tools too.
 - `misaka/agent/guards.py` 的 `NoProgressGuard` 移植自 `workflows/agent_team/observers/no_progress_guard.py`（对照 `e4cb2397109c957a2f99c3a5d850b9fc479dbef6`）：阈值、"连续轮次里至少三次新建子代理"的前提、新鲜实质报告清零、退场式派活加速停止与提示冷却照上游；上游四个工具按 `misaka/core/platform/vocabulary.py` 的 `NO_PROGRESS_VOCABULARY` 对应到 `Agent`/`SendMessage`/`TaskOutput`/`TaskStop`，前台 `Agent` 自带报告；提示与停止语为中文转述。
 - `misaka/core/documents/index.py` 的逐页 OCR 判定（`_route` 及其阈值：无文字、乱码比例、图片覆盖面积）参照上游 `plugins/tools/_reader_pdf.py` 的逐页路由规则重新实现；图片规则收窄为"图片为主且文字稀少"，数学字体与矢量图规则未采用，理由见该段注释。
 - 插图标注（`index.py` 的 `figures`：图片占比、logo 宽度与笔画数阈值）参照上游 `_reader_pdf.py` 的 auto 模式标注；为无视觉模型代读图片时所用的转写提示词（`core/web/vision.py` 的 `TRANSCRIBE`）取自上游 `_reader_core.py` 的 `_VISION_PROMPT`；代读由 MISAKA 的 `vision` 扩展在请求前统一完成。幻灯片的查看沿用上游的路径：`needs_vlm` 标记（上游 "needs VLM"）指出要看的幻灯片，经 LibreOffice 导出 PDF（`soffice.export_pdf`，即上游 `_export_pdf`）再渲染该页。
+
+## 桌面自定义主题扩展（dsh-theme-native 与 deepseek-harness-themes）
+
+- 上游：
+  - [BarneyZhaoooo/dsh-theme-native](https://github.com/BarneyZhaoooo/dsh-theme-native)（MIT License）：Oklab 色彩空间插值、`raiseToContrast` WCAG 对比度提权梯级、Ghostty 主题格式解析及部分经典预设色板锚点。
+  - [orxz/deepseek-harness-themes](https://github.com/orxz/deepseek-harness-themes)（MIT License）：`REQUIRED_TOKENS` 完整度约束、WCAG 对比度校验阈值及部分社区主题预设锚点。
+- 本仓库位置：`misaka/extensions/theme/{engine,presets,formats}.py`（按 Misaka 桌面 98 项 `COLOR_ROLES` 契约重新以纯 Python 实现，零额外运行时依赖，不包含上游渲染器 DOM 注入或终端主题劫持逻辑）。
+
+### MIT License · dsh-theme-native & deepseek-harness-themes
+
+Copyright (c) 2026 BarneyZhaoooo (dsh-theme-native)
+Copyright (c) 2026 orxz (deepseek-harness-themes)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -390,7 +390,7 @@ async def reconcile(connection, operation):
         return local_connectors.reconcile_create(
             local_connectors.validate_root(connection["path"]), operation
         )
-    if connection.get("provider") in {"obsidian", "folder", "generic"}:
+    if connection.get("provider") in {"obsidian", "folder", "generic", "stdio"}:
         raise HTTPException(
             409, "该服务没有可证明内容一致的回查能力，保留未知状态，不会自动重发。"
         )

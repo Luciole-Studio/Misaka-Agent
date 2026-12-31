@@ -117,7 +117,8 @@ dialog:has(.prefs-center) .dialog-title {
   padding: 4px 13px;
   color: var(--muted);
 }
-.prefs-scope button[aria-pressed='true'] {
+.prefs-scope button[aria-pressed='true'],
+.prefs-scope button[aria-selected='true'] {
   background: var(--surface-1);
   color: var(--text-main);
   border-radius: 6px;
@@ -254,6 +255,7 @@ dialog:has(.prefs-center) .dialog-title {
   .prefs-nav button {
     gap: 6px;
     padding: 7px 10px;
+    flex-shrink: 0;
   }
   .prefs-main {
     padding: 12px 14px 0;

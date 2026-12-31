@@ -193,3 +193,201 @@ class ServiceCatalog(WireModel):
     defaultAccess: Literal["read-only"]
     writeFlow: list[str]
     unknownResultPolicy: str
+
+
+class StoreCounts(WireModel):
+    builtin: int = Field(ge=0)
+    bundledOffline: int = Field(ge=0)
+    bundledScripts: int = Field(ge=0)
+    upstreamStubs: int = Field(ge=0)
+    optionalTotal: int = Field(ge=0)
+    installed: int = Field(ge=0)
+    enabled: int = Field(ge=0)
+
+
+class StoreScope(WireModel):
+    workspaceId: str
+    role: str
+    storage: str
+
+
+class StoreItem(WireModel):
+    id: str
+    name: str
+    title: str
+    description: str
+    category: str
+    source: Literal["builtin", "bundled", "community"]
+    origin: str
+    repo: str = ""
+    tags: list[str] = Field(default_factory=list)
+    trustTier: Literal[
+        "builtin",
+        "bundled_offline",
+        "community_text_only",
+        "community_privileged",
+        "blocked",
+    ]
+    hasScripts: bool = False
+    scriptFiles: list[str] = Field(default_factory=list)
+    scriptNotice: str = ""
+    requiresTrustConfirm: bool = False
+    isUpstreamStub: bool = False
+    requires: list[str] = Field(default_factory=list)
+    installed: bool = False
+    enabled: bool = False
+    role: str = ""
+    version: str = ""
+    latest: str = ""
+    digest: str = ""
+    inputs: str = ""
+    example: str = ""
+    previous: str | None = None
+
+
+class StoreCatalog(WireModel):
+    items: list[StoreItem]
+    counts: StoreCounts
+    categories: list[str]
+    localOnly: bool
+    writeMode: str
+    scope: StoreScope
+
+
+class StoreFinding(WireModel):
+    patternId: str
+    severity: str
+    category: str
+    file: str
+    line: int = Field(ge=0)
+    description: str
+
+
+class StoreInspectResult(WireModel):
+    id: str
+    name: str
+    title: str
+    description: str
+    source: Literal["builtin", "bundled", "community"]
+    trustTier: Literal[
+        "builtin",
+        "bundled_offline",
+        "community_text_only",
+        "community_privileged",
+        "blocked",
+    ]
+    digest: str
+    scanVerdict: str
+    scanSummary: str = ""
+    findings: list[StoreFinding] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)
+    hasScripts: bool = False
+    scriptFiles: list[str] = Field(default_factory=list)
+    scriptNotice: str = ""
+    requiresTrustConfirm: bool = False
+    isUpstreamStub: bool = False
+    preview: str = ""
+    requires: list[str] = Field(default_factory=list)
+
+
+class McpEnvField(WireModel):
+    key: str
+    label: str
+    secret: bool = False
+
+
+class McpRegistryEntry(WireModel):
+    id: str
+    name: str
+    description: str
+    transport: Literal["local", "streamable-http", "stdio"]
+    category: str = ""
+    version: str = ""
+    offlineCompatible: bool = False
+    offlineNote: str = ""
+    url: str = ""
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    envFields: list[McpEnvField] = Field(default_factory=list)
+
+
+class McpRegistryResponse(WireModel):
+    templates: list[McpRegistryEntry]
+    servers: list[McpRegistryEntry]
+    onlineBlocked: bool
+    localOnly: bool
+    remoteError: str = ""
+
+
+class StdioMcpSpec(WireModel):
+    name: str
+    account: str
+    command: str
+    args: list[str] = Field(default_factory=list)
+    cwd: str | None = None
+    publicEnv: dict[str, str] = Field(default_factory=dict)
+    secretEnvKeys: list[str] = Field(default_factory=list)
+    confirmDigest: str
+    offlineNote: str = ""
+
+
+class StdioMcpStatus(WireModel):
+    state: Literal["running", "stopped", "crashed"]
+    pid: int | None = None
+    stderr: str = ""
+    startedAt: float | None = None
+    lastError: str = ""
+
+
+class ThemeContrastReport(WireModel):
+    textOnSurface0: float
+    mutedOnSurface0: float
+    accentOnSurface0: float
+    onAccentOnAccent: float
+    passed: bool
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ThemeModeAnchors(WireModel):
+    bg: str
+    fg: str
+    accent: str
+    surface: str | None = None
+    sidebar: str | None = None
+    success: str | None = None
+    warning: str | None = None
+    danger: str | None = None
+    info: str | None = None
+
+
+class ThemeRecord(WireModel):
+    id: str
+    label: str
+    group: Literal["builtin", "community", "custom"]
+    description: str = ""
+    uiFont: str = "system"
+    codeFont: str = "mono"
+    sourceFormat: str = "misaka-v1"
+    anchors: dict[Literal["light", "dark"], ThemeModeAnchors]
+    tokens: dict[Literal["light", "dark"], dict[str, str]]
+    contrast: dict[Literal["light", "dark"], ThemeContrastReport]
+
+
+class ThemeCatalogResponse(WireModel):
+    presets: list[ThemeRecord]
+    custom: list[ThemeRecord]
+    totalPresets: int = Field(ge=0)
+    maxCustom: int = Field(ge=1)
+
+
+class ThemePreviewResponse(WireModel):
+    mode: Literal["light", "dark"]
+    anchors: ThemeModeAnchors
+    tokens: dict[str, str]
+    contrast: ThemeContrastReport
+
+
+class ThemeImportResponse(WireModel):
+    detectedFormat: Literal["misaka-v1", "dsh-json", "ghostty"]
+    theme: ThemeRecord
+    saved: bool

@@ -82,19 +82,25 @@ export function McpAccounts({
   data,
   post,
   busy,
+  initialMcpProvider,
+  initialMcpUrl,
+  initialMcpName,
 }: {
   w: string
   data: McpAccountData
   post: (body: object) => Promise<unknown>
   busy: boolean
+  initialMcpProvider?: 'github' | 'notion'
+  initialMcpUrl?: string
+  initialMcpName?: string
 }) {
   const path = '/workspaces/' + url(w) + '/market/tools'
   useLocale()
   const github = useGitHub(w)
   const catalog = useGet<ServiceCatalog>('/service-catalog')
-  const [provider, chooseProvider] = useState('github')
-  const [account, name] = useState('')
-  const [address, change] = useState('')
+  const [provider, chooseProvider] = useState<string>(initialMcpProvider ?? (initialMcpUrl ? 'generic' : 'github'))
+  const [account, name] = useState(initialMcpName || '')
+  const [address, change] = useState(initialMcpUrl || '')
   const [token, setToken] = useState('')
   const [folder, setFolder] = useState('')
   const [pending, set] = useState<Start>()
@@ -174,6 +180,19 @@ export function McpAccounts({
       wait(false)
     }
   }
+  useEffect(() => {
+    setToken('')
+    if (initialMcpProvider) {
+      chooseProvider(initialMcpProvider)
+      name('')
+      change('')
+      return
+    }
+    if (!initialMcpUrl) return
+    chooseProvider('generic')
+    change(initialMcpUrl)
+    if (initialMcpName) name(initialMcpName)
+  }, [initialMcpProvider, initialMcpUrl, initialMcpName])
   useEffect(() => {
     if (!pending) return
     let live = true
@@ -272,6 +291,7 @@ export function McpAccounts({
             value={provider}
             disabled={disabled}
             onChange={(e) => {
+              setToken('')
               chooseProvider(e.target.value)
               warn('')
             }}

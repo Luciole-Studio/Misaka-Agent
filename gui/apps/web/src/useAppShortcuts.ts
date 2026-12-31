@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 
 export interface AppShortcutsOptions {
   modal: unknown
+  activeDrawer?: unknown
   demo: boolean
   canGoals: boolean
   onCloseNav: () => void
@@ -21,7 +22,7 @@ export function useAppShortcuts(options: AppShortcutsOptions) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const o = latest.current
-      if (e.key === 'Escape' && !o.modal) o.onCloseNav()
+      if (e.key === 'Escape' && !o.modal && !o.activeDrawer) o.onCloseNav()
       if (o.modal || !(e.metaKey || e.ctrlKey) || e.altKey) return
       const k = e.key.toLowerCase()
       if (k === 'k') {

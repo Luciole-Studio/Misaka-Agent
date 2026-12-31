@@ -181,23 +181,21 @@ export function GenerationDialog({
   value,
   onChange,
   close,
+  inline = false,
 }: {
   setup: Setup
   value: Generation
   onChange: (v: Generation) => void
   close: () => void
+  inline?: boolean
 }) {
   const [draft, edit] = useState(value)
   const caps = setup.modelCapabilities?.[setup.provider + '/' + setup.model]
   const base = setup.preferences?.generationSettings
-  if (!caps)
-    return (
-      <Dialog title={tr('本次模型参数')} close={close}>
-        <p role="alert">{tr('未取得模型能力，请刷新设置。')}</p>
-      </Dialog>
-    )
-  return (
-    <Dialog title={tr('本次模型参数')} close={close}>
+  const content = !caps ? (
+    <p role="alert">{tr('未取得模型能力，请刷新设置。')}</p>
+  ) : (
+    <>
       <p>
         {setup.model} · {caps.endpoint}
       </p>
@@ -218,6 +216,13 @@ export function GenerationDialog({
           {tr('用于本次')}
         </button>
       </div>
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('本次模型参数')} close={close}>
+      {content}
     </Dialog>
   )
 }

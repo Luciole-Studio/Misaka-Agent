@@ -154,8 +154,21 @@ it('keeps legacy context settings available when the service has no LCM capabili
     </QueryClientProvider>,
   )
   expect(screen.getByText(/当前服务未提供 LCM 能力/)).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: '上下文与记忆' }))
   expect(screen.getByLabelText('术语与约定')).toBeTruthy()
+})
+
+it('consolidates settings navigation into 6 clear groups', () => {
+  chooseLanguage('zh-CN')
+  open()
+  const buttons = Array.from(document.querySelectorAll('.prefs-nav button')).map((el) => el.textContent?.trim())
+  expect(buttons).toEqual([
+    '通用与外观',
+    '模型与团队',
+    '研究与隐私',
+    '上下文与用量',
+    '连接与集成',
+    '数据与维护',
+  ])
 })
 
 it('opens the skills operation catalog directly from plugin settings', async () => {
@@ -269,8 +282,8 @@ it('projects capability-specific choices and sends explicit settings without cop
 })
 
 it.each([
-  ['en', 'Models & providers', 'Data & maintenance', 'Desktop backups include built-in projects'],
-  ['ja', 'モデルとサービス', 'データと保守', 'デスクトップのバックアップには内蔵プロジェクト'],
+  ['en', 'Models & team', 'Data & maintenance', 'Desktop backups include built-in projects'],
+  ['ja', 'モデルとチーム', 'データと保守', 'デスクトップのバックアップには内蔵プロジェクト'],
 ] as const)('renders settings navigation and maintenance guidance in %s', (language, model, data, hint) => {
   chooseLanguage(language)
   open()
@@ -282,7 +295,7 @@ it.each([
 it.each([
   [
     'zh-CN',
-    '外观与快捷键',
+    '通用与外观',
     '主题与界面字号',
     '对话发送键',
     'Enter 发送',
@@ -290,7 +303,7 @@ it.each([
   ],
   [
     'en',
-    'Appearance & shortcuts',
+    'General & appearance',
     'Theme and interface text size',
     'Chat send key',
     'Send with Enter',
@@ -298,7 +311,7 @@ it.each([
   ],
   [
     'ja',
-    '外観とショートカット',
+    '一般と外観',
     'テーマと画面の文字サイズ',
     '会話の送信キー',
     'Enter で送信',
@@ -318,32 +331,39 @@ it.each([
 )
 
 it.each([
-  ['zh-CN', '研究偏好', '新研究默认方式', '材料与隐私', '仅在本机阅读', '模型调用前仍需按材料授权'],
+  ['zh-CN', '研究与隐私', '新研究默认方式', '仅在本机阅读', '模型调用前仍需按材料授权'],
   [
     'en',
-    'Research',
+    'Research & privacy',
     'Default mode for new studies',
-    'Materials & privacy',
     'Read on this device only',
     'Authorize materials before model calls',
   ],
   [
     'ja',
-    '調査設定',
+    '調査とプライバシー',
     '新しい調査の既定モード',
-    '資料とプライバシー',
     'この端末でのみ閲覧',
     'モデル呼び出し前に資料を許可してください',
   ],
 ] as const)(
   'renders research and privacy preferences in %s',
-  (language, research, mode, privacy, localOnly, status) => {
+  (language, researchPrivacy, mode, localOnly, status) => {
     chooseLanguage(language)
     open()
-    fireEvent.click(screen.getByRole('button', { name: research }))
+    fireEvent.click(screen.getByRole('button', { name: researchPrivacy }))
     expect(screen.getByLabelText(mode)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: privacy }))
     expect(screen.getByLabelText(localOnly)).toBeTruthy()
     expect(screen.getByText(new RegExp(status))).toBeTruthy()
   },
 )
+
+it('exposes inline Appearance theme/density controls and LanguagePicker inside 通用与外观', () => {
+  chooseLanguage('zh-CN')
+  open()
+  fireEvent.click(screen.getByRole('button', { name: '通用与外观' }))
+  expect(screen.getByLabelText('语言 / Language / 言語')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '主题与界面字号' }))
+  expect(screen.getByText('明暗')).toBeTruthy()
+  expect(screen.getByText('文字大小')).toBeTruthy()
+})

@@ -132,8 +132,8 @@ class LocalAccess:
 
         try:
             _authorize(request)
-            limited = request.method == "POST" and not scope["path"].endswith(
-                "/materials"
+            limited = request.method in {"POST", "DELETE", "PUT", "PATCH"} and not (
+                request.method == "POST" and scope["path"].endswith("/materials")
             )
             await self.app(scope, receive_json if limited else receive, send_secure)
             return
@@ -260,16 +260,20 @@ def create_app(config: ServeConfig) -> Starlette:
         sessions,
         setup,
         skills,
+        store,
         team_actions,
         web_service,
         workspaces,
     )
 
-    modules = (model_presets, team_actions, project_search, chatgpt_login, feedback, github_access, goals, project_links, native_reading, actions, setup, skills, web_service, workspaces, sessions, research, desk, notebook, market, desk_bindings, reading_layers)
+    modules = (model_presets, team_actions, project_search, chatgpt_login, feedback, github_access, goals, project_links, native_reading, actions, setup, skills, store, web_service, workspaces, sessions, research, desk, notebook, market, desk_bindings, reading_layers)
     archive = extensions.desktop_api("context_archive")
     if archive is not None:
         from misaka.serve import lcm
         modules = (*modules, lcm)
+    theme_ext = extensions.desktop_api("theme")
+    if theme_ext is not None:
+        modules = (*modules, theme_ext)
     modules = (*modules, goal_service)
     routes = [
         Route("/api/pair", _pair, methods=["POST"]),
@@ -322,6 +326,7 @@ def create_app(config: ServeConfig) -> Starlette:
         "desk",
         "drafts",
         "market",
+        "store",
         "skillOperations",
         "preferences",
         "deskMaterials",
@@ -332,6 +337,7 @@ def create_app(config: ServeConfig) -> Starlette:
         "generationSettings",
         "contextUsage",
         *([archive.capability] if archive is not None else []),
+        *([theme_ext.capability] if theme_ext is not None else []),
         "githubSkills",
         "toolBindings",
         "toolOperations",

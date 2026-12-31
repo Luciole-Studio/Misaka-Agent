@@ -48,11 +48,17 @@ type View = {
   archive?: History
   unavailable?: boolean
 }
-type LinkProps = { workspaceId: string; close: () => void; modelReady?: boolean; onModels?: () => void }
+type LinkProps = {
+  workspaceId: string
+  close: () => void
+  modelReady?: boolean
+  onModels?: () => void
+  inline?: boolean
+}
 export function LinkedProject(props: LinkProps) {
   return <LinkPanel key={props.workspaceId} {...props} />
 }
-function LinkPanel({ workspaceId, close, modelReady, onModels }: LinkProps) {
+function LinkPanel({ workspaceId, close, modelReady, onModels, inline = false }: LinkProps) {
   useLocale()
   const path = '/workspaces/' + url(workspaceId) + '/project-link'
   const [data, update] = useState<View>()
@@ -214,8 +220,7 @@ function LinkPanel({ workspaceId, close, modelReady, onModels }: LinkProps) {
         )}
       </div>
     ))
-  return (
-    <Dialog title={tr('连接 CLI 项目')} close={close} wide>
+  const content = (
       <fieldset disabled={busy} className="linked-project">
         <p>{tr('默认独立。只连接你选择的研究，不读取 CLI 凭据、对话、私注、脚本或外部工具。')}</p>
         {error && <Alert text={error} />}
@@ -394,6 +399,12 @@ function LinkPanel({ workspaceId, close, modelReady, onModels }: LinkProps) {
           </>
         )}
       </fieldset>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('连接 CLI 项目')} close={close} wide>
+      {content}
     </Dialog>
   )
 }

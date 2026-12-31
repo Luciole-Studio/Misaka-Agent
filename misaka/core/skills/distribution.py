@@ -26,6 +26,8 @@ MUTATIONS = frozenset(('hub-install', 'hub-uninstall', 'hub-update', 'tap-add', 
     'optional-restore', 'sync-push', 'sync-pull', 'org-pull', 'org-propose', 'sync-device', 'hub-snapshot-import', 'hub-publish', 'archive', 'restore', 'backup', 'restore-backup', 'org-clear', 'generation-activate'))
 OPERATIONS = READS | MUTATIONS
 REMOTE_WRITES = frozenset(('sync-push', 'org-propose', 'hub-publish'))
+STORE_MUTATIONS = frozenset(('hub-install', 'hub-uninstall', 'hub-update', 'tap-add', 'tap-remove',
+    'optional-restore', 'backup', 'restore-backup'))
 
 
 def _jsonable(value):
@@ -71,10 +73,11 @@ def _fetch(identifier, sources):
     return bundle
 
 
-def _install(identifier, *, sources, category='', force=False, update=False, bundle=None):
+def _install(identifier, *, sources, category='', force=False, update=False, bundle=None, scan_confirmed=False):
     from .vendor import skillevaluator_scan as tier1
     from .vendor import skills_hub as hub
     from .vendor import skills_hub_install as native
+    from .vendor.guard_cache import SCANNER_VERSION
     if bundle is None:
         bundle = _fetch(identifier, sources)
     elif bundle.identifier != identifier:
@@ -97,8 +100,25 @@ def _install(identifier, *, sources, category='', force=False, update=False, bun
     stage = native.quarantine_bundle(bundle)
     label = ("official" if bundle.source == "official" and bundle.trust_level == "builtin"
              else bundle.metadata.get('repo') or (bundle.identifier.rsplit("/", 1)[0] if bundle.source == "github" else bundle.trust_level))
-    scan, provenance = guard.scan_skill_cached(stage, source=label, source_url=bundle.identifier)
-    allowed, reason = guard.should_allow_install(scan, force=force)
+    # A publisher cannot exempt its own files. Never reuse an ignore-aware verdict.
+    scan = guard.scan_skill(stage, source=label, honor_ignore=False)
+    provenance = {
+        "bundle_hash": guard.full_content_hash(stage),
+        "scanner_version": SCANNER_VERSION,
+        "source": label,
+        "source_url": bundle.identifier,
+        "honor_ignore": False,
+        "verdict": scan.verdict,
+        "trust_level": scan.trust_level,
+        "findings": [dataclasses.asdict(item) for item in scan.findings],
+        "rules": sorted({item.pattern_id for item in scan.findings}),
+        "scanned_at": scan.scanned_at,
+        "summary": scan.summary,
+        "fresh": True,
+    }
+    scan.scan_provenance = provenance
+    # Store approval covers the reviewed bundle, never replacement of local edits.
+    allowed, reason = guard.should_allow_install(scan, force=force or scan_confirmed)
     try:
         advisory = tier1.run_tier1_scan(stage) if tier1.tier1_advisory_enabled() else tier1.Tier1Report(available=False, error='disabled')
     except Exception as error:  # noqa: BLE001 - advisory dependency failures never bypass or replace enforcement
@@ -206,7 +226,10 @@ def _run(operation, name, **kw):
         return {'success': True, 'updates': install.check_for_skill_updates(sources=_sources(sources))}
     if operation == 'hub-install':
         identifier = kw['bundle'].identifier if kw.get('bundle') is not None else name
-        return _install(identifier, sources=_sources(sources), category=kw.get('category', ''), force=kw.get('force', False), bundle=kw.get('bundle'))
+        return _install(
+            identifier, sources=_sources(sources), category=kw.get('category', ''),
+            force=kw.get('force', False), bundle=kw.get('bundle'), scan_confirmed=kw.get('scan_confirmed', False),
+        )
     if operation == 'hub-update':
         record = hub.HubLockFile().get_installed(name)
         if not record:
@@ -214,7 +237,11 @@ def _run(operation, name, **kw):
         path = install._resolve_lock_install_path(record['install_path'], name)
         if path.exists() and guard.content_hash(path) != record['content_hash'] and not kw.get('force'):
             raise ValueError('Local Skill was edited; explicit force is required to overwrite it.')
-        return _install(record['identifier'], sources=[src for src in _sources(sources) if install._source_matches(src, record['source'])], force=kw.get('force', False), update=True, bundle=kw.get('bundle'))
+        return _install(
+            record['identifier'], sources=[src for src in _sources(sources) if install._source_matches(src, record['source'])],
+            force=kw.get('force', False), update=True, bundle=kw.get('bundle'),
+            scan_confirmed=kw.get('scan_confirmed', False),
+        )
     if operation == 'hub-uninstall':
         ok, message = install.uninstall_skill(name)
         return {'success': ok, 'message': message}
@@ -332,7 +359,7 @@ def _scan_publication(old, new, after):
                 raise ValueError(f'{relative}: {error}')
 
 
-def execute(operation, name=None, *, scope=None, **kwargs):
+def execute(operation, name=None, *, scope=None, actor="agent", **kwargs):
     import time
     scope = scope or current_scope()
     deadline = time.monotonic() + 300
@@ -343,7 +370,8 @@ def execute(operation, name=None, *, scope=None, **kwargs):
             if operation in READS:
                 _validate_metadata(scope.profile / 'skills')
                 return _receipt(_run(operation, name, **kwargs))
-            decision, reason = ('allow', '') if operation == 'org-clear' else write.evaluate_gate()
+            effective_actor = "user_store" if actor == "user_store" and operation in STORE_MUTATIONS else "agent"
+            decision, reason = ('allow', '') if operation == 'org-clear' else write.evaluate_gate(actor=effective_actor)
             if decision == 'off':
                 return {'success': False, 'error': reason}
             if operation in REMOTE_WRITES and kwargs.get('dry_run'):

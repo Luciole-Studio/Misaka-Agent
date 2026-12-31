@@ -38,11 +38,13 @@ import {
 import { sampleSource } from './examples'
 export function Dialog({
   title,
+  headerExtra,
   children,
   close,
   wide = false,
 }: {
   title: string
+  headerExtra?: ReactNode
   children: ReactNode
   close: () => void
   wide?: boolean
@@ -69,6 +71,7 @@ export function Dialog({
       <section>
         <div className="dialog-title">
           <h2>{title}</h2>
+          {headerExtra}
           <button className="icon" aria-label={tr('关闭')} onClick={close}>
             <X />
           </button>
@@ -501,6 +504,7 @@ export function Library({
   upload,
   close,
   loading,
+  inline = false,
 }: {
   docs: Material[]
   selected: string[]
@@ -509,11 +513,12 @@ export function Library({
   upload: () => void
   close: () => void
   loading: boolean
+  inline?: boolean
 }) {
   const [q, set] = useState('')
   const visible = docs.filter((d) => d.name.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase()))
-  return (
-    <Dialog title={tr('项目材料')} close={close} wide>
+  const body = (
+    <>
       <div className="row">
         <div className="search">
           <Search />
@@ -575,6 +580,13 @@ export function Library({
           {tr('完成')}
         </button>
       </div>
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{body}</div>
+  ) : (
+    <Dialog title={tr('项目材料')} close={close} wide>
+      {body}
     </Dialog>
   )
 }

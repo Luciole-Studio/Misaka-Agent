@@ -1,6 +1,6 @@
 import { tr } from './locale'
 import { useState } from 'react'
-import { Bookmark, BookOpen, CirclePlay, Files, LayoutGrid, Pin, Puzzle } from 'lucide-react'
+import { Bookmark, BookOpen, CirclePlay, Files, Pin, Puzzle } from 'lucide-react'
 import { api, refresh, useGet, err, url, type Notify, type Material, type Workspace } from './api'
 import { type DeskState } from './desk/service'
 import { Dialog } from './Panels'
@@ -24,12 +24,14 @@ export function Projects({
   open,
   close,
   notice,
+  inline = false,
 }: {
   projects: Project[]
   w: string
   open: (p: Project, run?: string) => void
   close: () => void
   notice: Notify
+  inline?: boolean
 }) {
   const [q, set] = useState('')
   const [archived, archive] = useState(false)
@@ -50,8 +52,8 @@ export function Projects({
       notice(err(e), true)
     }
   }
-  return (
-    <Dialog title={tr('项目与待办')} close={close} wide>
+  const content = (
+    <>
       <div className="desk-line">
         <input
           placeholder={tr('搜索项目或待办')}
@@ -120,6 +122,12 @@ export function Projects({
           ) : null
         })}
       </div>
+    </>
+  )
+  if (inline) return <div className="drawer-stack">{content}</div>
+  return (
+    <Dialog title={tr('项目与待办')} close={close} wide>
+      {content}
     </Dialog>
   )
 }
@@ -150,72 +158,43 @@ export function StartHere({
   } catch {}
   const doc = docs.find((d) => d.id === last.sourceId)
   const run = desk?.runs.find((r) => r.id === last.runId)
-  const pending =
-    desk?.runs.filter(
-      (r) =>
-        ['planned', 'interrupted', 'stopped'].includes(r.status) ||
-        (r.status !== 'revoked' && r.pending.length),
-    ) ?? []
 
   return (
-    <>
-      <div className="start-links">
-        <button onClick={tutorial}>
-          <CirclePlay />
+    <div className="home-quick-row" aria-label={tr('快捷入口')}>
+      <button type="button" className="home-quick-pill" onClick={() => open()}>
+        <BookOpen size={14} />
+        {tr('共读与研究')}
+      </button>
+      <button type="button" className="home-quick-pill" onClick={upload}>
+        <Files size={14} />
+        {tr('导入文献')}
+      </button>
+      {market ? (
+        <button type="button" className="home-quick-pill" onClick={() => market()}>
+          <Puzzle size={14} />
+          {tr('插件市场')}
+        </button>
+      ) : (
+        <button type="button" className="home-quick-pill" onClick={tutorial}>
+          <CirclePlay size={14} />
           {tr('互动教程')}
-          <small>{tr('约 10 分钟 · 离线')}</small>
         </button>
-        <button onClick={upload}>
-          <Files />
-          {tr('导入文献')}
-          <small>PDF、Markdown、TXT</small>
-        </button>
-        {market && (
-          <button onClick={() => market()}>
-            <Puzzle />
-            {tr('插件市场')}
-            <small>{tr('研究方法与资料连接')}</small>
-          </button>
-        )}
-      </div>
+      )}
       {last.tab && (
-        <button className="recent-work" onClick={() => open()}>
-          <Bookmark />
-          <b>{tr('继续上次工作')}</b>
-          <span>
-            {last.tab === 'run' && run
+        <button
+          type="button"
+          className="home-quick-pill resume"
+          onClick={() => open()}
+          title={
+            last.tab === 'run' && run
               ? run.question
-              : (last.tab === 'plan' ? tr('拟定计划 ·') + ' ' : '') +
-                (doc?.name ?? tr('原文')) +
-                ' ' +
-                tr('· 第 {page} 页').replace('{page}', String(last.page ?? 1))}
-          </span>
+              : (doc?.name ?? tr('原文')) + ' · ' + tr('第 {page} 页').replace('{page}', String(last.page ?? 1))
+          }
+        >
+          <Bookmark size={14} />
+          {tr('继续上次工作')}
         </button>
       )}
-      {manage && w && (
-        <button className="recent-work" onClick={manage}>
-          <LayoutGrid />
-          <b>{tr('项目与待办')}</b>
-          <span>
-            {pending.length
-              ? tr('本项目 {count} 项需要处理').replace('{count}', String(pending.length))
-              : tr('查看其他项目、置顶与归档')}
-          </span>
-        </button>
-      )}
-      {!!docs.length && (
-        <div className="recent-docs">
-          <small>{tr('最近材料')}</small>
-          {docs
-            .slice(-3)
-            .reverse()
-            .map((d) => (
-              <button key={d.id} onClick={() => open({ sourceId: d.id })}>
-                {d.name}
-              </button>
-            ))}
-        </div>
-      )}
-    </>
+    </div>
   )
 }

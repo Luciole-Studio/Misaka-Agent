@@ -131,31 +131,48 @@ export function ChatComposer({
             readOnly={resuming || awaitingReceipt || !!(onSession && !active)}
             compact={onSession}
             disabled={resuming || awaitingReceipt || !!(onSession && !active) || !live}
+            extraBar={
+              !demo ? (
+                <>
+                  {selectedMode === 'input' && canModelControls && (
+                    <QuickControls setup={setup} value={once} onChange={onChangeOnce} />
+                  )}
+                  <button
+                    type="button"
+                    className="mode"
+                    disabled={busy || awaitingReceipt || resuming}
+                    onClick={onOpenMethods}
+                    title={tr('技能与方法')}
+                  >
+                    <ListFilter size={15} />
+                    <span>{tr('技能与方法')}</span>
+                  </button>
+                  {active && (
+                    <button
+                      type="button"
+                      className="icon"
+                      onClick={onOpenContext}
+                      title={tr('上下文与费用')}
+                      aria-label={tr('上下文与费用')}
+                    >
+                      <SlidersVertical size={15} />
+                    </button>
+                  )}
+                  {text && !awaitingReceipt && !busy && (
+                    <button
+                      type="button"
+                      className="icon"
+                      onClick={onClearDraft}
+                      title={tr('清空草稿')}
+                      aria-label={tr('清空草稿')}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
+                </>
+              ) : undefined
+            }
           />
-          {!demo && (
-            <div className="writing-tools">
-              {selectedMode === 'input' && canModelControls && (
-                <QuickControls setup={setup} value={once} onChange={onChangeOnce} />
-              )}
-              <button disabled={busy || awaitingReceipt || resuming} onClick={onOpenMethods}>
-                <ListFilter />
-                {tr('方法与工具')}
-              </button>
-              {active && (
-                <button onClick={onOpenContext}>
-                  <SlidersVertical />
-                  {tr('上下文与费用')}
-                </button>
-              )}
-              <div className="grow" />
-              {text && !awaitingReceipt && !busy && (
-                <button onClick={onClearDraft} title={tr('清空草稿')} aria-label={tr('清空草稿')}>
-                  <Trash2 />
-                  <span>{tr('清空草稿')}</span>
-                </button>
-              )}
-            </div>
-          )}
         </>
       )}
     </>

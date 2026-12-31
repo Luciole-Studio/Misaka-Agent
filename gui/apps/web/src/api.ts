@@ -303,6 +303,24 @@ export const paths = {
   session: (s: string) => '/sessions/' + url(s),
   study: (s: string) => '/research/runs/' + url(s),
   actions: (w: string, s = '') => '/actions?workspaceId=' + url(w) + '&sessionId=' + url(s),
+  storeCatalog: (w: string) => '/workspaces/' + url(w) + '/store/catalog',
+  storeSearch: (w: string) => '/workspaces/' + url(w) + '/store/search',
+  storeInspect: (w: string) => '/workspaces/' + url(w) + '/store/inspect',
+  storeInstall: (w: string) => '/workspaces/' + url(w) + '/store/install',
+  storeToggle: (w: string) => '/workspaces/' + url(w) + '/store/toggle',
+  storeTaps: (w: string) => '/workspaces/' + url(w) + '/store/taps',
+  mcpRegistry: (w: string, q = '', transport = '') =>
+    '/workspaces/' +
+    url(w) +
+    '/store/mcp-registry' +
+    (q || transport
+      ? '?' + new URLSearchParams({ ...(q ? { q } : {}), ...(transport ? { transport } : {}) }).toString()
+      : ''),
+  marketTools: (w: string) => '/workspaces/' + url(w) + '/market/tools',
+  themes: '/themes',
+  themePreview: '/themes/preview',
+  themeImport: '/themes/import',
+  themeById: (id: string) => '/themes/' + url(id),
 }
 export const refresh = (...keys: string[]) =>
   Promise.all(keys.map((k) => cache.invalidateQueries({ queryKey: [k] })))

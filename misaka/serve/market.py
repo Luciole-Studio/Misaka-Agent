@@ -211,18 +211,37 @@ def _resolve(root, wid, method, question=""):
     return item, text, digest, record
 
 
+def _is_global_skill(method_id: str) -> bool:
+    return method_id not in methods.METHODS and not reviews.external(method_id)
+
+
 def chat_instructions(root, wid, choices, question):
-    """Resolve only the exact enabled methods picked for this turn."""
+    """Resolve enabled built-in methods and installed global skills picked for this turn."""
+    from . import store as store_api
+
     steps, used = [], set()
+    global_raw = []
     for raw in choices:
         choice = Choice.model_validate(raw)
-        if choice.role != "总管" or not choice.digest or choice.id in used or len(used) >= 4:
+        if choice.role != "总管" or choice.id in used or len(used) >= 4:
             raise HTTPException(409, "请核对方法、版本和适用成员。")
+        if not choice.digest or not choice.digest.strip():
+            raise HTTPException(409, "请核对方法、版本和适用成员。")
+        if _is_global_skill(choice.id):
+            global_raw.append(raw if isinstance(raw, dict) else choice.model_dump())
+            used.add(choice.id)
+            continue
         item, text, _, record = _resolve(root, wid, choice, question)
         if record["version"] != choice.version or getattr(item, "requires", ()):
             raise HTTPException(409, "版本变化或需要工具，请在研究计划中核对。")
         steps.append(f"{len(steps)+1}. {item.title} ({choice.version})\n{text}")
         used.add(choice.id)
+    if global_raw:
+        global_text, _warnings = store_api.resolve_workspace_skill_instructions(
+            root, wid, global_raw, question
+        )
+        if global_text:
+            steps.append(global_text)
     return "\n\n".join(steps)
 
 
@@ -240,6 +259,17 @@ def attach(root, wid, run, selection):
         raise HTTPException(
             409, "演示和独立初读不加载研究方法，请选择参与正式研究的成员。"
         )
+    if _is_global_skill(method.id):
+        if not method.digest or not method.digest.strip():
+            raise HTTPException(409, "请核对方法、版本和适用成员。")
+        from . import store as store_api
+
+        title, _, digest, grant = store_api.resolve_desk_global_skill(
+            root, wid, method.id, method.role, method.digest
+        )
+        run["method"] = {**method.model_dump(), "title": title, "digest": digest}
+        run["_methodGrant"] = grant
+        return
     item, _, digest, record = _resolve(root, wid, method)
     if record["version"] != method.version:
         raise HTTPException(409, "研究方法已更新，请重新选择版本。")
@@ -257,6 +287,17 @@ def attach(root, wid, run, selection):
 def validate(root, wid, run):
     if run.get("method"):
         choice = Choice.model_validate(run["method"])
+        if _is_global_skill(choice.id):
+            from . import store as store_api
+
+            _, text, _, grant = store_api.resolve_desk_global_skill(
+                root, wid, choice.id, choice.role, choice.digest
+            )
+            if grant != run.get("_methodGrant"):
+                raise HTTPException(
+                    409, "方法授权已变化，原研究不能沿用。请核对后建立新计划。"
+                )
+            return text
         item, text, _, record = _resolve(root, wid, choice, run.get("question", ""))
         if record["grant"] != run.get("_methodGrant"):
             raise HTTPException(

@@ -1,0 +1,453 @@
+/* Phase 2 Plugin Store (Scheme B left 192px directory rail) & ConnectionsView
+ * Strictly uses tokens.ts CSS variables — zero literal visible colors.
+ */
+
+.store-shell {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface-0);
+}
+
+.store-dir {
+  width: 192px;
+  flex: none;
+  border-right: 1px solid var(--hairline);
+  background: var(--well);
+  padding: 14px 10px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.store-dir-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.store-dir-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 0 8px 4px;
+  margin: 0;
+}
+
+.store-dir-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.store-dir-item:hover {
+  background: var(--surface-2);
+  color: var(--text-main);
+}
+
+.store-dir-item[aria-pressed='true'],
+.store-dir-item[aria-current='true'] {
+  background: var(--wash);
+  color: var(--accent-soft);
+  font-weight: 560;
+}
+
+.store-dir-item svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.store-dir-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--surface-1);
+}
+
+.store-dir-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  padding-bottom: 4px;
+  border-top: 1px solid var(--hairline);
+  position: sticky;
+  bottom: 0;
+  background: var(--well);
+}
+
+.store-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.store-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.store-toolbar select {
+  width: auto;
+  min-width: 132px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+}
+
+.store-search {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--rim);
+  background: var(--surface-1);
+}
+
+.store-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--wash);
+}
+
+.store-search input:not([type='checkbox'], [type='file']) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.store-search input:not([type='checkbox'], [type='file']):focus-visible {
+  box-shadow: none;
+  border-color: transparent;
+}
+
+.store-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.store-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-1);
+  color: var(--text-main);
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.store-card:hover {
+  border-color: var(--rim);
+  background: var(--surface-2);
+}
+
+.store-card[aria-current='true'] {
+  border-color: var(--border-accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-1));
+}
+
+.store-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.store-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.store-card-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.store-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-0);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.store-badge.accent {
+  border-color: var(--border-accent);
+  background: var(--wash);
+  color: var(--accent-soft);
+}
+
+.store-badge.warn {
+  border-color: var(--border-accent);
+  color: var(--accent-soft);
+}
+
+.store-trust-banner {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-1));
+  color: var(--text-main);
+  font-size: 12.5px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.store-preview-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-0);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.store-meta-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  margin: 0;
+}
+
+.store-meta-list dt {
+  color: var(--muted);
+}
+
+.store-meta-list dd {
+  margin: 0;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+/* ConnectionsView & StdioMcpModal */
+.conn-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.conn-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.conn-section-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.conn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.conn-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conn-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.conn-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.stdio-form {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stdio-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.stdio-env-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 819px) {
+  .store-shell {
+    flex-direction: column;
+  }
+
+  .store-dir {
+    width: 100%;
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: repeat(3, max-content);
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 8px 12px;
+    gap: 6px;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .store-dir-group {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+
+  /* Keep the four primary views visible while the filter row scrolls. */
+  .store-dir-group:first-child {
+    grid-column: 1 / -1;
+    position: sticky;
+    left: 0;
+    width: 100cqi;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .store-dir-group:first-child .store-dir-item {
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    gap: 5px;
+    min-height: 34px;
+  }
+
+  .store-dir-group:first-child .store-dir-count {
+    margin-left: 0;
+  }
+
+  @container (max-width: 540px) {
+    .store-dir-group:first-child {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .store-dir-heading {
+    display: none;
+  }
+
+  .store-dir-item {
+    width: auto;
+    padding: 5px 10px;
+    border: 1px solid var(--hairline);
+    border-radius: 99px;
+    font-size: 12.5px;
+  }
+
+  .store-dir-foot {
+    margin-top: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-top: 0;
+    position: static;
+    background: transparent;
+    flex: none;
+  }
+
+  .store-main {
+    padding: 14px 12px 28px;
+  }
+
+  .store-grid,
+  .conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -176,3 +176,74 @@ it('keeps all 47 legacy IDs and aliases, shows the full contract and passes it t
   })
   expect(post).not.toHaveBeenCalled()
 })
+
+it('lists enabled global skills from /store/catalog in slash menu and excludes disabled ones', async () => {
+  chooseLanguage('zh-CN')
+  vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+    if (path.includes('/store/catalog')) {
+      return {
+        items: [
+          {
+            id: 'official/research/arxiv-brief',
+            title: 'arxiv-brief',
+            category: 'research',
+            source: 'bundled',
+            installed: true,
+            enabled: true,
+            version: 'sha256:abc123',
+            digest: 'sha256:abc123',
+            role: '总管',
+            requires: [],
+          },
+          {
+            id: 'official/research/disabled-skill',
+            title: 'disabled-skill',
+            category: 'research',
+            source: 'bundled',
+            installed: true,
+            enabled: false,
+            version: 'sha256:def456',
+            digest: 'sha256:def456',
+            role: '总管',
+            requires: [],
+          },
+        ],
+      } as never
+    }
+    if (path.includes('/market')) return { revision: 0, catalog: [], installed: {}, history: [] } as never
+    return { actions: [] } as never
+  })
+  const onSelect = vi.fn()
+  render(
+    <QueryClientProvider client={cache}>
+      <Composer
+        commands={{
+          workspace: 'workspace-1',
+          setup: { sisters: [] } as unknown as Setup,
+          runs: [],
+          members: [],
+          deep: false,
+          methods: [],
+          docs: [],
+          projects: [],
+          onSelect,
+        }}
+        text=""
+        mode="input"
+        docs={[]}
+        setText={vi.fn()}
+        setMode={vi.fn()}
+        onSend={vi.fn()}
+        onRemove={vi.fn()}
+        onLibrary={vi.fn()}
+        onSettings={vi.fn()}
+        onUpload={vi.fn()}
+        model=""
+        busy={false}
+      />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: '调用功能' }))
+  expect(await screen.findByText('arxiv-brief')).toBeTruthy()
+  expect(screen.queryByText('disabled-skill')).toBeNull()
+})

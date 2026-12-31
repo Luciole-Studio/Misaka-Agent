@@ -1,13 +1,9 @@
 import {
   BookOpen,
-  ChevronDown,
   ChevronRight,
-  Compass,
   Ellipsis,
-  FolderPlus,
-  HelpCircle,
-  History,
   Inbox,
+  Layers,
   LibraryBig,
   MessageCircle,
   Moon,
@@ -20,12 +16,14 @@ import {
   Target,
   Workflow,
 } from 'lucide-react'
-import type { Row, Study, Workspace } from './api'
+import type { Notify, Row, Study, Workspace } from './api'
 import type { DeskRun } from './desk/service'
 import { statuses } from './desk/service'
 import { Tool } from './Chrome'
-import { ProjectFolder, examplesIcons } from './NavigationIcons'
+import { MisakaLogo } from './community/MisakaLogo'
+import { examplesIcons } from './NavigationIcons'
 import { ResearchStatusBadge } from './community/ResearchStatusBadge'
+import { ProjectSwitcher } from './ProjectSwitcher'
 import { examples } from './examples'
 import { tr } from './locale'
 
@@ -33,36 +31,43 @@ export interface SideNavProps {
   workspaceId: string
   projectName: string
   emptyWorkspace: Workspace
-  projects: Array<Workspace & { archived?: boolean }>
+  projects: Array<Workspace & { archived?: boolean; pinned?: boolean }>
   recentChats: Row[]
   sessionsCount: number
   deskRuns: DeskRun[]
   studies: Study[]
   focusedId: string
-  current: 'home' | 'session' | 'study' | 'example' | 'desk'
+  current: 'home' | 'session' | 'study' | 'example' | 'desk' | 'market'
   inExample: boolean
   sampleIndex: number
   pending: number
-  canProjectSearch: boolean
+  materialsCount?: number
+  activeDrawer?: string | null
   canGoals: boolean
+  canMarket?: boolean
+  canDrafts?: boolean
+  canLinks?: boolean
   supportsDesk: boolean
+  railMode?: 'collapsed' | 'expanded'
+  onToggleRail?: () => void
   isPinned: (id: string) => boolean
   setOutline: (el: HTMLDivElement | null) => void
   onNewSession: () => void
-  onOpenGlobalSearch: () => void
   onOpenSearch: () => void
   onOpenLibrary: () => void
   onNewProject: () => void
   onSwitchProject: (p: Workspace) => void
+  onOpenManage?: () => void
+  onOpenLinks?: () => void
   onOpenGoals: () => void
   onOpenDesk: (launch?: { runId?: string }) => void
   onOpenSession: (id: string) => void
   onOpenInbox: () => void
   onOpenRun: (id: string) => void
   onOpenExample: (index: number) => void
+  onOpenMarket?: () => void
   onOpenSettings: () => void
-  onOpenStudies: () => void
-  onOpenTips: () => void
+  notice?: Notify
   themeMode?: 'dark' | 'light'
   onToggleTheme?: () => void
 }
@@ -81,89 +86,154 @@ export function SideNav({
   inExample,
   sampleIndex,
   pending,
-  canProjectSearch,
+  materialsCount = 0,
+  activeDrawer,
   canGoals,
+  canMarket = false,
+  canDrafts = false,
+  canLinks = false,
   supportsDesk,
+  railMode = 'expanded',
+  onToggleRail,
   isPinned,
   setOutline,
   onNewSession,
-  onOpenGlobalSearch,
   onOpenSearch,
   onOpenLibrary,
   onNewProject,
   onSwitchProject,
+  onOpenManage,
+  onOpenLinks,
   onOpenGoals,
   onOpenDesk,
   onOpenSession,
   onOpenInbox,
   onOpenRun,
   onOpenExample,
+  onOpenMarket,
   onOpenSettings,
-  onOpenStudies,
-  onOpenTips,
+  notice,
   themeMode,
   onToggleTheme,
 }: SideNavProps) {
   return (
-    <nav className="side" aria-label={tr('项目与对话')}>
-      <div className="side-head">
-        <button className="new" onClick={onNewSession} title="Ctrl/⌘ + Shift + N">
-          <SquarePen />
-          {tr('新对话')}
+    <nav className="side" data-rail={railMode} aria-label={tr('项目与对话')}>
+      <div className="side-brand">
+        <button
+          type="button"
+          className="side-brand-btn"
+          aria-label={railMode === 'collapsed' ? tr('展开侧栏') : tr('收起侧栏')}
+          title={(railMode === 'collapsed' ? tr('展开侧栏') : tr('收起侧栏')) + ' (Ctrl/⌘ + B)'}
+          onClick={onToggleRail}
+        >
+          <MisakaLogo size={24} />
         </button>
-        <div className="grow" />
-        {canProjectSearch && (
-          <Tool icon={Compass} label={tr('跨项目搜索')} action={onOpenGlobalSearch} />
-        )}
-        <Tool icon={Search} label={tr('搜索 (Ctrl K)')} action={onOpenSearch} />
-        <Tool icon={LibraryBig} label={tr('材料库')} action={onOpenLibrary} />
+        <span className="side-brand-name">Misaka</span>
       </div>
-      <div className="navscroll" key={workspaceId}>
-        <div className="label">
-          {tr('项目')}
-          <div className="grow" />
-          <button onClick={onNewProject}>
-            <FolderPlus />
-            {tr('新建项目')}
+
+      <div className="side-rail-group">
+        <button
+          type="button"
+          className="side-rail-item"
+          aria-current={current === 'home' ? 'page' : undefined}
+          title={tr('新对话') + ' (Ctrl/⌘ + Shift + N)'}
+          aria-label={tr('新对话')}
+          onClick={onNewSession}
+        >
+          <SquarePen />
+          <span className="side-rail-label">{tr('新对话')}</span>
+        </button>
+        <button
+          type="button"
+          className="side-rail-item"
+          title={tr('搜索 (Ctrl K)')}
+          aria-label={tr('搜索')}
+          onClick={onOpenSearch}
+        >
+          <Search />
+          <span className="side-rail-label">{tr('搜索')}</span>
+        </button>
+        <button
+          type="button"
+          className="side-rail-item"
+          aria-current={activeDrawer === 'library' ? 'true' : undefined}
+          title={tr('材料库') + ' (Ctrl/⌘ + O)'}
+          aria-label={tr('材料库')}
+          onClick={onOpenLibrary}
+        >
+          <LibraryBig />
+          <span className="side-rail-label">{tr('材料库')}</span>
+          {materialsCount > 0 && <span className="side-rail-badge">{materialsCount}</span>}
+        </button>
+        {supportsDesk && (
+          <button
+            type="button"
+            className="side-rail-item"
+            aria-current={current === 'desk' ? 'page' : undefined}
+            title={tr('共读与研究')}
+            aria-label={tr('共读与研究')}
+            onClick={() => onOpenDesk()}
+          >
+            <BookOpen />
+            <span className="side-rail-label">{tr('共读与研究')}</span>
           </button>
-        </div>
-        {(projects.length ? projects.filter((p) => !p.archived || p.id === workspaceId) : [emptyWorkspace]).map(
-          (p) => (
-            <button
-              key={p.id}
-              className="navrow project"
-              onClick={() => onSwitchProject(p)}
-              aria-current={workspaceId === p.id}
-            >
-              {p.id === workspaceId ? <ChevronDown /> : <ChevronRight />}
-              <ProjectFolder />
-              <span>{p === emptyWorkspace ? projectName : p.name}</span>
-            </button>
-          ),
         )}
         {canGoals && (
-          <button className="navrow" onClick={onOpenGoals} title="Ctrl/⌘ + G">
+          <button
+            type="button"
+            className="side-rail-item"
+            aria-current={activeDrawer === 'goals' ? 'true' : undefined}
+            title={tr('持续目标') + ' (Ctrl/⌘ + G)'}
+            aria-label={tr('持续目标')}
+            onClick={onOpenGoals}
+          >
             <Target />
-            {tr('持续目标')}
+            <span className="side-rail-label">{tr('持续目标')}</span>
           </button>
         )}
-        {supportsDesk && current !== 'home' && current !== 'desk' && (
-          <button className="navrow" onClick={() => onOpenDesk()}>
-            <BookOpen />
-            {tr('共读与研究')}
+        {!!pending && (
+          <button
+            type="button"
+            className="side-rail-item pending"
+            aria-current={activeDrawer === 'inbox' ? 'true' : undefined}
+            title={tr('待处理')}
+            aria-label={tr('待处理')}
+            onClick={onOpenInbox}
+          >
+            <Inbox />
+            <span className="side-rail-label">{tr('待处理')}</span>
+            <span className="side-rail-badge">{pending}</span>
           </button>
         )}
+      </div>
+
+      <div className="side-expanded-body" key={workspaceId}>
+        <ProjectSwitcher
+          workspaceId={workspaceId}
+          projectName={projectName}
+          emptyWorkspace={emptyWorkspace}
+          projects={projects}
+          canManage={canDrafts}
+          canLinkCli={canLinks}
+          onSwitch={onSwitchProject}
+          onNewProject={onNewProject}
+          onOpenManage={onOpenManage}
+          onOpenLinks={onOpenLinks}
+          notice={notice}
+        />
+
         <div className="label">
           {tr('最近')}
           <div className="grow" />
           <Tool label={tr('新建对话')} icon={Plus} action={onNewSession} />
           <Tool label={tr('全部对话')} icon={Ellipsis} action={onOpenSearch} />
         </div>
-        {recentChats.slice(0, 18).map((s) => (
+        {recentChats.slice(0, 14).map((s) => (
           <button
+            type="button"
             className="navrow"
             key={s.id}
-            aria-current={s.id === focusedId}
+            aria-current={s.id === focusedId && current === 'session'}
             title={s.title}
             onClick={() => onOpenSession(s.id)}
           >
@@ -177,18 +247,13 @@ export function SideNav({
         {!recentChats.length && (
           <p className="empty-nav">{tr(sessionsCount ? '最近的对话已归档' : '还没有会话')}</p>
         )}
-        {!!pending && (
-          <button className="navrow pending" onClick={onOpenInbox}>
-            <Inbox />
-            {tr('待处理')} <small>{pending}</small>
-          </button>
-        )}
         {current === 'study' && <div ref={setOutline} />}
         {(deskRuns.length > 0 || studies.length > 0) && current !== 'study' && (
           <>
             <div className="label">{tr('最近研究')}</div>
             {deskRuns.slice(0, 4).map((run) => (
               <button
+                type="button"
                 key={run.id}
                 className="navrow"
                 title={run.question}
@@ -199,8 +264,14 @@ export function SideNav({
                 <small>{tr(statuses[run.status])}</small>
               </button>
             ))}
-            {studies.slice(0, 4).map((run) => (
-              <button key={run.id} className="navrow" title={run.question} onClick={() => onOpenRun(run.id)}>
+            {studies.slice(0, 3).map((run) => (
+              <button
+                type="button"
+                key={run.id}
+                className="navrow"
+                title={run.question}
+                onClick={() => onOpenRun(run.id)}
+              >
                 <Workflow />
                 <span>{run.question}</span>
                 <ResearchStatusBadge status={run.status} />
@@ -210,9 +281,7 @@ export function SideNav({
         )}
         <details
           className="samples"
-          open={
-            inExample || (!recentChats.length && !studies.length && !deskRuns.length && current === 'home')
-          }
+          open={inExample}
         >
           <summary>
             <ChevronRight />
@@ -222,6 +291,7 @@ export function SideNav({
             const ExampleIcon = examplesIcons[i] || BookOpen
             return (
               <button
+                type="button"
                 className="navrow"
                 key={i}
                 aria-current={inExample && sampleIndex === i}
@@ -234,24 +304,45 @@ export function SideNav({
           })}
         </details>
       </div>
+
       <div className="navfoot">
-        <button onClick={onOpenSettings} title="Ctrl/⌘ + ,">
+        {canMarket && onOpenMarket && (
+          <button
+            type="button"
+            className="side-rail-item"
+            aria-current={current === 'market' ? 'page' : undefined}
+            title={tr('插件市场')}
+            aria-label={tr('插件市场')}
+            onClick={onOpenMarket}
+          >
+            <Layers />
+            <span className="side-rail-label">{tr('插件市场')}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="side-rail-item"
+          title={tr('设置') + ' (Ctrl/⌘ + ,)'}
+          aria-label={tr('设置')}
+          onClick={onOpenSettings}
+        >
           <Cog />
-          {tr('设置')}
-        </button>
-        <div className="grow" />
-        <button onClick={onOpenStudies}>
-          <History />
-          {tr('研究历史')}
+          <span className="side-rail-label">{tr('设置')}</span>
         </button>
         {onToggleTheme && (
-          <Tool
-            icon={themeMode === 'dark' ? Sun : Moon}
-            label={themeMode === 'dark' ? tr('切换为浅色') : tr('切换为深色')}
-            action={onToggleTheme}
-          />
+          <button
+            type="button"
+            className="side-rail-item"
+            title={themeMode === 'dark' ? tr('切换为浅色') : tr('切换为深色')}
+            aria-label={themeMode === 'dark' ? tr('切换为浅色') : tr('切换为深色')}
+            onClick={onToggleTheme}
+          >
+            {themeMode === 'dark' ? <Sun /> : <Moon />}
+            <span className="side-rail-label">
+              {themeMode === 'dark' ? tr('切换为浅色') : tr('切换为深色')}
+            </span>
+          </button>
         )}
-        <Tool icon={HelpCircle} label={tr('使用指南')} action={onOpenTips} />
       </div>
     </nav>
   )

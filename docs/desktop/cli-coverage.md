@@ -1,10 +1,10 @@
 # Misaka Desktop 与 CLI 操作对照
 
-按本仓的注册表核对了 33 个顶层命令，其中有 4 个随包扩展命令。下表另列 151 个命令操作与读法。交互终端有 42 个固定斜杠名称，另有参数变体和动态入口。桌面动作目录有 47 项，Skills 操作目录有 57 项。各入口含义有重叠，不能相加计算覆盖率。
+按本仓的注册表核对了 34 个顶层命令，其中有 5 个随包扩展命令。下表另列 155 个命令操作与读法。交互终端有 43 个固定斜杠名称，另有参数变体和动态入口。桌面动作目录有 47 项，Skills 操作目录有 57 项。各入口含义有重叠，不能相加计算覆盖率。
 
 在输入框中输入 `/` 查看可用动作，具体选项取决于本机服务版本、项目、文献和会话。“直达”表示有对应的用户操作。“局部”只支持列明的用途。“代理”表示由桌面或操作系统承担相近的功能。“待补”表示缺少对应功能。“受限”表示有意限制权限。本表按代码登记，实际通过的场景另看验收结果。
 
-CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令为 doctor、lcm、mcp、read。按实际参数统计，skills 去重后有 57 项操作，web 有 20 项。LCM 按 14 个首层操作登记。设置中的“上下文与用量”读取 `/api/v1/lcm/operations` 的 25 个细分操作，包含只读和仅预览项。
+CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令为 doctor、lcm、mcp、read、theme。按实际参数统计，skills 去重后有 57 项操作，web 有 20 项。LCM 按 14 个首层操作登记。设置中的“上下文与用量”读取 `/api/v1/lcm/operations` 的 25 个细分操作，包含只读和仅预览项。
 
 `/api/v1/service-catalog` 分别登记 Web 的 20 项操作（9 项受限）和 MCP 的 13 项账户、工具与角色操作。Web 配置写入与 MCP 工具写入先预览再确认执行。结果未知时先回查，不自动重发。
 
@@ -42,11 +42,16 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | `lcm` | 局部 | `/settings`、`/usage`、`/compact` | 从设置进入“上下文与用量”。维护写入先预览再确认，手动压缩另有入口。 |
 | `read` | 局部 | `/read` | 以所选材料和阅读分支为范围。 |
 | `doctor` | 代理 | `/doctor` | 本机诊断，不直接代替 CLI 权限修复。 |
+| `theme` | 直达 | `/theme` | 启用主题扩展后，在外观设置的主题工作室管理桌面主题。 |
 
 ## 子命令和操作
 
 | 入口 | 状态 | 工作台入口或相邻功能 | 说明 |
 |---|---|---|---|
+| `theme`　`list` | 直达 | `/theme` | 查看内置、社区预设与本机自定义主题。 |
+| `theme`　`import` | 直达 | `/theme` | 导入 Misaka JSON、DSH JSON 或 Ghostty 文件，可在保存前预览并修改标识和名称。 |
+| `theme`　`export` | 直达 | `/theme` | 以 Misaka JSON 格式导出主题。 |
+| `theme`　`delete` | 直达 | `/theme` | 只允许删除自定义主题。 |
 | `setup`　`model`、`sisters`、`skills`、`documents`、`research`、`project` | 局部 | `/settings` | 可从各设置页进入。角色和材料管理范围见下文。 |
 | `setup`　`environment` | 代理 | `/doctor` | 安装版内置运行环境，提供诊断。 |
 | `setup`　`web` | 局部 | `/mcp` | 在资料连接中查看 Web 服务和账户，配置变更先预览再确认。 |
@@ -97,6 +102,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 
 | 入口 | 状态 | 工作台入口或相邻功能 | 说明 |
 |---|---|---|---|
+| `/theme-packs` | 直达 | `/theme` | 在主题工作室查看桌面预设和已保存的自定义主题。 |
 | `/goal` | 局部 | `/research` | 持续目标面板与终端连接同一本机服务，按项目和版本控制目标。 |
 | `/settings` | 直达 | `/settings` | 设置中心。 |
 | `/model` | 直达 | `/model` | 选择模型和服务。 |
@@ -141,7 +147,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 - 本地　`/board`、`/clear`
 - 直接分派　`/debug`、`/new --carry`
 - 核心　`/agents`、`/commit`、`/create`、`/learn`、`/refine`、`/reload-skills`、`/remove`、`/research`、`/sister`、`/skill`、`/skill-mode`
-- 随包扩展　`/goal`、`/lcm`、`/lcm-settings`、`/llama`、`/mcp`、`/read`
+- 随包扩展　`/goal`、`/lcm`、`/lcm-settings`、`/llama`、`/mcp`、`/read`、`/theme-packs`
 
 ## 动态名称来源
 
@@ -198,6 +204,7 @@ CLI 读取 cli/app.py 的实际解析器和 extensions.commands()。随包命令
 | setup | `--full` |
 | skills | `--as`、`--bundled-dir`、`--category`、`--consolidate`、`--dir`、`--dry-run`、`--expected-digest`、`--force`、`--optional-dir`、`--repo`、`--restore`、`--source` |
 | task | `--body`、`--body-file`、`--delete`、`--model`、`--needs`、`--priority`、`--reviewer`、`--to` |
+| theme import | `--id`、`--label` |
 | trace analyze | `--by=card,phase,context`、`--csv`、`--json` |
 | trace last | `--prefix` |
 | trace show | `--json`、`--prefix` |

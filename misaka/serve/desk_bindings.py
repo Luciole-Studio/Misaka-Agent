@@ -23,6 +23,7 @@ from misaka.serve import (
     local_connectors,
     mcp_accounts,
     preferences,
+    stdio_mcp,
     workspaces,
 )
 
@@ -612,6 +613,13 @@ def _account(data):
     return account.strip()
 
 
+def _stdio_credentials(app, wid, target):
+    secrets = mcp_accounts.read_stdio_env(app, wid, target["grant"])
+    if any(not secrets.get(key) for key in target.get("secretEnvKeys", [])):
+        raise HTTPException(409, "本地 MCP 凭据缺失，请重新连接。")
+    return secrets
+
+
 async def _connect(request, wid, data):
     action = data["action"]
     link, auth, record = None, "", None
@@ -645,6 +653,100 @@ async def _connect(request, wid, data):
             "url": local_connectors.reference(provider, path), "tools": tools,
             "local": True, "needsLogin": False, "roles": {"author": ["read"]},
         }
+    elif action == "previewStdioMcp":
+        _validate(data, "name account command args cwd env")
+        spec, _secret = stdio_mcp.validate_stdio_spec(
+            name=data.get("name", ""),
+            account=data.get("account", "default"),
+            command=data.get("command", ""),
+            args=data.get("args"),
+            cwd=data.get("cwd"),
+            env=data.get("env"),
+        )
+        return {
+            "name": spec.name,
+            "account": spec.account,
+            "command": spec.command,
+            "args": list(spec.args),
+            "cwd": spec.cwd,
+            "publicEnv": spec.public_env,
+            "secretEnvKeys": list(spec.secret_env_keys),
+            "confirmDigest": spec.confirm_digest,
+            "offlineNote": spec.offline_note,
+        }
+    elif action == "connectStdioMcp":
+        _validate(data, "name account command args cwd env confirmDigest")
+        spec, secret_env = stdio_mcp.validate_stdio_spec(
+            name=data.get("name", ""),
+            account=data.get("account", "default"),
+            command=data.get("command", ""),
+            args=data.get("args"),
+            cwd=data.get("cwd"),
+            env=data.get("env"),
+        )
+        if data.get("confirmDigest") != spec.confirm_digest:
+            raise HTTPException(409, "请先核对完整命令、参数与环境变量预览后再确认启动。")
+        grant = store.token()
+        mgr = stdio_mcp.manager_for(request.app)
+        tools = await mgr.connect(wid, grant, spec, secret_env)
+        try:
+            if secret_env:
+                mcp_accounts.save_stdio_env(request.app, wid, grant, secret_env)
+        except BaseException:
+            await mgr.stop(wid, grant)
+            mcp_accounts.revoke(request.app, wid, grant)
+            raise
+        link = {
+            "name": spec.name,
+            "provider": "stdio",
+            "transport": "stdio",
+            "account": spec.account,
+            "url": f"stdio://{spec.name}/{spec.account}",
+            "command": spec.command,
+            "args": list(spec.args),
+            "cwd": spec.cwd,
+            "publicEnv": spec.public_env,
+            "secretEnvKeys": list(spec.secret_env_keys),
+            "tools": tools,
+            "needsLogin": False,
+            "local": True,
+            "roles": {"author": ["read"]},
+            "grant": grant,
+        }
+    elif action in {"stdioStatus", "stdioStop", "stdioRestart"}:
+        _validate(data, "id")
+        target = _link(_catalog(root, wid)["connections"], data["id"])
+        if not target or target.get("transport") != "stdio":
+            raise HTTPException(404, "找不到对应的本地 stdio MCP 服务。")
+        mgr = stdio_mcp.manager_for(request.app)
+        if action == "stdioStatus":
+            return {"id": data["id"], **mgr.status(wid, target["grant"])}
+        if action == "stdioStop":
+            return {"id": data["id"], **await mgr.stop(wid, target["grant"])}
+        if target.get("revoked"):
+            raise HTTPException(403, "该本地 stdio MCP 服务已撤权，请重新连接。")
+        secret_env = _stdio_credentials(request.app, wid, target)
+        spec, _ = stdio_mcp.validate_stdio_spec(
+            name=target["name"],
+            account=target.get("account", "default"),
+            command=target["command"],
+            args=target.get("args", []),
+            cwd=target.get("cwd"),
+            env=target.get("publicEnv", {}),
+        )
+        tools = await mgr.connect(wid, target["grant"], spec, secret_env)
+        try:
+            with store.transaction(root, wid) as (db, _):
+                config = _config(db, wid)
+                current = _link(config["connections"], data["id"])
+                if not current or current["grant"] != target["grant"] or current.get("revoked"):
+                    raise HTTPException(409, "连接授权已变更，请重新连接。")
+                current["tools"] = tools
+                _save(db, wid, config)
+        except BaseException:
+            await mgr.stop(wid, target["grant"])
+            raise
+        return {"id": data["id"], **mgr.status(wid, target["grant"])}
     elif action == "connectMcp":
         _validate(data, "url token account")
         url = connectors.validate_url(data["url"])
@@ -772,7 +874,8 @@ async def _connect(request, wid, data):
     if link:
         if not link.get("local") and (preferences.no_external(wid) or offline()):
             raise HTTPException(403, "离线或仅本机模式不能连接外部账户。")
-        link["grant"] = store.token()
+        if action != "connectStdioMcp" or not link.get("grant"):
+            link["grant"] = store.token()
         if record:
             mcp_accounts.save(request.app, wid, link["grant"], record)
         if auth:
@@ -789,18 +892,27 @@ async def _connect(request, wid, data):
     except BaseException:
         if record or auth or reconnect_old:
             mcp_accounts.save(request.app, wid, link["grant"], None)
+        if link and link.get("transport") == "stdio":
+            await stdio_mcp.manager_for(request.app).stop(wid, link["grant"])
+            mcp_accounts.revoke(request.app, wid, link["grant"])
         raise
     if action == "revoke" and old:
         if old.get("provider") == "github":
             await asyncio.to_thread(github_access._set, request.app, wid, old["account"], None)
-        elif old.get("provider") in {"notion", "generic"}:
+        elif old.get("provider") in {"notion", "generic", "stdio"}:
+            if old.get("transport") == "stdio":
+                await stdio_mcp.manager_for(request.app).stop(wid, old["grant"])
             mcp_accounts.revoke(request.app, wid, old["grant"])
-    if action == "disconnect" and old and old.get("provider") in {"notion", "generic"}:
+    if action == "disconnect" and old and old.get("provider") in {"notion", "generic", "stdio"}:
+        if old.get("transport") == "stdio":
+            await stdio_mcp.manager_for(request.app).stop(wid, old["grant"])
         mcp_accounts.revoke(request.app, wid, old["grant"])
     if (
         old and link and old["grant"] != link["grant"]
-        and old.get("provider") in {"notion", "generic"}
+        and old.get("provider") in {"notion", "generic", "stdio"}
     ):
+        if old.get("transport") == "stdio":
+            await stdio_mcp.manager_for(request.app).stop(wid, old["grant"])
         mcp_accounts.revoke(request.app, wid, old["grant"])
     return {
         "revision": config["revision"], "waiting": False,
@@ -978,8 +1090,28 @@ async def _operate(request, wid, data):
             before()
             auth = await _authorize(request, wid, target)
             before()
-            if op["tool"] == "mcp.import_file" and target.get("local"):
+            if op["tool"] == "mcp.import_file" and target.get("provider") in {"obsidian", "folder"}:
                 result = await _import_local(root, wid, target, op, before)
+            elif target.get("transport") == "stdio":
+                secret_env = _stdio_credentials(request.app, wid, target)
+                spec, _ = stdio_mcp.validate_stdio_spec(
+                    name=target["name"],
+                    account=target.get("account", "default"),
+                    command=target["command"],
+                    args=target.get("args", []),
+                    cwd=target.get("cwd"),
+                    env=target.get("publicEnv", {}),
+                )
+                result = await stdio_mcp.manager_for(request.app).call_tool(
+                    wid,
+                    target["grant"],
+                    tool_name=op["tool"][4:],
+                    args=op["args"],
+                    expected_digest=target["tools"][op["tool"][4:]]["digest"],
+                    before=before,
+                    spec=spec,
+                    secret_env=secret_env,
+                )
             else:
                 result = await connectors.invoke(
                     target, op["tool"], op["args"], op, auth=auth, before=before
@@ -1027,7 +1159,7 @@ async def _operate(request, wid, data):
 
 
 ACCOUNT_RECEIPT_ACTIONS = {
-    "connectZotero", "connectMcp", "connectGitHub", "notionLogin", "disconnect",
+    "connectZotero", "connectMcp", "connectStdioMcp", "connectGitHub", "notionLogin", "disconnect",
     "connectObsidian", "connectFolder", "select", "reconnect", "revoke",
     "grantRole", "revokeRole", "search", "lookup",
 }
@@ -1104,6 +1236,11 @@ async def dispatch(request):
                     )
                 except (OSError, sqlite3.Error, HTTPException):
                     link["loggedIn"] = False
+            elif link.get("transport") == "stdio":
+                link["loggedIn"] = not link.get("revoked")
+                link["stdioStatus"] = stdio_mcp.manager_for(request.app).status(
+                    wid, link["grant"]
+                )
             elif link.get("needsLogin"):
                 link["loggedIn"] = (wid, link["grant"]) in app.tool_auth
             link.pop("_authTag", None)
@@ -1112,11 +1249,13 @@ async def dispatch(request):
                 "id": key,
                 "connection": link["grant"],
                 "provider": link.get("provider", "generic"),
+                "transport": link.get("transport", "local" if link.get("local") else "streamable-http"),
                 "account": link.get("account", "default"),
                 "local": bool(link.get("local")),
                 "loggedIn": bool(link.get("loggedIn", not link.get("needsLogin"))),
                 "revoked": bool(link.get("revoked")),
                 "roles": link.get("roles", {}),
+                **({"stdioStatus": link["stdioStatus"]} if "stdioStatus" in link else {}),
                 "selected": [
                     tool for tool, grant in config.get("selections", {}).items()
                     if grant == link["grant"]
@@ -1168,6 +1307,8 @@ async def dispatch(request):
             return JSONResponse({"state": "cancelled"})
         if action in ("preview", "confirm", "cancel", "reconcile", "abandon"):
             return JSONResponse(_public(await _operate(request, wid, data)))
+        if action in {"previewStdioMcp", "connectStdioMcp", "stdioStop", "stdioRestart"} and not request.state.is_desktop:
+            raise HTTPException(403, "请在桌面端管理本地 stdio MCP 服务。")
         if action in ACCOUNT_RECEIPT_ACTIONS:
             request_id, prior = _begin_account_receipt(
                 root, wid, request.state.client_id, data
@@ -1200,6 +1341,7 @@ routes = [
 
 
 async def close(app):
+    await stdio_mcp.shutdown_all(app)
     await mcp_accounts.close(app)
     if hasattr(app.state, "tool_auth"):
         app.state.tool_auth.clear()

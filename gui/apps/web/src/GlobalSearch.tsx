@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, err, type Workspace } from './api'
 import { Dialog } from './Panels'
 import { tr, useLocale } from './locale'
@@ -17,11 +17,13 @@ type Results = { items: Result[]; limited: boolean; skipped: number; pages: numb
 export function GlobalSearch({
   projects,
   initial = '',
+  headerExtra,
   close,
   go,
 }: {
   projects: Workspace[]
   initial?: string
+  headerExtra?: ReactNode
   close: () => void
   go: (r: Result) => void
 }) {
@@ -34,7 +36,7 @@ export function GlobalSearch({
     [error, warn] = useState('')
   useLocale()
   return (
-    <Dialog title={tr('跨项目搜索')} close={close} wide>
+    <Dialog title={tr('跨项目搜索')} headerExtra={headerExtra} close={close} wide>
       <form
         className="issue-form"
         onSubmit={async (e) => {

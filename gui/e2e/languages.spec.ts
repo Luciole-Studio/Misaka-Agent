@@ -16,21 +16,26 @@ test('switching zh-CN, en and ja in the preview translates the UI, keeps the dra
   await page.getByLabel('研究问题').fill(draft)
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled()
 
-  const picker = page.getByLabel('语言 / Language / 言語')
   const locales = [
-    ['en', /^Welcome to\s+Misaka-Agent$/, 'Research question', 'Send', 'Model settings', 'Appearance'],
-    ['ja', /^ようこそ\s+Misaka-Agent$/, '調査課題', '送信', 'モデル設定', '外観とテーマ'],
-    ['zh-CN', /^欢迎使用\s+Misaka-Agent$/, '研究问题', '发送', '模型设置', '外观与主题'],
+    ['en', /^Welcome to\s+Misaka-Agent$/, 'Research question', 'Send', 'Choose model', 'Settings', 'Appearance'],
+    ['ja', /^ようこそ\s+Misaka-Agent$/, '調査課題', '送信', 'モデルを選択', '設定', '外観とテーマ'],
+    ['zh-CN', /^欢迎使用\s+Misaka-Agent$/, '研究问题', '发送', '选择模型', '设置', '外观与主题'],
   ] as const
-  for (const [locale, heading, label, send, settings, appearance] of locales) {
+  let currentSettings = '设置'
+  for (const [locale, heading, label, send, model, settings, appearance] of locales) {
+    await page.getByRole('button', { name: currentSettings, exact: true }).click()
+    const picker = page.getByLabel('语言 / Language / 言語')
     await picker.selectOption(locale)
+    await expect(picker).toHaveValue(locale)
+    await expect(page.getByRole('dialog', { name: appearance })).toBeVisible()
+    await page.keyboard.press('Escape')
+    currentSettings = settings
     await expect(page.getByRole('heading', { name: heading })).toBeVisible()
     await expect(page.locator('html')).toHaveAttribute('lang', locale)
     await expect(page.getByLabel(label)).toHaveValue(draft)
     await expect(page.getByRole('button', { name: send, exact: true })).toBeEnabled()
     await expect(page.getByRole('button', { name: settings, exact: true }).first()).toBeVisible()
-    await expect(page.getByRole('button', { name: appearance, exact: true }).first()).toBeVisible()
-    expect(await picker.inputValue()).toBe(locale)
+    await expect(page.getByRole('button', { name: model, exact: true })).toBeVisible()
   }
   expect(writes).toEqual([])
 })

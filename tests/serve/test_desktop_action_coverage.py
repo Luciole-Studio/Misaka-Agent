@@ -33,6 +33,10 @@ def test_current_reference_matches_the_actual_parser_and_desktop_actions(shipped
     ][""]
     assert {"new --carry", "debug"} <= shipped["slash"]["直接分派"]
     assert {"--desk", "--stop"} <= shipped["flags"]["research"]
+    assert "theme" in shipped["operations"][""] and "theme" in shipped["bundled"]
+    assert shipped["operations"]["theme"] == {"list", "import", "export", "delete"}
+    assert shipped["flags"]["theme import"] == {"--id", "--label"}
+    assert "theme-packs" in shipped["slash"]["随包扩展"]
     assert {"session.clone", "session.fork", "session.compact"} == {
         action
         for action, (_, _, effect) in shipped["actions"].items()
@@ -45,6 +49,7 @@ def test_current_reference_matches_the_actual_parser_and_desktop_actions(shipped
     [
         ("operations", ""),
         ("operations", "skills"),
+        ("operations", "theme"),
         ("operations", "read act"),
         ("slash", "随包扩展"),
         ("slash", "核心"),
