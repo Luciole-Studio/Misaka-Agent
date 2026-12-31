@@ -13,7 +13,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +50,6 @@ _SECRET_ENV_RE = re.compile(
 )
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,100}$")
-MAX_STDERR_TAIL = 4096
 _RUNTIME_ENV = frozenset({
     "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "PROGRAMFILES",
     "PROGRAMFILES(X86)", "PROGRAMDATA", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
@@ -254,7 +253,6 @@ class _StdioEntry:
     client: McpClient
     started_at: float
     state: str = "running"
-    stderr_chunks: list[str] = field(default_factory=list)
     last_error: str = ""
 
     async def close(self) -> None:
@@ -262,12 +260,6 @@ class _StdioEntry:
             await self.client.close()
         except (OSError, RuntimeError):
             await self.transport.close()
-
-    def stderr_tail(self) -> str:
-        combined = "".join(self.stderr_chunks)
-        if not combined:
-            combined = self.transport.stderr
-        return combined[-MAX_STDERR_TAIL:]
 
 
 class StdioMcpManager:
@@ -302,7 +294,7 @@ class StdioMcpManager:
             return {"state": "stopped", "pid": None, "stderr": ""}
         entry.state = "stopped"
         await entry.close()
-        return {"state": "stopped", "pid": None, "stderr": entry.stderr_tail()}
+        return {"state": "stopped", "pid": None, "stderr": ""}
 
     async def _connect_unlocked(
         self,
@@ -315,13 +307,6 @@ class StdioMcpManager:
         # Only explicitly supplied credentials belong to the server being launched.
         runtime_env = {k: v for k, v in os.environ.items() if k.upper() in _RUNTIME_ENV}
         merged_env = {**runtime_env, **spec.public_env, **secret_env}
-        chunks: list[str] = []
-
-        def on_stderr(chunk: str) -> None:
-            chunks.append(chunk)
-            if sum(len(c) for c in chunks) > MAX_STDERR_TAIL * 2:
-                joined = "".join(chunks)[-MAX_STDERR_TAIL:]
-                chunks[:] = [joined]
 
         transport = StdioTransport(
             {
@@ -331,7 +316,6 @@ class StdioMcpManager:
                 "env": merged_env,
                 "inheritEnv": False,
                 "stderr": "pipe",
-                "onStderr": on_stderr,
                 "maxMessageBytes": 1_000_000,
                 "closeTimeoutMs": 1500,
             }
@@ -343,15 +327,22 @@ class StdioMcpManager:
             client=client,
             started_at=time.time(),
             state="running",
-            stderr_chunks=chunks,
         )
 
         def on_close() -> None:
             if entry.state == "running":
                 entry.state = "crashed"
+                entry.last_error = "本地 MCP 进程意外退出，请检查启动命令和依赖后重启。"
 
         def on_error(err: BaseException) -> None:
-            entry.last_error = str(err)[:400]
+            # Both stderr and exception text may contain credentials. Only expose
+            # application-owned diagnostics, including to paired browser clients.
+            if isinstance(err, TimeoutError):
+                entry.last_error = "本地 MCP 响应超时，请检查服务状态后重试。"
+            elif isinstance(err, OSError):
+                entry.last_error = "本地 MCP 通信中断，请检查进程是否仍在运行。"
+            else:
+                entry.last_error = "本地 MCP 通信异常，请核对服务版本和 stdio 协议。"
 
         transport.onClose(on_close)
         transport.onError(on_error)
@@ -363,7 +354,6 @@ class StdioMcpManager:
                 tools = self._parse_tools(raw_tools)
         except (Exception, asyncio.CancelledError) as exc:
             entry.state = "crashed"
-            entry.last_error = str(exc)[:400]
             await entry.close()
             if isinstance(exc, (HTTPException, asyncio.CancelledError)):
                 raise
@@ -421,7 +411,7 @@ class StdioMcpManager:
         return {
             "state": state,
             "pid": pid,
-            "stderr": entry.stderr_tail(),
+            "stderr": "",  # Keep the v1 response shape without forwarding process logs.
             "startedAt": entry.started_at,
             "lastError": entry.last_error,
         }

@@ -12,6 +12,9 @@ import pytest
 from test_desk import browser
 
 from misaka.config import home
+from tests.serve.test_mcp_accounts import (
+    vault,  # noqa: F401 - shared pytest fixture for credential storage
+)
 
 API = "/api/v1/workspaces"
 
@@ -288,7 +291,17 @@ def test_rejects_shell_metacharacters_and_unconfirmed_spawn(stdio_env):
     assert wrong_digest.status_code == 409
 
 
-def test_secret_env_stored_in_vault_not_in_tool_registry(stdio_env):
+@pytest.mark.usefixtures("vault")
+def test_secret_env_stored_in_vault_not_in_tool_registry(stdio_env, monkeypatch):
+    from misaka.serve import stdio_mcp
+
+    class NoisyTransport(stdio_mcp.StdioTransport):
+        async def start(self):
+            await super().start()
+            self._handleStderr(b"private diagnostic secret-123")
+            self._emitError(OSError("private failure secret-123"))
+
+    monkeypatch.setattr(stdio_mcp, "StdioTransport", NoisyTransport)
     client, root, wid, tools_url, script = stdio_env
 
     prev = client.post(
@@ -335,8 +348,23 @@ def test_secret_env_stored_in_vault_not_in_tool_registry(stdio_env):
     with sqlite3.connect(vault_db) as vdb:
         rows = vdb.execute("SELECT scope, ref FROM mcp").fetchall()
     assert len(rows) >= 1
+    assert "secret-123" not in str(rows)
+
+    key = next(iter(client.get(tools_url).json()["connections"]))
+    token = client.post("/api/pair", json={"code": client.app.state.auth.issue_code(desktop=False)}).json()["token"]
+    headers = {"Authorization": "Bearer " + token}
+    catalog = client.get(tools_url, headers=headers)
+    status = client.post(tools_url, json={"action": "stdioStatus", "id": key}, headers=headers)
+    stopped = client.post(tools_url, json={"action": "stdioStop", "id": key})
+    for response in (catalog, status, stopped):
+        assert response.status_code == 200
+        assert "secret-123" not in response.text
+        assert "private diagnostic" not in response.text and "private failure" not in response.text
+    assert status.json()["lastError"] and not status.json()["stderr"]
+    assert stopped.json()["state"] == "stopped"
 
 
+@pytest.mark.usefixtures("vault")
 def test_stdio_lifecycle_connect_call_revoke_kills_process_tree(stdio_env):
     client, _, wid, tools_url, script = stdio_env
 
