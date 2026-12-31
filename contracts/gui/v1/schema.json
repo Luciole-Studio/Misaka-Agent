@@ -607,6 +607,145 @@
       "title": "LCMUsage",
       "type": "object"
     },
+    "McpEnvField": {
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "secret": {
+          "default": false,
+          "title": "Secret",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "title": "McpEnvField",
+      "type": "object"
+    },
+    "McpRegistryEntry": {
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "category": {
+          "default": "",
+          "title": "Category",
+          "type": "string"
+        },
+        "command": {
+          "default": "",
+          "title": "Command",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "envFields": {
+          "items": {
+            "$ref": "#/$defs/McpEnvField"
+          },
+          "title": "Envfields",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "offlineCompatible": {
+          "default": false,
+          "title": "Offlinecompatible",
+          "type": "boolean"
+        },
+        "offlineNote": {
+          "default": "",
+          "title": "Offlinenote",
+          "type": "string"
+        },
+        "transport": {
+          "enum": [
+            "local",
+            "streamable-http",
+            "stdio"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "title": "Url",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "transport"
+      ],
+      "title": "McpRegistryEntry",
+      "type": "object"
+    },
+    "McpRegistryResponse": {
+      "properties": {
+        "localOnly": {
+          "title": "Localonly",
+          "type": "boolean"
+        },
+        "onlineBlocked": {
+          "title": "Onlineblocked",
+          "type": "boolean"
+        },
+        "remoteError": {
+          "default": "",
+          "title": "Remoteerror",
+          "type": "string"
+        },
+        "servers": {
+          "items": {
+            "$ref": "#/$defs/McpRegistryEntry"
+          },
+          "title": "Servers",
+          "type": "array"
+        },
+        "templates": {
+          "items": {
+            "$ref": "#/$defs/McpRegistryEntry"
+          },
+          "title": "Templates",
+          "type": "array"
+        }
+      },
+      "required": [
+        "templates",
+        "servers",
+        "onlineBlocked",
+        "localOnly"
+      ],
+      "title": "McpRegistryResponse",
+      "type": "object"
+    },
     "Message": {
       "properties": {
         "role": {
@@ -1054,6 +1193,878 @@
       ],
       "title": "Snapshot",
       "type": "object"
+    },
+    "StdioMcpSpec": {
+      "properties": {
+        "account": {
+          "title": "Account",
+          "type": "string"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "confirmDigest": {
+          "title": "Confirmdigest",
+          "type": "string"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "offlineNote": {
+          "default": "",
+          "title": "Offlinenote",
+          "type": "string"
+        },
+        "publicEnv": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Publicenv",
+          "type": "object"
+        },
+        "secretEnvKeys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Secretenvkeys",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "account",
+        "command",
+        "confirmDigest"
+      ],
+      "title": "StdioMcpSpec",
+      "type": "object"
+    },
+    "StdioMcpStatus": {
+      "properties": {
+        "lastError": {
+          "default": "",
+          "title": "Lasterror",
+          "type": "string"
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pid"
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Startedat"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "stopped",
+            "crashed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "stderr": {
+          "default": "",
+          "title": "Stderr",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "StdioMcpStatus",
+      "type": "object"
+    },
+    "StoreCatalog": {
+      "properties": {
+        "categories": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Categories",
+          "type": "array"
+        },
+        "counts": {
+          "$ref": "#/$defs/StoreCounts"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/StoreItem"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "localOnly": {
+          "title": "Localonly",
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/StoreScope"
+        },
+        "writeMode": {
+          "title": "Writemode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "items",
+        "counts",
+        "categories",
+        "localOnly",
+        "writeMode",
+        "scope"
+      ],
+      "title": "StoreCatalog",
+      "type": "object"
+    },
+    "StoreCounts": {
+      "properties": {
+        "builtin": {
+          "minimum": 0,
+          "title": "Builtin",
+          "type": "integer"
+        },
+        "bundledOffline": {
+          "minimum": 0,
+          "title": "Bundledoffline",
+          "type": "integer"
+        },
+        "bundledScripts": {
+          "minimum": 0,
+          "title": "Bundledscripts",
+          "type": "integer"
+        },
+        "enabled": {
+          "minimum": 0,
+          "title": "Enabled",
+          "type": "integer"
+        },
+        "installed": {
+          "minimum": 0,
+          "title": "Installed",
+          "type": "integer"
+        },
+        "optionalTotal": {
+          "minimum": 0,
+          "title": "Optionaltotal",
+          "type": "integer"
+        },
+        "upstreamStubs": {
+          "minimum": 0,
+          "title": "Upstreamstubs",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "builtin",
+        "bundledOffline",
+        "bundledScripts",
+        "upstreamStubs",
+        "optionalTotal",
+        "installed",
+        "enabled"
+      ],
+      "title": "StoreCounts",
+      "type": "object"
+    },
+    "StoreFinding": {
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "line": {
+          "minimum": 0,
+          "title": "Line",
+          "type": "integer"
+        },
+        "patternId": {
+          "title": "Patternid",
+          "type": "string"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "patternId",
+        "severity",
+        "category",
+        "file",
+        "line",
+        "description"
+      ],
+      "title": "StoreFinding",
+      "type": "object"
+    },
+    "StoreInspectResult": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/StoreFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "hasScripts": {
+          "default": false,
+          "title": "Hasscripts",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "isUpstreamStub": {
+          "default": false,
+          "title": "Isupstreamstub",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "preview": {
+          "default": "",
+          "title": "Preview",
+          "type": "string"
+        },
+        "requires": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requires",
+          "type": "array"
+        },
+        "requiresTrustConfirm": {
+          "default": false,
+          "title": "Requirestrustconfirm",
+          "type": "boolean"
+        },
+        "scanSummary": {
+          "default": "",
+          "title": "Scansummary",
+          "type": "string"
+        },
+        "scanVerdict": {
+          "title": "Scanverdict",
+          "type": "string"
+        },
+        "scriptFiles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scriptfiles",
+          "type": "array"
+        },
+        "scriptNotice": {
+          "default": "",
+          "title": "Scriptnotice",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "builtin",
+            "bundled",
+            "community"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "trustTier": {
+          "enum": [
+            "builtin",
+            "bundled_offline",
+            "community_text_only",
+            "community_privileged",
+            "blocked"
+          ],
+          "title": "Trusttier",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "title",
+        "description",
+        "source",
+        "trustTier",
+        "digest",
+        "scanVerdict"
+      ],
+      "title": "StoreInspectResult",
+      "type": "object"
+    },
+    "StoreItem": {
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "digest": {
+          "default": "",
+          "title": "Digest",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "example": {
+          "default": "",
+          "title": "Example",
+          "type": "string"
+        },
+        "hasScripts": {
+          "default": false,
+          "title": "Hasscripts",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "inputs": {
+          "default": "",
+          "title": "Inputs",
+          "type": "string"
+        },
+        "installed": {
+          "default": false,
+          "title": "Installed",
+          "type": "boolean"
+        },
+        "isUpstreamStub": {
+          "default": false,
+          "title": "Isupstreamstub",
+          "type": "boolean"
+        },
+        "latest": {
+          "default": "",
+          "title": "Latest",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous"
+        },
+        "repo": {
+          "default": "",
+          "title": "Repo",
+          "type": "string"
+        },
+        "requires": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requires",
+          "type": "array"
+        },
+        "requiresTrustConfirm": {
+          "default": false,
+          "title": "Requirestrustconfirm",
+          "type": "boolean"
+        },
+        "role": {
+          "default": "",
+          "title": "Role",
+          "type": "string"
+        },
+        "scriptFiles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scriptfiles",
+          "type": "array"
+        },
+        "scriptNotice": {
+          "default": "",
+          "title": "Scriptnotice",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "builtin",
+            "bundled",
+            "community"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "trustTier": {
+          "enum": [
+            "builtin",
+            "bundled_offline",
+            "community_text_only",
+            "community_privileged",
+            "blocked"
+          ],
+          "title": "Trusttier",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "title",
+        "description",
+        "category",
+        "source",
+        "origin",
+        "trustTier"
+      ],
+      "title": "StoreItem",
+      "type": "object"
+    },
+    "StoreScope": {
+      "properties": {
+        "role": {
+          "title": "Role",
+          "type": "string"
+        },
+        "storage": {
+          "title": "Storage",
+          "type": "string"
+        },
+        "workspaceId": {
+          "title": "Workspaceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "role",
+        "storage"
+      ],
+      "title": "StoreScope",
+      "type": "object"
+    },
+    "ThemeCatalogResponse": {
+      "properties": {
+        "custom": {
+          "items": {
+            "$ref": "#/$defs/ThemeRecord"
+          },
+          "title": "Custom",
+          "type": "array"
+        },
+        "maxCustom": {
+          "minimum": 1,
+          "title": "Maxcustom",
+          "type": "integer"
+        },
+        "presets": {
+          "items": {
+            "$ref": "#/$defs/ThemeRecord"
+          },
+          "title": "Presets",
+          "type": "array"
+        },
+        "totalPresets": {
+          "minimum": 0,
+          "title": "Totalpresets",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "presets",
+        "custom",
+        "totalPresets",
+        "maxCustom"
+      ],
+      "title": "ThemeCatalogResponse",
+      "type": "object"
+    },
+    "ThemeContrastReport": {
+      "properties": {
+        "accentOnSurface0": {
+          "title": "Accentonsurface0",
+          "type": "number"
+        },
+        "mutedOnSurface0": {
+          "title": "Mutedonsurface0",
+          "type": "number"
+        },
+        "onAccentOnAccent": {
+          "title": "Onaccentonaccent",
+          "type": "number"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "textOnSurface0": {
+          "title": "Textonsurface0",
+          "type": "number"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "textOnSurface0",
+        "mutedOnSurface0",
+        "accentOnSurface0",
+        "onAccentOnAccent",
+        "passed"
+      ],
+      "title": "ThemeContrastReport",
+      "type": "object"
+    },
+    "ThemeImportResponse": {
+      "properties": {
+        "detectedFormat": {
+          "enum": [
+            "misaka-v1",
+            "dsh-json",
+            "ghostty"
+          ],
+          "title": "Detectedformat",
+          "type": "string"
+        },
+        "saved": {
+          "title": "Saved",
+          "type": "boolean"
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeRecord"
+        }
+      },
+      "required": [
+        "detectedFormat",
+        "theme",
+        "saved"
+      ],
+      "title": "ThemeImportResponse",
+      "type": "object"
+    },
+    "ThemeModeAnchors": {
+      "properties": {
+        "accent": {
+          "title": "Accent",
+          "type": "string"
+        },
+        "bg": {
+          "title": "Bg",
+          "type": "string"
+        },
+        "danger": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Danger"
+        },
+        "fg": {
+          "title": "Fg",
+          "type": "string"
+        },
+        "info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Info"
+        },
+        "sidebar": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sidebar"
+        },
+        "success": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Success"
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Surface"
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Warning"
+        }
+      },
+      "required": [
+        "bg",
+        "fg",
+        "accent"
+      ],
+      "title": "ThemeModeAnchors",
+      "type": "object"
+    },
+    "ThemePreviewResponse": {
+      "properties": {
+        "anchors": {
+          "$ref": "#/$defs/ThemeModeAnchors"
+        },
+        "contrast": {
+          "$ref": "#/$defs/ThemeContrastReport"
+        },
+        "mode": {
+          "enum": [
+            "light",
+            "dark"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "tokens": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Tokens",
+          "type": "object"
+        }
+      },
+      "required": [
+        "mode",
+        "anchors",
+        "tokens",
+        "contrast"
+      ],
+      "title": "ThemePreviewResponse",
+      "type": "object"
+    },
+    "ThemeRecord": {
+      "properties": {
+        "anchors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ThemeModeAnchors"
+          },
+          "propertyNames": {
+            "enum": [
+              "light",
+              "dark"
+            ]
+          },
+          "title": "Anchors",
+          "type": "object"
+        },
+        "codeFont": {
+          "default": "mono",
+          "title": "Codefont",
+          "type": "string"
+        },
+        "contrast": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ThemeContrastReport"
+          },
+          "propertyNames": {
+            "enum": [
+              "light",
+              "dark"
+            ]
+          },
+          "title": "Contrast",
+          "type": "object"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "group": {
+          "enum": [
+            "builtin",
+            "community",
+            "custom"
+          ],
+          "title": "Group",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "sourceFormat": {
+          "default": "misaka-v1",
+          "title": "Sourceformat",
+          "type": "string"
+        },
+        "tokens": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "propertyNames": {
+            "enum": [
+              "light",
+              "dark"
+            ]
+          },
+          "title": "Tokens",
+          "type": "object"
+        },
+        "uiFont": {
+          "default": "system",
+          "title": "Uifont",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "group",
+        "anchors",
+        "tokens",
+        "contrast"
+      ],
+      "title": "ThemeRecord",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1079,6 +2090,9 @@
     "lcmUsage": {
       "$ref": "#/$defs/LCMUsage"
     },
+    "mcpRegistry": {
+      "$ref": "#/$defs/McpRegistryResponse"
+    },
     "receipt": {
       "$ref": "#/$defs/Receipt"
     },
@@ -1087,6 +2101,27 @@
     },
     "snapshot": {
       "$ref": "#/$defs/Snapshot"
+    },
+    "stdioMcpSpec": {
+      "$ref": "#/$defs/StdioMcpSpec"
+    },
+    "stdioMcpStatus": {
+      "$ref": "#/$defs/StdioMcpStatus"
+    },
+    "storeCatalog": {
+      "$ref": "#/$defs/StoreCatalog"
+    },
+    "storeInspect": {
+      "$ref": "#/$defs/StoreInspectResult"
+    },
+    "themeCatalog": {
+      "$ref": "#/$defs/ThemeCatalogResponse"
+    },
+    "themeImport": {
+      "$ref": "#/$defs/ThemeImportResponse"
+    },
+    "themePreview": {
+      "$ref": "#/$defs/ThemePreviewResponse"
     }
   },
   "required": [
@@ -1099,7 +2134,15 @@
     "lcmPlan",
     "lcmReceipt",
     "lcmUsage",
-    "serviceCatalog"
+    "serviceCatalog",
+    "storeCatalog",
+    "storeInspect",
+    "mcpRegistry",
+    "stdioMcpSpec",
+    "stdioMcpStatus",
+    "themeCatalog",
+    "themePreview",
+    "themeImport"
   ],
   "title": "GuiContract",
   "type": "object"

@@ -17,9 +17,21 @@ from misaka.serve.contracts import (
     LCMPlan,
     LCMReceipt,
     LCMUsage,
+    McpRegistryEntry,
+    McpRegistryResponse,
     Receipt,
     ServiceCatalog,
     Snapshot,
+    StdioMcpSpec,
+    StdioMcpStatus,
+    StoreCatalog,
+    StoreInspectResult,
+    ThemeCatalogResponse,
+    ThemeContrastReport,
+    ThemeImportResponse,
+    ThemeModeAnchors,
+    ThemePreviewResponse,
+    ThemeRecord,
     WireModel,
 )
 from misaka.serve.service_catalog import catalog as service_catalog
@@ -36,6 +48,14 @@ class GuiContract(WireModel):
     lcmReceipt: LCMReceipt
     lcmUsage: LCMUsage
     serviceCatalog: ServiceCatalog
+    storeCatalog: StoreCatalog
+    storeInspect: StoreInspectResult
+    mcpRegistry: McpRegistryResponse
+    stdioMcpSpec: StdioMcpSpec
+    stdioMcpStatus: StdioMcpStatus
+    themeCatalog: ThemeCatalogResponse
+    themePreview: ThemePreviewResponse
+    themeImport: ThemeImportResponse
 
 
 def documents() -> dict[str, dict]:
@@ -191,6 +211,161 @@ def documents() -> dict[str, dict]:
             usageTrace={"requests": 2, "reported": 1, "missing": 1},
         ),
         serviceCatalog=service_catalog(),
+        storeCatalog=StoreCatalog(
+            items=[
+                {
+                    "id": "argument",
+                    "name": "argument",
+                    "title": "论证重建",
+                    "description": "主张、前提和证据之间的对应关系",
+                    "category": "文献阅读",
+                    "source": "builtin",
+                    "origin": "misaka-desktop",
+                    "trustTier": "builtin",
+                    "installed": True,
+                    "enabled": True,
+                    "version": "1.1",
+                    "latest": "1.1",
+                    "digest": "sha256:" + "a" * 64,
+                }
+            ],
+            counts={
+                "builtin": 8,
+                "bundledOffline": 96,
+                "bundledScripts": 43,
+                "upstreamStubs": 1,
+                "optionalTotal": 140,
+                "installed": 1,
+                "enabled": 1,
+            },
+            categories=["文献阅读"],
+            localOnly=False,
+            writeMode="forbid",
+            scope={"workspaceId": "workspace_1", "role": "last_order", "storage": "core-role-skills"},
+        ),
+        storeInspect=StoreInspectResult(
+            id="official/research/arxiv-brief",
+            name="arxiv-brief",
+            title="arxiv-brief",
+            description="Summarize arXiv papers locally.",
+            source="bundled",
+            trustTier="bundled_offline",
+            digest="sha256:" + "b" * 64,
+            scanVerdict="safe",
+            files=["SKILL.md"],
+            preview="# arxiv-brief",
+        ),
+        mcpRegistry=McpRegistryResponse(
+            templates=[
+                McpRegistryEntry(
+                    id="filesystem",
+                    name="Filesystem (stdio)",
+                    description="Browse local files via stdio MCP.",
+                    transport="stdio",
+                    category="本地工具",
+                    offlineCompatible=True,
+                    command="npx",
+                    args=["-y", "@modelcontextprotocol/server-filesystem", "."],
+                )
+            ],
+            servers=[],
+            onlineBlocked=False,
+            localOnly=False,
+        ),
+        stdioMcpSpec=StdioMcpSpec(
+            name="Filesystem",
+            account="default",
+            command="npx",
+            args=["-y", "@modelcontextprotocol/server-filesystem", "."],
+            publicEnv={"LOG_LEVEL": "info"},
+            secretEnvKeys=["GITHUB_TOKEN"],
+            confirmDigest="c" * 64,
+        ),
+        stdioMcpStatus=StdioMcpStatus(state="running", pid=12345, stderr=""),
+        themeCatalog=ThemeCatalogResponse(
+            presets=[
+                ThemeRecord(
+                    id="classic",
+                    label="经典默认",
+                    group="builtin",
+                    description="Misaka 默认瓷白与石墨深灰配色",
+                    anchors={
+                        "light": ThemeModeAnchors(bg="#ffffff", fg="#18181b", accent="#b12a55"),
+                        "dark": ThemeModeAnchors(bg="#17181c", fg="#f3f4f6", accent="#cb3862"),
+                    },
+                    tokens={
+                        "light": {"surface-0": "#ffffff", "text-main": "#18181b", "accent": "#b12a55"},
+                        "dark": {"surface-0": "#17181c", "text-main": "#f3f4f6", "accent": "#cb3862"},
+                    },
+                    contrast={
+                        "light": ThemeContrastReport(
+                            textOnSurface0=17.4,
+                            mutedOnSurface0=7.5,
+                            accentOnSurface0=6.2,
+                            onAccentOnAccent=6.2,
+                            passed=True,
+                        ),
+                        "dark": ThemeContrastReport(
+                            textOnSurface0=16.2,
+                            mutedOnSurface0=8.9,
+                            accentOnSurface0=4.5,
+                            onAccentOnAccent=4.9,
+                            passed=True,
+                        ),
+                    },
+                )
+            ],
+            custom=[],
+            totalPresets=16,
+            maxCustom=50,
+        ),
+        themePreview=ThemePreviewResponse(
+            mode="dark",
+            anchors=ThemeModeAnchors(bg="#17181c", fg="#f3f4f6", accent="#cb3862"),
+            tokens={"surface-0": "#17181c", "text-main": "#f3f4f6", "accent": "#cb3862"},
+            contrast=ThemeContrastReport(
+                textOnSurface0=16.2,
+                mutedOnSurface0=8.9,
+                accentOnSurface0=4.5,
+                onAccentOnAccent=4.9,
+                passed=True,
+            ),
+        ),
+        themeImport=ThemeImportResponse(
+            detectedFormat="ghostty",
+            theme=ThemeRecord(
+                id="tokyo-night-custom",
+                label="Tokyo Night",
+                group="custom",
+                description="Imported from Ghostty theme",
+                sourceFormat="ghostty",
+                anchors={
+                    "light": ThemeModeAnchors(bg="#e6e7ed", fg="#2c324a", accent="#2959aa"),
+                    "dark": ThemeModeAnchors(bg="#1a1b26", fg="#c0caf5", accent="#7aa2f7"),
+                },
+                tokens={
+                    "light": {"surface-0": "#e6e7ed", "text-main": "#2c324a", "accent": "#2959aa"},
+                    "dark": {"surface-0": "#1a1b26", "text-main": "#c0caf5", "accent": "#7aa2f7"},
+                },
+                contrast={
+                    "light": ThemeContrastReport(
+                        textOnSurface0=10.5,
+                        mutedOnSurface0=5.1,
+                        accentOnSurface0=5.4,
+                        onAccentOnAccent=6.7,
+                        passed=True,
+                    ),
+                    "dark": ThemeContrastReport(
+                        textOnSurface0=11.1,
+                        mutedOnSurface0=5.8,
+                        accentOnSurface0=6.9,
+                        onAccentOnAccent=7.5,
+                        passed=True,
+                    ),
+                },
+            ),
+            saved=False,
+        ),
     )
     return {
         "schema.json": {

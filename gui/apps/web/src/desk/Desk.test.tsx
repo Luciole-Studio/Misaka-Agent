@@ -59,7 +59,8 @@ const done = run({
 })
 const path = '/workspaces/w/desk'
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
-const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
+const press = async (name: string) =>
+  fireEvent.click((await screen.findAllByRole('button', { name }))[0])
 function fill(name: string, value: string) {
   fireEvent.change(screen.getByLabelText(name), { target: { value } })
 }
@@ -168,7 +169,7 @@ it('opens the project goal manager from the sidebar or composer without a chat r
   open(true, ['goals', 'actions'])
   await screen.findAllByText('本机项目')
   await press('持续目标')
-  await screen.findByRole('dialog')
+  await screen.findByRole('complementary', { name: '持续目标' })
   await waitFor(() =>
     expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).toContain('/goals?workspaceId=w'),
   )
@@ -176,7 +177,7 @@ it('opens the project goal manager from the sidebar or composer without a chat r
   const composer = screen.getByLabelText('研究问题')
   fireEvent.change(composer, { target: { value: '/goal 核对县志中的粮食发放记录' } })
   fireEvent.keyDown(composer, { key: 'Enter' })
-  await screen.findByRole('dialog')
+  await screen.findByRole('complementary', { name: '持续目标' })
   expect(screen.getByDisplayValue('核对县志中的粮食发放记录')).toBeTruthy()
   expect(api.post).not.toHaveBeenCalled()
 })
@@ -331,7 +332,7 @@ it('routes real composer requests through an explicit finite cap, even with no s
   desk.sampleId = null
   setup = { ...setup, configured: true, model: 'main', coordinatorModel: 'provider/main' }
   open()
-  await screen.findByText('本机项目', { selector: '.project-picker span' })
+  await screen.findAllByText('本机项目')
   click('切换模式')
   click('新建研究')
   fill('研究问题', '谁在名册上？')
@@ -393,7 +394,7 @@ it('refreshes stale approvals without replaying a command', async () => {
 
 it('keeps older services read-only for new research', async () => {
   open(false)
-  await screen.findByText('本机项目', { selector: '.project-picker span' })
+  await screen.findAllByText('本机项目')
   expect(screen.queryByRole('button', { name: '共读与研究' })).toBeNull()
   click('切换模式')
   click('新建研究')

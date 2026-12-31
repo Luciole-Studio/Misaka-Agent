@@ -1,7 +1,7 @@
 import { tr } from './locale'
 import { UsageLine } from './GenerationControls'
 import type { ContextUsage } from './api'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -57,6 +57,7 @@ export function useArchive(workspace: string) {
 
 type SearchProps = {
   w: string
+  headerExtra?: ReactNode
   close: () => void
   sessions: Row[]
   active?: Session
@@ -218,7 +219,7 @@ export function ProjectSearch(p: SearchProps) {
     })
   }
   return (
-    <Dialog title={tr('搜索')} close={p.close} wide>
+    <Dialog title={tr('搜索')} headerExtra={p.headerExtra} close={p.close} wide>
       <div className="search">
         <Search />
         <input
@@ -301,19 +302,21 @@ export function Methods({
   recent,
   mode,
   canPlan,
+  inline = false,
 }: {
   close: () => void
   append: (value: string) => void
   recent: Message[]
   mode: Mode
   canPlan: boolean
+  inline?: boolean
 }) {
   const previous = recent
     .filter((m) => m.role === 'user')
     .reverse()
     .slice(0, 5)
-  return (
-    <Dialog title={tr('方法与工具')} close={close} wide>
+  const content = (
+    <>
       <p className="explain">
         {tr('选择一种读法，把提问追加到草稿。你可以继续修改，确认后再发送。')}
         {mode === 'extract' &&
@@ -345,6 +348,13 @@ export function Methods({
           ))}
         </details>
       )}
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('方法与工具')} close={close} wide>
+      {content}
     </Dialog>
   )
 }
@@ -424,6 +434,7 @@ export function ConversationInfo({
   mode,
   onLcm,
   close,
+  inline = false,
 }: {
   setup: Setup
   session: Session
@@ -432,6 +443,7 @@ export function ConversationInfo({
   mode: Mode
   onLcm?: () => void
   close: () => void
+  inline?: boolean
 }) {
   const replies = session.messages.filter((m) => m.role === 'assistant')
   const receipts = replies.flatMap((m) => (m as { contextUsage?: ContextUsage[] }).contextUsage ?? [])
@@ -442,8 +454,8 @@ export function ConversationInfo({
       if (typeof ref !== 'string') citations.add(ref.source + ':' + ref.page)
     }
   const provider = setup.providers.find((p) => p.id === setup.provider)
-  return (
-    <Dialog title={tr('上下文与费用')} close={close}>
+  const content = (
+    <>
       <dl className="conversation-info">
         <dt>{tr('当前项目')}</dt>
         <dd>{project}</dd>
@@ -496,6 +508,13 @@ export function ConversationInfo({
         {mode === 'extract' && tr('本地检索不调用模型。') + ' '}
         {tr('未取得可靠计价时费用未知。正式研究的调用次数和上限可在对应研究中查看。')}
       </p>
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('上下文与费用')} close={close}>
+      {content}
     </Dialog>
   )
 }

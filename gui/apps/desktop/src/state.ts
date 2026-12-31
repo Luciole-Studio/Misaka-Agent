@@ -30,15 +30,47 @@ function boundOptions(raw: unknown): boolean {
     || !Array.isArray(choice.methods) || choice.methods.length > 4) return false;
   return choice.methods.every(method => method && typeof method === "object" && !Array.isArray(method)
     && Object.keys(method).every(k => ["id","role","digest","title","version"].includes(k))
-    && typeof method.id === "string" && /^[a-zA-Z0-9][\w.-]{0,127}$/.test(method.id)
-    && typeof method.digest === "string" && /^[0-9a-f]{64}$/i.test(method.digest)
+    && typeof method.id === "string" && method.id.length > 0 && method.id.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(method.id) && !method.id.includes("..")
+    && typeof method.digest === "string" && /^(?:[0-9a-f]{64}|sha256:[0-9a-f]{16,64})$/i.test(method.digest)
     && label(method.title,256) && label(method.version,64) && label(method.role,128));
+}
+
+const themeColorValue = /^(?:transparent|#[0-9a-f]{6}(?:[0-9a-f]{2})?)$/i;
+function validTokenMap(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  return entries.length <= 160 && entries.every(([k, v]) =>
+    /^[a-z0-9-]{1,48}$/.test(k) && !["__proto__", "constructor", "prototype"].includes(k)
+    && typeof v === "string" && themeColorValue.test(v)
+  );
+}
+
+function validCustomTheme(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  if (!Object.keys(obj).every(k => ["id", "label", "mode", "uiFont", "codeFont", "tokens"].includes(k))) return false;
+  if (typeof obj.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(obj.id)) return false;
+  if (typeof obj.label !== "string" || !obj.label.trim() || obj.label.length > 80 || /[\x00-\x1f]/.test(obj.label)) return false;
+  if (obj.mode !== "light" && obj.mode !== "dark") return false;
+  if (obj.uiFont !== undefined && (typeof obj.uiFont !== "string" || !/^[a-z0-9-]{1,32}$/.test(obj.uiFont))) return false;
+  if (obj.codeFont !== undefined && (typeof obj.codeFont !== "string" || !/^[a-z0-9-]{1,32}$/.test(obj.codeFont))) return false;
+  const tokens = obj.tokens as Record<string, unknown> | undefined;
+  return !!tokens && typeof tokens === "object" && !Array.isArray(tokens)
+    && Object.keys(tokens).every(k => k === "light" || k === "dark")
+    && validTokenMap(tokens.light) && validTokenMap(tokens.dark);
 }
 
 function valid(key: string, value: string): boolean {
   if (typeof key !== "string" || key.length > 540 || typeof value !== "string"
     || value.length > 32000 || secret.test(value)) return false;
-  if (key === "misaka:theme") return !value || /^(?:(?:codex|forest|claude)-)?(?:light|dark)$/.test(value);
+  if (key === "misaka:theme") {
+    return !value
+      || /^(?:(?:codex|forest|claude)-)?(?:light|dark)$/.test(value)
+      || /^ext:[a-z0-9][a-z0-9_-]{0,63}:(?:light|dark)$/.test(value);
+  }
+  if (key === "misaka:custom-theme") {
+    return !value || validCustomTheme(JSON.parse(value));
+  }
   if (key === "misaka:locale") return !value || ["zh-CN", "ja", "en", "system"].includes(value);
   if (key === "misaka:actionPins" && value) {
     const ids = JSON.parse(value);

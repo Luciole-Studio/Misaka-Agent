@@ -322,7 +322,7 @@ async function command(value: string) {
 it('/thinking opens generation controls directly without a model call', async () => {
   const { post } = await launch()
   await command('/thinking')
-  expect(await screen.findByRole('dialog', { name: '本次模型参数' })).toBeTruthy()
+  expect(await screen.findByRole('complementary', { name: '本次模型参数' })).toBeTruthy()
   expect(screen.getByLabelText('上下文窗口')).toBeTruthy()
   expect(screen.getByLabelText('最大输出')).toBeTruthy()
   expect(screen.getByLabelText('推理强度')).toBeTruthy()
@@ -332,15 +332,16 @@ it('/thinking opens generation controls directly without a model call', async ()
 it('/skill lists only enabled methods and /bundles opens the bundle entry without posting', async () => {
   const { post } = await launch()
   await command('/skill')
-  expect(await screen.findByRole('dialog', { name: '使用研究方法' })).toBeTruthy()
+  expect(await screen.findByRole('complementary', { name: '技能与方法' })).toBeTruthy()
   expect(await screen.findByText('已启用方法')).toBeTruthy()
   expect(screen.queryByText('已停用方法')).toBeNull()
   fireEvent.click(screen.getByText('已启用方法'))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: '使用研究方法' })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('complementary', { name: '技能与方法' })).toBeNull())
   expect(post).not.toHaveBeenCalled()
 
   await command('/bundles')
-  expect(await screen.findByRole('dialog', { name: '方法组合' })).toBeTruthy()
+  expect(await screen.findByRole('complementary', { name: '技能与方法' })).toBeTruthy()
+  expect(screen.getByRole('tab', { name: '方法组合', selected: true })).toBeTruthy()
   expect(post).not.toHaveBeenCalled()
 })
 

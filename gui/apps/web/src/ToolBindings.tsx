@@ -771,17 +771,19 @@ function AccountRow({
         {link.url && <small>{link.url}</small>}
       </div>
       <div className="tool-row">
-        <button
-          type="button"
-          className="text-btn"
-          disabled={busy || (externalBlocked && !link.local)}
-          onClick={() => {
-            if (confirm === 'reconnect') void run({ action: 'reconnect', id: link.grant, requestId: id() })
-            else setConfirm('reconnect')
-          }}
-        >
-          {confirm === 'reconnect' ? tr('确认重连') : tr('重连')}
-        </button>
+        {link.provider !== 'stdio' && (
+          <button
+            type="button"
+            className="text-btn"
+            disabled={busy || (externalBlocked && !link.local)}
+            onClick={() => {
+              if (confirm === 'reconnect') void run({ action: 'reconnect', id: link.grant, requestId: id() })
+              else setConfirm('reconnect')
+            }}
+          >
+            {confirm === 'reconnect' ? tr('确认重连') : tr('重连')}
+          </button>
+        )}
         <button
           type="button"
           className="text-btn"
@@ -870,16 +872,22 @@ export function ToolConnections({
   w,
   parent,
   initialConnection,
+  initialMcpProvider,
+  initialMcpUrl,
+  initialMcpName,
 }: {
   w: string
   parent?: string
   initialConnection?: string
+  initialMcpProvider?: 'github' | 'notion'
+  initialMcpUrl?: string
+  initialMcpName?: string
 }) {
   const client = useTools(w)
   const { data, busy, problem, post } = client
   useLocale()
-  const [address, change] = useState(''),
-    [alias, identify] = useState(''),
+  const [address, change] = useState(initialMcpUrl || ''),
+    [alias, identify] = useState(initialMcpName || ''),
     [instance, onInstance] = useState(''),
     [token, setToken] = useState(''),
     [chosen, pick] = useState(''),
@@ -887,6 +895,12 @@ export function ToolConnections({
     [receiptNote, setReceiptNote] = useState('')
   const selected = initialConnection ? data?.connections[initialConnection] : undefined
   const current = useRef<HTMLSelectElement>(null)
+  useEffect(() => {
+    setToken('')
+    if (!initialMcpUrl) return
+    change(initialMcpUrl)
+    if (initialMcpName) identify(initialMcpName)
+  }, [initialMcpUrl, initialMcpName])
   useEffect(() => {
     if (!selected) return
     const names = Object.keys(selected.tools ?? {})
@@ -906,7 +920,7 @@ export function ToolConnections({
     ]),
   ]
   return (
-    <details className="market-connection tools-panel" open={initialConnection ? true : undefined}>
+    <details className="market-connection tools-panel" open={initialConnection || initialMcpProvider || initialMcpUrl ? true : undefined}>
       <summary>
         <PlugZap size={16} /> {tr('工具绑定与写入')} · {Object.keys(data.connections).length} {tr('个连接')}
       </summary>
@@ -929,7 +943,18 @@ export function ToolConnections({
             <span>{tr('该版本只支持读取。')}</span>
           )}
         </div>
-        {data.multiMcp && <McpAccounts w={w} key={w} data={data} post={post} busy={busy} />}
+        {data.multiMcp && (
+          <McpAccounts
+            w={w}
+            key={w}
+            data={data}
+            post={post}
+            busy={busy}
+            initialMcpProvider={initialMcpProvider}
+            initialMcpUrl={initialMcpUrl}
+            initialMcpName={initialMcpName}
+          />
+        )}
         {(data.offline || data.private) && (
           <p className="market-note">
             {tr(
@@ -959,7 +984,7 @@ export function ToolConnections({
           )
         })}
         {!data.multiMcp && !externalBlocked && (
-          <details>
+          <details open={initialMcpUrl ? true : undefined}>
             <summary>{tr('添加或重新登录 MCP 服务')}</summary>
             <p className="hint">
               {tr('使用受信任的 HTTP MCP 连接，选择其中允许查询或只新建对象的工具。令牌只用于本次服务进程。')}

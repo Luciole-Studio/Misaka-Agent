@@ -94,9 +94,9 @@ async function enter(page: Page, ready: Ready) {
     .getByRole('button', { name: /^插件市场/ })
     .first()
     .click()
-  const panel = page.getByRole('dialog', { name: '插件市场' })
+  const panel = page.locator('.market-canvas')
   await expect(panel).toBeVisible()
-  await panel.getByRole('button', { name: '技能操作', exact: true }).click()
+  await panel.getByRole('button', { name: '高级运维', exact: true }).click()
   await expect(panel.getByRole('heading', { name: '技能操作目录' })).toBeVisible()
   return panel
 }

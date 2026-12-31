@@ -428,7 +428,7 @@ async def _run(job):
                         blocked = str(error)
                         raise
                     if methods and not summarizing:
-                        report["methods"] = [{k: m[k] for k in ("id", "version", "digest")} for m in methods]
+                        report["methods"] = [{k: m.get(k, "") for k in ("id", "version", "digest")} for m in methods]
                     report["purpose"] = "summary" if summarizing else "chat"
                     report["model"] = request_model.provider + "/" + request_model.id
                     reports.append(report)

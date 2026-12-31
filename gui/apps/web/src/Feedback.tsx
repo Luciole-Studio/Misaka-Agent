@@ -78,11 +78,13 @@ export function Feedback({
   close,
   initial = '',
   initialFields,
+  inline = false,
 }: {
   w: string
   close: () => void
   initial?: string
   initialFields?: Partial<FeedbackFields>
+  inline?: boolean
 }) {
   useLocale()
   const path = endpoint(w)
@@ -173,9 +175,8 @@ export function Feedback({
       wait(false)
     }
   }
-  return (
-    <Dialog title={tr('反馈与建议')} close={close} wide>
-      <div className="issue-form">
+  const content = (
+    <div className="issue-form">
         <p>
           {tr('公开仓库')} · {issues.data?.repo} ·{' '}
           {tr('查重只发预设分类。请勿填写私人材料或凭据。')}
@@ -311,6 +312,12 @@ export function Feedback({
           </details>
         ))}
       </div>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('反馈与建议')} close={close} wide>
+      {content}
     </Dialog>
   )
 }

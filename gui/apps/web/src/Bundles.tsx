@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { api, useGet, url, refresh, err } from './api'
-import type { Catalog, MethodChoice } from './Marketplace'
+import { api, useGet, refresh, err } from './api'
+import type { MethodChoice } from './Marketplace'
+import { useWorkspaceSkills } from './useWorkspaceSkills'
 import { Dialog } from './Panels'
 import { copiesPath } from './desk/Copies'
 import { tr, useLocale } from './locale'
@@ -27,17 +28,19 @@ export function Bundles({
   use,
   market,
   close,
+  inline = false,
 }: {
   w: string
   initial: MethodChoice[]
   use: (v: MethodChoice[]) => void
   market: () => void
   close: () => void
+  inline?: boolean
 }) {
   useLocale()
   const path = copiesPath(w),
     slot = 'bundles'
-  const { data: catalog, error } = useGet<Catalog>('/workspaces/' + url(w) + '/market')
+  const { catalog, installedMap, error } = useWorkspaceSkills(w)
   const current = useGet<Record<string, { value: string; revision: number }>>(path)
   const items = list(current.data?.[slot]?.value)
   const [picked, set] = useState(initial)
@@ -45,8 +48,8 @@ export function Bundles({
   const [notice, report] = useState('')
   const [busy, wait] = useState(false)
   const choices: MethodChoice[] = []
-  for (const item of catalog?.catalog || []) {
-    const ins = catalog?.installed[item.id]
+  for (const item of catalog) {
+    const ins = installedMap[item.id]
     if (ins?.enabled && (!ins.role || ins.role === '总管') && !item.requires?.length)
       choices.push({ id: item.id, title: item.title, role: '总管', version: ins.version, digest: ins.digest })
   }
@@ -72,8 +75,8 @@ export function Bundles({
       wait(false)
     }
   }
-  return (
-    <Dialog title={tr('方法组合')} close={close}>
+  const content = (
+    <>
       <p className="explain">
         {tr('按顺序应用 1–4 种已启用的文字方法。需要外部工具的方法请在研究计划中选用。')}
       </p>
@@ -151,6 +154,13 @@ export function Bundles({
           {tr('本次使用')}
         </button>
       </div>
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('方法组合')} close={close}>
+      {content}
     </Dialog>
   )
 }

@@ -124,6 +124,33 @@ test("only supported theme IDs and text sizes persist", t => {
   assert.deepEqual(open().load(),{"misaka:theme":"forest-dark","misaka:density":"comfortable"});
   assert.throws(()=>state.save("misaka:theme","javascript:alert(1)"));
   assert.throws(()=>state.save("misaka:density","extra-large"));
+
+  // Custom theme extension keys (ext:<id>:<mode> + misaka:custom-theme)
+  state.save("misaka:theme", "ext:flexoki:light");
+  const customTheme = JSON.stringify({
+    id: "flexoki",
+    label: "Flexoki",
+    mode: "light",
+    uiFont: "serif",
+    codeFont: "mono",
+    tokens: {
+      light: { "surface-0": "#fffcf0", "text-main": "#100f0f", "shadow-catch": "transparent" },
+      dark: { "surface-0": "#100f0f", "text-main": "#cecdc3", overlay: "#00000099" },
+    },
+  });
+  state.save("misaka:custom-theme", customTheme);
+  assert.equal(open().load()["misaka:theme"], "ext:flexoki:light");
+  assert.equal(open().load()["misaka:custom-theme"], customTheme);
+  state.save("misaka:custom-theme", "");
+  assert.equal(open().load()["misaka:custom-theme"], undefined);
+
+  assert.throws(() => state.save("misaka:theme", "ext:../bad:light"));
+  assert.throws(() =>
+    state.save(
+      "misaka:custom-theme",
+      JSON.stringify({ id: "bad", label: "x", mode: "light", tokens: { light: { "surface-0": "url(javascript:1)" }, dark: {} } }),
+    ),
+  );
 });
 
 test("bound members and methods persist with old choices while unknown or oversized options are rejected", t => {
@@ -131,18 +158,28 @@ test("bound members and methods persist with old choices while unknown or oversi
   const key = "choice:abc:session:session-32";
   const legacy = { mode: "research", sourceIds: ["s1"] };
   const method = { id: "gh-test", role: "总管", version: "1.2.3", title: "史料互证", digest: "a".repeat(64) };
+  const storeSkill = {
+    id: "github:@team/research/arxiv-brief",
+    role: "总管",
+    version: "bundled",
+    title: "arxiv-brief",
+    digest: "sha256:0123456789abcdef",
+  };
   const options = { deep: true, members: ["甲","乙","丙"], methods: [method] };
   const state = open();
   const encode = options => JSON.stringify({ ...legacy, options });
   state.save(key, JSON.stringify(legacy));
   assert.deepEqual(JSON.parse(open().load()[key]), legacy);
   state.save(key, encode(options));
+  state.save(key, encode({ ...options, methods: [storeSkill] }));
+  assert.deepEqual(JSON.parse(open().load()[key]), { ...legacy, options: { ...options, methods: [storeSkill] } });
   for (const invalid of [
     null, { ...options, deep: 1 }, { ...options, model: "other" }, { ...options, members: ["a","b","c","d"] },
     { ...options, members: [1] }, { ...options, methods: Array(5).fill(method) },
-    ...[{extra:true},{digest:"short"},{title:"a".repeat(257)},{id:"../path"},{role:null},{version:""}]
+    ...[{extra:true},{digest:"short"},{title:"a".repeat(257)},{id:"../path"},{id:"bad id"},{id:"bad\n"},{id:"x".repeat(257)},{id:"official/../bad"},{role:null},{version:""}]
       .map(changes=>({ ...options, methods:[{ ...method,...changes }] }))
   ]) assert.throws(() => state.save(key, encode(invalid)));
+  state.save(key, encode(options));
   assert.deepEqual(JSON.parse(open().load()[key]), { ...legacy, options });
   state.save("queuechoice:abc:session:session-32", encode(options));
   assert.equal(open().load()["queuechoice:abc:session:session-32"], encode(options));

@@ -25,7 +25,14 @@ type RecordRow = { origin: string; digest: string; sourceId: string; name: strin
 )
 type Import = Material & { reused: boolean; annotations: number; skipped: number; localOnly?: boolean }
 type Choice = { item: Entry; attachment: Attachment; annotations: Record<string, number> }
-type Props = { w: string; initialConnection?: string; onImport: (ids: string[]) => void }
+type Props = {
+  w: string
+  initialConnection?: string
+  initialMcpProvider?: 'github' | 'notion'
+  initialMcpUrl?: string
+  initialMcpName?: string
+  onImport: (ids: string[]) => void
+}
 const entryUrl = (key: string) => 'zotero://select/library/items/' + key
 const requestData = (item: Entry, pdf: Attachment) => ({
   item: item.key,
@@ -44,7 +51,7 @@ async function fingerprint(value: string | ArrayBuffer) {
   return [...new Uint8Array(bytes)].map((x) => x.toString(16).padStart(2, '0')).join('')
 }
 
-export function Connections({ w, onImport, initialConnection }: Props) {
+export function Connections({ w, onImport, initialConnection, initialMcpProvider, initialMcpUrl, initialMcpName }: Props) {
   useLocale()
   const base = '/workspaces/' + url(w) + '/market'
   const originPath = base + '/origins'
@@ -195,7 +202,14 @@ export function Connections({ w, onImport, initialConnection }: Props) {
       )}
       <WebServices />
       <Vault w={w} onImport={onImport} />
-      <ToolConnections w={w} initialConnection={initialConnection} parent={detail?.item.key} />
+      <ToolConnections
+        w={w}
+        initialConnection={initialConnection}
+        initialMcpProvider={initialMcpProvider}
+        initialMcpUrl={initialMcpUrl}
+        initialMcpName={initialMcpName}
+        parent={detail?.item.key}
+      />
       <div className="market-connection">
         <div className="market-heading">
           <Library />

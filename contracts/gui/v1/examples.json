@@ -180,6 +180,32 @@
     },
     "workspaceId": "workspace_1"
   },
+  "mcpRegistry": {
+    "localOnly": false,
+    "onlineBlocked": false,
+    "remoteError": "",
+    "servers": [],
+    "templates": [
+      {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "."
+        ],
+        "category": "本地工具",
+        "command": "npx",
+        "description": "Browse local files via stdio MCP.",
+        "envFields": [],
+        "id": "filesystem",
+        "name": "Filesystem (stdio)",
+        "offlineCompatible": true,
+        "offlineNote": "",
+        "transport": "stdio",
+        "url": "",
+        "version": ""
+      }
+    ]
+  },
   "receipt": {
     "requestId": "request_1",
     "status": "accepted"
@@ -1333,5 +1359,267 @@
     "state": "working",
     "title": "县志中的水灾",
     "workspaceId": "workspace_1"
+  },
+  "stdioMcpSpec": {
+    "account": "default",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-filesystem",
+      "."
+    ],
+    "command": "npx",
+    "confirmDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "cwd": null,
+    "name": "Filesystem",
+    "offlineNote": "",
+    "publicEnv": {
+      "LOG_LEVEL": "info"
+    },
+    "secretEnvKeys": [
+      "GITHUB_TOKEN"
+    ]
+  },
+  "stdioMcpStatus": {
+    "lastError": "",
+    "pid": 12345,
+    "startedAt": null,
+    "state": "running",
+    "stderr": ""
+  },
+  "storeCatalog": {
+    "categories": [
+      "文献阅读"
+    ],
+    "counts": {
+      "builtin": 8,
+      "bundledOffline": 96,
+      "bundledScripts": 43,
+      "enabled": 1,
+      "installed": 1,
+      "optionalTotal": 140,
+      "upstreamStubs": 1
+    },
+    "items": [
+      {
+        "category": "文献阅读",
+        "description": "主张、前提和证据之间的对应关系",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "enabled": true,
+        "example": "",
+        "hasScripts": false,
+        "id": "argument",
+        "inputs": "",
+        "installed": true,
+        "isUpstreamStub": false,
+        "latest": "1.1",
+        "name": "argument",
+        "origin": "misaka-desktop",
+        "previous": null,
+        "repo": "",
+        "requires": [],
+        "requiresTrustConfirm": false,
+        "role": "",
+        "scriptFiles": [],
+        "scriptNotice": "",
+        "source": "builtin",
+        "tags": [],
+        "title": "论证重建",
+        "trustTier": "builtin",
+        "version": "1.1"
+      }
+    ],
+    "localOnly": false,
+    "scope": {
+      "role": "last_order",
+      "storage": "core-role-skills",
+      "workspaceId": "workspace_1"
+    },
+    "writeMode": "forbid"
+  },
+  "storeInspect": {
+    "description": "Summarize arXiv papers locally.",
+    "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "files": [
+      "SKILL.md"
+    ],
+    "findings": [],
+    "hasScripts": false,
+    "id": "official/research/arxiv-brief",
+    "isUpstreamStub": false,
+    "name": "arxiv-brief",
+    "preview": "# arxiv-brief",
+    "requires": [],
+    "requiresTrustConfirm": false,
+    "scanSummary": "",
+    "scanVerdict": "safe",
+    "scriptFiles": [],
+    "scriptNotice": "",
+    "source": "bundled",
+    "title": "arxiv-brief",
+    "trustTier": "bundled_offline"
+  },
+  "themeCatalog": {
+    "custom": [],
+    "maxCustom": 50,
+    "presets": [
+      {
+        "anchors": {
+          "dark": {
+            "accent": "#cb3862",
+            "bg": "#17181c",
+            "danger": null,
+            "fg": "#f3f4f6",
+            "info": null,
+            "sidebar": null,
+            "success": null,
+            "surface": null,
+            "warning": null
+          },
+          "light": {
+            "accent": "#b12a55",
+            "bg": "#ffffff",
+            "danger": null,
+            "fg": "#18181b",
+            "info": null,
+            "sidebar": null,
+            "success": null,
+            "surface": null,
+            "warning": null
+          }
+        },
+        "codeFont": "mono",
+        "contrast": {
+          "dark": {
+            "accentOnSurface0": 4.5,
+            "mutedOnSurface0": 8.9,
+            "onAccentOnAccent": 4.9,
+            "passed": true,
+            "textOnSurface0": 16.2,
+            "warnings": []
+          },
+          "light": {
+            "accentOnSurface0": 6.2,
+            "mutedOnSurface0": 7.5,
+            "onAccentOnAccent": 6.2,
+            "passed": true,
+            "textOnSurface0": 17.4,
+            "warnings": []
+          }
+        },
+        "description": "Misaka 默认瓷白与石墨深灰配色",
+        "group": "builtin",
+        "id": "classic",
+        "label": "经典默认",
+        "sourceFormat": "misaka-v1",
+        "tokens": {
+          "dark": {
+            "accent": "#cb3862",
+            "surface-0": "#17181c",
+            "text-main": "#f3f4f6"
+          },
+          "light": {
+            "accent": "#b12a55",
+            "surface-0": "#ffffff",
+            "text-main": "#18181b"
+          }
+        },
+        "uiFont": "system"
+      }
+    ],
+    "totalPresets": 16
+  },
+  "themeImport": {
+    "detectedFormat": "ghostty",
+    "saved": false,
+    "theme": {
+      "anchors": {
+        "dark": {
+          "accent": "#7aa2f7",
+          "bg": "#1a1b26",
+          "danger": null,
+          "fg": "#c0caf5",
+          "info": null,
+          "sidebar": null,
+          "success": null,
+          "surface": null,
+          "warning": null
+        },
+        "light": {
+          "accent": "#2959aa",
+          "bg": "#e6e7ed",
+          "danger": null,
+          "fg": "#2c324a",
+          "info": null,
+          "sidebar": null,
+          "success": null,
+          "surface": null,
+          "warning": null
+        }
+      },
+      "codeFont": "mono",
+      "contrast": {
+        "dark": {
+          "accentOnSurface0": 6.9,
+          "mutedOnSurface0": 5.8,
+          "onAccentOnAccent": 7.5,
+          "passed": true,
+          "textOnSurface0": 11.1,
+          "warnings": []
+        },
+        "light": {
+          "accentOnSurface0": 5.4,
+          "mutedOnSurface0": 5.1,
+          "onAccentOnAccent": 6.7,
+          "passed": true,
+          "textOnSurface0": 10.5,
+          "warnings": []
+        }
+      },
+      "description": "Imported from Ghostty theme",
+      "group": "custom",
+      "id": "tokyo-night-custom",
+      "label": "Tokyo Night",
+      "sourceFormat": "ghostty",
+      "tokens": {
+        "dark": {
+          "accent": "#7aa2f7",
+          "surface-0": "#1a1b26",
+          "text-main": "#c0caf5"
+        },
+        "light": {
+          "accent": "#2959aa",
+          "surface-0": "#e6e7ed",
+          "text-main": "#2c324a"
+        }
+      },
+      "uiFont": "system"
+    }
+  },
+  "themePreview": {
+    "anchors": {
+      "accent": "#cb3862",
+      "bg": "#17181c",
+      "danger": null,
+      "fg": "#f3f4f6",
+      "info": null,
+      "sidebar": null,
+      "success": null,
+      "surface": null,
+      "warning": null
+    },
+    "contrast": {
+      "accentOnSurface0": 4.5,
+      "mutedOnSurface0": 8.9,
+      "onAccentOnAccent": 4.9,
+      "passed": true,
+      "textOnSurface0": 16.2,
+      "warnings": []
+    },
+    "mode": "dark",
+    "tokens": {
+      "accent": "#cb3862",
+      "surface-0": "#17181c",
+      "text-main": "#f3f4f6"
+    }
   }
 }

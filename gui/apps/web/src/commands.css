@@ -355,12 +355,11 @@
 }
 .primary,
 .send:not(:disabled) {
-  color: var(--accent-ink, #fff);
+  color: var(--accent-ink, var(--on-accent));
 }
 @media (max-width: 819px) {
   :root[data-picture] .app.nav-open .side {
-    position: absolute;
-    z-index: 20;
+    position: fixed;
   }
 }
 

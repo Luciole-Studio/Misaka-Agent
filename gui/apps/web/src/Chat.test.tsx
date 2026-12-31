@@ -274,7 +274,7 @@ it('archives by project without persisting any message text and restores via sea
   expect(localStorage.getItem('misaka:archive:w')).toBe('["a"]')
   const nav = within(screen.getByRole('navigation'))
   expect(nav.queryByRole('button', { name: current.title })).toBeNull()
-  click('搜索 (Ctrl K)')
+  click('搜索')
   click('已归档')
   write('搜索内容', '另一本')
   click('恢复对话 赈粮名册')
@@ -284,7 +284,7 @@ it('archives by project without persisting any message text and restores via sea
 })
 it('finds the visible text of a conversation and closes search at that message', async () => {
   await openChat()
-  click('搜索 (Ctrl K)')
+  click('搜索')
   write('搜索内容', '户籍范围')
   const dialog = within(screen.getByRole('dialog'))
   fireEvent.click(dialog.getByRole('button', { name: /户籍范围仍需核对/ }))
@@ -334,8 +334,9 @@ it('keeps a queued draft through reload and clears only the acknowledged origina
 it('shows explicit destination, known scope and missing billing separately, requires renewed consent after model change', async () => {
   const { post, server } = await openChat()
   click('上下文与费用')
-  expect(screen.getByRole('dialog').textContent).toContain('费用未知')
-  expect(screen.getByRole('dialog').textContent).toContain('2 条')
+  const drawer = screen.getByRole('complementary', { name: '上下文与费用' })
+  expect(drawer.textContent).toContain('费用未知')
+  expect(drawer.textContent).toContain('2 条')
   click('关闭')
   write('研究问题', '补一条数字')
   click('发送')
@@ -350,7 +351,8 @@ it('shows explicit destination, known scope and missing billing separately, requ
 it('appends a reading method to the current draft without a model call', async () => {
   const { post } = await openChat()
   write('研究问题', '已有问题')
-  click('方法与工具')
+  click('技能与方法')
+  fireEvent.click(screen.getByRole('tab', { name: '常用提问模板' }))
   click('追问前提')
   const draft = screen.getByLabelText('研究问题') as HTMLTextAreaElement
   expect(draft.value).toMatch(/^已有问题.*前提/s)
@@ -406,7 +408,7 @@ it('opens the desk at the selected material while preserving the home draft', as
   click('材料库')
   fireEvent.click(await screen.findByLabelText('选择 县志.md'))
   click('完成')
-  click('共读与研究')
+  fireEvent.click(screen.getAllByRole('button', { name: '共读与研究' })[0])
   expect(await screen.findByText('工作台材料 book')).toBeTruthy()
   click('返回工作台')
   expect((screen.getByLabelText('研究问题') as HTMLTextAreaElement).value).toBe('我还要核对的草稿')

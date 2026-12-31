@@ -81,6 +81,39 @@ def save_generic(app, wid, grant, record):
     save(app, wid, grant, record)
 
 
+def save_stdio_env(app, wid, grant, secret_env: dict[str, str]):
+    """Store secret environment variables for a local stdio MCP server in desktop-mcp.sqlite."""
+
+    if not secret_env:
+        return
+    save(
+        app,
+        wid,
+        grant,
+        {
+            "serverUrl": f"stdio://{grant}",
+            "tokens": {"env": dict(secret_env)},
+        },
+    )
+
+
+def read_stdio_env(app, wid, grant) -> dict[str, str]:
+    """Read stored secret environment variables for a local stdio MCP server."""
+
+    slot = _slot(app, wid, grant)
+    ref = _ref(slot)
+    if not ref:
+        return {}
+    try:
+        state = json.loads(system_vault.reveal(slot, ref))
+    except (system_vault.StoreUnavailable, ValueError):
+        raise HTTPException(409, "系统凭据存储不可用，请重新连接。") from None
+    if state.get("serverUrl") != f"stdio://{grant}":
+        return {}
+    env = state.get("tokens", {}).get("env")
+    return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+
+
 def generic_token(app, wid, grant, server_url):
     """Read a generic MCP token without refreshing or replaying a tool call."""
 

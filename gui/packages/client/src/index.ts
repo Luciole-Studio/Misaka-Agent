@@ -5,6 +5,23 @@ export type ServiceCatalog = Wire.ServiceCatalog
 export type ServiceOperation = Wire.OperationSpec
 export type McpProviderCapability = Wire.ProviderCapability
 export type ServiceCoverage = Wire.CoverageSpec
+export type StoreCounts = Wire.StoreCounts
+export type StoreScope = Wire.StoreScope
+export type StoreItem = Wire.StoreItem
+export type StoreCatalog = Wire.StoreCatalog
+export type StoreFinding = Wire.StoreFinding
+export type StoreInspectResult = Wire.StoreInspectResult
+export type McpEnvField = Wire.McpEnvField
+export type McpRegistryEntry = Wire.McpRegistryEntry
+export type McpRegistryResponse = Wire.McpRegistryResponse
+export type StdioMcpSpec = Wire.StdioMcpSpec
+export type StdioMcpStatus = Wire.StdioMcpStatus
+export type ThemeContrastReport = Wire.ThemeContrastReport
+export type ThemeModeAnchors = Wire.ThemeModeAnchors
+export type ThemeRecord = Wire.ThemeRecord
+export type ThemeCatalogResponse = Wire.ThemeCatalogResponse
+export type ThemePreviewResponse = Wire.ThemePreviewResponse
+export type ThemeImportResponse = Wire.ThemeImportResponse
 export interface Workspace {
   id: string
   name: string
@@ -274,6 +291,14 @@ export class Api {
       method: 'POST',
       body: JSON.stringify(data),
       headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  del<T>(path: string, data?: unknown) {
+    return this.json<T>('/api/v1' + path, {
+      method: 'DELETE',
+      ...(data !== undefined
+        ? { body: JSON.stringify(data), headers: { 'Content-Type': 'application/json' } }
+        : {}),
     })
   }
   file(path: string, file: File) {

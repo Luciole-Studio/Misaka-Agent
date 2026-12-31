@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { chooseLanguage } from './locale'
 import { loadSkin, SkinControls } from './Skin'
+import { darkTheme, lightTheme } from './community/theme/builtins'
+import { COLOR_ROLES } from './community/theme/tokens'
+import { families } from './palettes'
 
 beforeEach(async () => {
   chooseLanguage('zh-CN')
@@ -119,3 +122,22 @@ it.each([
     expect((screen.getByLabelText(sizing) as HTMLSelectElement).value).toBe('cover')
   },
 )
+
+it('preserves Misaka rose accent and tightened neutral surface tokens across all built-in palettes', () => {
+  expect(darkTheme.colors.accent).toBe('#cb3862')
+  expect(lightTheme.colors.accent).toBe('#b12a55')
+  expect(darkTheme.colors['surface-0']).toBe('#17181c')
+  expect(darkTheme.colors.well).toBe('#131417')
+  expect(lightTheme.colors['surface-0']).toBe('#ffffff')
+  expect(lightTheme.colors.well).toBe('#f6f7f8')
+  expect(families[0].dark.colors['surface-0']).toBe('#17181c')
+  expect(families[0].dark.colors.accent).toBe('#cb3862')
+  expect(families[0].light.colors['surface-0']).toBe('#ffffff')
+  expect(families[0].light.colors.accent).toBe('#b12a55')
+  for (const family of families) {
+    for (const role of COLOR_ROLES) {
+      expect(family.dark.colors[role]).toBeTruthy()
+      expect(family.light.colors[role]).toBeTruthy()
+    }
+  }
+})

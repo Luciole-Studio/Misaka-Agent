@@ -1,6 +1,4 @@
 import { TeamBoard } from './TeamBoard'
-import { version as desktopVersion } from '../../../package.json'
-import { GlobalSearch } from './GlobalSearch'
 import { ResearchGraph } from './ResearchGraph'
 import { GoalPanel } from './GoalPanel'
 import {
@@ -10,13 +8,11 @@ import {
   type GoalsResponse,
   type PageSelection,
 } from './goalHelpers'
-import { Feedback, FeedbackButton } from './Feedback'
+import { Feedback } from './Feedback'
 import { ActionCard } from './ActionCard'
 import type { Item } from './CommandMenu'
 import type { MethodChoice } from './Marketplace'
-import { Bundles } from './Bundles'
 import { LinkedProject } from './LinkedProject'
-import { LanguagePicker } from './LanguagePicker'
 import { useLocale, tr } from './locale'
 import { useChatCards, ConversationCard, localOutline } from './ConversationCard'
 import { GenerationDialog } from './GenerationControls'
@@ -26,18 +22,16 @@ import {
   ArrowRight,
   ArrowLeft,
   NotebookPen,
-  Palette,
   Ellipsis,
   MessageSquareText,
-  Settings2,
   BookOpen,
-  Check,
-  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clipboard,
   Download,
   FolderOpen,
   LoaderCircle,
+  Menu as MenuIcon,
   MessageCircle,
   Plus,
   Search,
@@ -91,16 +85,21 @@ import {
   type ResearchGraphActionSeed,
   type TeamActionSeed,
 } from './actionContract'
-import { ProjectFolder } from './NavigationIcons'
 import { MisakaLogo } from './community/MisakaLogo'
 import { PrivateCopies } from './desk/Copies'
-import { Marketplace, SkillPicker } from './Marketplace'
+import { MarketContent } from './Marketplace'
+import { StoreView } from './StoreView'
 import { Projects, StartHere, useProjects } from './Home'
 import { SettingsCenter, workspaceSetup, useWorkspacePreferences } from './SettingsCenter'
 import { LayoutSwitch, Tool, Menu } from './Chrome'
-import { Appearance, currentThemeMode, toggleThemeMode } from './Appearance'
+import {
+  clearExtensionTheme,
+  currentThemeMode,
+  readCachedExtensionTheme,
+  toggleThemeMode,
+} from './Appearance'
 import { examples } from './examples'
-import { BranchDialog, ConversationInfo, Methods, ProjectSearch, useArchive } from './Workbench'
+import { BranchDialog, ConversationInfo, useArchive } from './Workbench'
 import { Dialog, Reader, ProjectDialog, Library, Alert } from './Panels'
 import { StudyPage } from './Study'
 import { ResearchDesk, type DeskLaunch } from './desk/ResearchDesk'
@@ -109,46 +108,28 @@ import { ResearchStatusBadge } from './community/ResearchStatusBadge'
 import { useToast } from './useToast'
 import { useMaterialUpload } from './useMaterialUpload'
 import { ToastBanner } from './ToastBanner'
-import { TopMenuBar } from './TopMenuBar'
 import { SideNav } from './SideNav'
+import { ContextDrawer, type ContextDrawerKind } from './ContextDrawer'
+import { UnifiedSearchModal } from './UnifiedSearchModal'
+import { SkillAttachPopover, type SkillAttachTab } from './SkillAttachPopover'
 import { ChatTranscript } from './ChatTranscript'
 import { useAppShortcuts } from './useAppShortcuts'
 import { ConfirmSendModal } from './ConfirmSendModal'
 import { ChatComposer } from './ChatComposer'
-import { ShortcutsModal } from './ShortcutsModal'
 
 type Modal =
-  | 'goals'
+  | 'settings'
+  | 'search'
+  | 'confirm'
+  | 'project'
+  | 'branch'
+  | 'conversationCard'
   | 'graph'
-  | 'global'
   | 'team'
   | 'native'
-  | 'links'
-  | 'bundles'
-  | 'feedback'
-  | 'settings'
-  | 'manage'
-  | 'market'
-  | 'appearance'
-  | 'project'
-  | 'library'
-  | 'search'
-  | 'studies'
-  | 'pair'
-  | 'inbox'
-  | 'confirm'
-  | 'shortcuts'
-  | 'tips'
   | 'demo'
-  | 'projects'
-  | 'methods'
-  | 'thinking'
-  | 'skills'
-  | 'context'
-  | 'conversationCard'
-  | 'branch'
   | null
-type View = { kind: 'home' | 'session' | 'study' | 'example' | 'desk'; id: string }
+type View = { kind: 'home' | 'session' | 'study' | 'example' | 'desk' | 'market'; id: string }
 const home: View = { kind: 'home', id: '' }
 const blankSetup: Setup = {
   configured: false,
@@ -193,7 +174,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     media.addEventListener('change', update)
     return () => media.removeEventListener('change', update)
   }, [])
-  const [fold, collapse] = useState(() => localRead('sidebar') === 'closed'),
+  const [fold, collapse] = useState(() => localRead('sidebar') !== 'open'),
     [nav, setNav] = useState(false)
   const [choice, choose] = useState(() => (demo ? '' : localRead('workspace')))
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => currentThemeMode())
@@ -206,6 +187,10 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     return () => mq.removeEventListener?.('change', sync)
   }, [])
   const [modal, setModal] = useState<Modal>(null)
+  const [activeDrawer, setActiveDrawer] = useState<ContextDrawerKind>(null)
+  const [drawerTrigger, setDrawerTrigger] = useState<HTMLElement | null>(null)
+  const [searchScope, setSearchScope] = useState<'project' | 'global'>('project')
+  const [attachTab, setAttachTab] = useState<SkillAttachTab>('skills')
   const [goalCommand, setGoalCommand] = useState('')
   const [linkedGoal, setLinkedGoal] = useState<string>()
   const [marketTab, setMarketTab] = useState<string>()
@@ -216,9 +201,22 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     if (item) setNav(false)
     if (item !== 'branch') setBranch(undefined)
     if (item !== 'confirm') authorize('')
-    if (item !== 'goals') setLinkedGoal(undefined)
     setModal(item)
   }
+  const openDrawer = (kind: ContextDrawerKind) => {
+    if (kind && !activeDrawer && document.activeElement instanceof HTMLElement) {
+      setDrawerTrigger(document.activeElement)
+    }
+    if (kind) {
+      setNav(false)
+      look(undefined)
+    } else {
+      setLinkedGoal(undefined)
+    }
+    if (activeDrawer === 'feedback' && kind !== 'feedback') setFeedbackSeed(undefined)
+    setActiveDrawer(kind)
+  }
+  const closeDrawer = () => openDrawer(null)
   const [focused, focus] = useState<View>(() => {
     if (demo) return home
     try {
@@ -247,13 +245,24 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   const close = () => {
     setFirstSection('models')
     setLcmSession('')
-    setMarketTab(undefined)
     setPendingResend(null)
+    setTeamSeed(undefined)
+    setGraphSeed(undefined)
+    setFeedbackSeed(undefined)
+    setOrganizeTitle('')
+    setSearchSeed('')
+    setPickedAction(undefined)
     show(null)
   }
   const current = focused.kind,
     sampleIndex = Number(focused.id)
   const caps = (feature: string) => !demo && hello.capabilities.includes(feature)
+  useEffect(() => {
+    if (!demo && hello.capabilities.length > 0 && !caps('themeExtension') && readCachedExtensionTheme()) {
+      clearExtensionTheme()
+      setThemeMode(currentThemeMode())
+    }
+  }, [demo, hello.capabilities])
   const workspaces = useGet<WorkspaceData>(paths.projects, caps('workspaces'))
   const projects = useProjects(workspaces.data?.workspaces ?? [], caps('drafts'))
   const project = projects.find((p) => p.id === choice) || projects[0] || empty
@@ -332,6 +341,11 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     return () => window.removeEventListener('state-error', fail)
   }, [])
   useEffect(() => {
+    if (current === 'market') {
+      changing.current = ''
+      restore('')
+      return
+    }
     if (
       (!w && workspaces.isFetching) ||
       current === 'example' ||
@@ -369,7 +383,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     restore(choiceKey)
   }, [choiceKey, workspaces.isFetching])
   useEffect(() => {
-    if (restored === choiceKey && current !== 'example' && current !== 'desk')
+    if (restored === choiceKey && current !== 'market' && current !== 'example' && current !== 'desk')
       setDraft(choiceKey, JSON.stringify({ mode, sourceIds: picked, options: toSave }))
   }, [restored, mode, picked, choiceKey, toSave])
   const [text, change] = useState(() => recordDraft(draftKey))
@@ -400,7 +414,9 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     kind?: string
     category?: string
   }>()
-  const [firstSection, setFirstSection] = useState<'models' | 'team' | 'data' | 'lcm'>('models')
+  const [firstSection, setFirstSection] = useState<
+    'appearance' | 'general' | 'models' | 'team' | 'privacy' | 'context' | 'connections' | 'maintenance' | 'data' | 'lcm'
+  >('models')
   const [lcmSession, setLcmSession] = useState('')
   const [feedbackText, fillFeedback] = useState('')
   const [connectionsFirst, setConnectionsFirst] = useState(false)
@@ -418,7 +434,8 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     lock.current = true
     try {
       await ensureWorkspace()
-      show(kind)
+      if (kind === 'team') show('team')
+      else openDrawer(kind)
     } catch (e) {
       noticeError(e)
     } finally {
@@ -434,7 +451,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     }
     if (remaining !== text) setText(remaining)
     if (key === 'doc.verify' && !selection.length) {
-      show('library')
+      openDrawer('library')
       return
     }
     if (item.action && !['thinking', 'skill', 'bundles'].includes(key)) {
@@ -470,7 +487,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         break
       case 'research.graph':
         if (!selection.length) {
-          show('library')
+          openDrawer('library')
           break
         }
         if (selectedMethods.length || selectedMembers.length) {
@@ -487,7 +504,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         addFiles()
         break
       case 'doc.list':
-        show('library')
+        openDrawer('library')
         break
       case 'material': {
         const doc = docs.find((d) => d.id === item.value)
@@ -541,7 +558,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       }
       case 'doc.verify':
         if (!selection.length) {
-          show('library')
+          openDrawer('library')
           break
         }
         setPickedAction({ id: key })
@@ -551,13 +568,17 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         void openDesk({ sourceId: picked[0], sourceIds: picked })
         break
       case 'research.history':
-        show('studies')
+        openDrawer('studies')
         break
       case 'search.all':
-        show('global')
+        openSearch('global')
         break
       case 'board':
-        show('manage')
+        if (narrow) setNav(true)
+        else {
+          collapse(false)
+          localWrite('sidebar', 'open')
+        }
         break
       case 'links':
         void accessProject('links')
@@ -571,7 +592,8 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         lock.current = true
         try {
           await ensureWorkspace()
-          show('skills')
+          setAttachTab('skills')
+          openDrawer('attach')
         } catch (e) {
           noticeError(e)
         } finally {
@@ -589,7 +611,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         void market(true, item.value)
         break
       case 'thinking':
-        show('thinking')
+        openDrawer('thinking')
         break
       case 'models':
       case 'model.presets':
@@ -605,13 +627,13 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         newSession()
         break
       case 'session.resume':
-        show('search')
+        openSearch('project')
         break
       case 'session.organize':
         show('conversationCard')
         break
       case 'session.usage':
-        show('context')
+        openDrawer('context')
         break
       case 'session.copy': {
         const last = [...msg].reverse().find((m) => m.role === 'assistant')
@@ -620,7 +642,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         break
       }
       case 'appearance':
-        show('appearance')
+        appearance()
         break
       case 'help':
         tutorial()
@@ -637,7 +659,8 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     lock.current = true
     try {
       await ensureWorkspace()
-      show('bundles')
+      setAttachTab('bundles')
+      openDrawer('attach')
     } catch (e) {
       noticeError(e)
     } finally {
@@ -738,7 +761,9 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       )
     focus(v)
     look(undefined)
+    setActiveDrawer(null)
     setNav(false)
+    if (v.kind !== 'market') setMarketTab(undefined)
     close()
     setResume('')
   }
@@ -771,20 +796,36 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     if (!caps('market') || lock.current || uploading) return
     lock.current = true
     try {
-      await ensureWorkspace()
+      const wid = await ensureWorkspace()
       setConnectionsFirst(toConnections)
       setConnection(connectionId)
       setMarketTab(initialTab)
-      show('market')
+      setView({ kind: 'market', id: wid })
     } catch (e) {
       noticeError(e)
     } finally {
       lock.current = false
     }
   }
+  async function importMarketSources(ids: string[]) {
+    if (ids.length && ids.length <= 12) {
+      const homeKey = 'choice:' + w + ':home:'
+      let saved = {}
+      try {
+        saved = JSON.parse(recordDraft(homeKey) || '{}')
+      } catch {}
+      setDraft(homeKey, JSON.stringify({ ...saved, sourceIds: ids }))
+    }
+    await refresh(paths.sources(w), '/workspaces/' + url(w) + '/desk')
+    if (ids.length) {
+      notice(ids.length > 12 ? tr('已导入材料，请从材料库选取本次文件。') : tr('已存入项目材料库。返回对话后可继续阅读。'))
+    }
+  }
   const addFiles = () => (!caps('reading') ? show('demo') : drawer.current?.click())
   function read(source: string, page: number, anchor?: TextAnchor) {
-    look({ source, page, anchor, back: modal === 'library' })
+    const back = activeDrawer === 'library'
+    setActiveDrawer(null)
+    look({ source, page, anchor, back })
     close()
   }
   function toggle(d: Material) {
@@ -811,7 +852,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     await refresh(paths.projects)
     return p.id
   }
-  async function openDesk(launch: DeskLaunch = {}) {
+  async function openDesk(launch: DeskLaunch = {}, targetWorkspaceId?: string) {
     if (!supportsDesk) {
       notice(tr('请升级配套服务，设置本次调用上限后再新建研究。仍可查阅历史和本地原文。'), true)
       return
@@ -820,7 +861,8 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     lock.current = true
     loading(true)
     try {
-      const existing = w || (await workspaces.refetch({ throwOnError: true })).data?.workspaces[0]?.id
+      const existing =
+        targetWorkspaceId || w || (await workspaces.refetch({ throwOnError: true })).data?.workspaces[0]?.id
       const wid = existing || (await ensureWorkspace())
       choose(wid)
       localWrite('workspace', wid)
@@ -835,20 +877,24 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
   }
   useAppShortcuts({
     modal,
+    activeDrawer,
     demo,
     canGoals: caps('goals'),
     onCloseNav: () => setNav(false),
-    onOpenSearch: () => show('search'),
-    onOpenLibrary: () => show('library'),
+    onOpenSearch: () => openSearch('project'),
+    onOpenLibrary: () => openDrawer('library'),
     onNewSession: newSession,
     onOpenGoals: () => {
       setGoalCommand('')
-      if (w) show('goals')
+      if (w) openDrawer('goals')
       else void accessProject('goals')
     },
     onOpenSettings: settings,
     onToggleSidebar: () => sidebar(),
-    onOpenShortcuts: () => show('shortcuts'),
+    onOpenShortcuts: () => {
+      setFirstSection('general')
+      show(!caps('setup') ? 'demo' : 'settings')
+    },
   })
   useEffect(() => {
     if (!w || demo) {
@@ -1185,7 +1231,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       return
     }
     if (selectedMode === 'extract' && !selection.length) {
-      show('library')
+      openDrawer('library')
       return
     }
     if (selectedMode !== 'extract' && (!setup.configured || setupIssue)) {
@@ -1261,7 +1307,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     const bodyText = pendingResend && confirmed ? pendingResend.text : lastUser.text
     if (resendMode === 'extract' && !sourceIds.length) {
       notice(tr('请先选择材料'), true)
-      show('library')
+      openDrawer('library')
       return
     }
     if (resendMode !== 'extract' && (!setup.configured || setupIssue)) {
@@ -1412,7 +1458,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     switch (action.id) {
       case 'search.all':
         setSearchSeed(textValue('term'))
-        show('global')
+        openSearch('global')
         return tr('已打开跨项目搜索；动作回执不代表已经执行搜索。')
       case 'extract':
         configure({ methods: [], members: [], deep: false })
@@ -1460,10 +1506,14 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         return researchGraphReceipt(seed.mode, seed.outputLanguage)
       }
       case 'research.history':
-        show('studies')
+        openDrawer('studies')
         return tr('已打开研究历史。')
       case 'board':
-        show('manage')
+        if (narrow) setNav(true)
+        else {
+          collapse(false)
+          localWrite('sidebar', 'open')
+        }
         return tr('已打开项目与待办。')
       case 'links':
         await accessProject('links')
@@ -1472,7 +1522,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         addFiles()
         return tr('已打开导入入口，尚未导入。')
       case 'doc.list':
-        show('library')
+        openDrawer('library')
         return tr('已打开材料库。')
       case 'read':
       case 'read.overview':
@@ -1512,7 +1562,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         return tr('已回到新对话入口，尚未创建会话。')
       case 'session.resume':
         setSearchSeed(textValue('query'))
-        show('search')
+        openSearch('project')
         return tr('已打开对话搜索。')
       case 'session.carry':
         await carrySummary(textValue('summary'))
@@ -1522,7 +1572,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         show('conversationCard')
         return tr('已打开对话整理；保存仍须原有确认。')
       case 'session.usage':
-        show('context')
+        openDrawer('context')
         return tr('已打开上下文与用量。')
       case 'session.copy': {
         const last = [...msg].reverse().find((message) => message.role === 'assistant')
@@ -1535,7 +1585,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         show('settings')
         return tr('已打开设置。')
       case 'appearance':
-        show('appearance')
+        appearance()
         return tr('已打开外观设置。')
       case 'maintenance':
         setFirstSection('data')
@@ -1587,7 +1637,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     try {
       const r = await api.post<{ code: string }>('/pair-code')
       pair(r.code)
-      show('pair')
+      openDrawer('pair')
       await window.misakaDesktop?.openBrowser()
     } catch (e) {
       noticeError(e)
@@ -1676,7 +1726,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       onSend={() => void send()}
       onUpload={addFiles}
       onFilePaste={(files) => void uploadFiles(files)}
-      onLibrary={() => show('library')}
+      onLibrary={() => openDrawer('library')}
       onSettings={settings}
       setup={setup}
       once={once}
@@ -1688,8 +1738,11 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       onSession={onSession}
       live={live}
       demo={demo}
-      onOpenMethods={() => show('methods')}
-      onOpenContext={() => show('context')}
+      onOpenMethods={() => {
+        setAttachTab(w ? 'skills' : 'prompts')
+        openDrawer('attach')
+      }}
+      onOpenContext={() => openDrawer('context')}
       onClearDraft={() => {
         setText('')
         focusComposer()
@@ -1704,10 +1757,14 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     collapse(!fold)
     localWrite('sidebar', fold ? 'open' : 'closed')
   }
-  const openSearch = () => {
+  const openSearch = (scope: 'project' | 'global' = 'project') => {
+    setSearchScope(scope)
     show('search')
   }
-  const appearance = () => show('appearance')
+  const appearance = () => {
+    setFirstSection('appearance')
+    show(!caps('setup') ? 'demo' : 'settings')
+  }
   function branchAction(message: Message, index: number) {
     return (
       active && (
@@ -1764,42 +1821,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           e.target.value = ''
         }}
       />
-      <TopMenuBar
-        projectName={projectName}
-        workTitle={current === 'desk' ? tr('共读与研究') : title || tr('工作台')}
-        folded={narrow ? !nav : fold}
-        demo={demo}
-        hasMessages={msg.length > 0}
-        canGoals={caps('goals')}
-        canMarket={caps('market')}
-        canDrafts={caps('drafts')}
-        supportsDesk={supportsDesk}
-        pending={pending}
-        layout={layout}
-        comparing={comparing}
-        onToggleSidebar={sidebar}
-        onBack={history.back.length ? () => setView(history.back.at(-1)!, 'back') : undefined}
-        onForward={history.forward.length ? () => setView(history.forward.at(-1)!, 'forward') : undefined}
-        onNewSession={newSession}
-        onNewProject={goProject}
-        onAddFiles={addFiles}
-        onOpenLibrary={() => show('library')}
-        onExportNote={exportNote}
-        onOpenGoals={() => show('goals')}
-        onOpenDesk={() => openDesk()}
-        onOpenStudies={() => show('studies')}
-        onOpenInbox={() => show('inbox')}
-        onOpenExample={() => openExample(0)}
-        onOpenAppearance={appearance}
-        onSelectLayout={selectLayout}
-        onOpenBrowser={browser}
-        onOpenMarket={() => void market()}
-        onOpenManage={() => show('manage')}
-        onOpenTutorial={tutorial}
-        onOpenSettings={settings}
-        onOpenTips={() => show('tips')}
-        onOpenShortcuts={() => show('shortcuts')}
-      />
       {nav && <button className="shade" aria-label={tr('收起导航')} onClick={() => setNav(false)} />}
       <SideNav
         workspaceId={w}
@@ -1815,41 +1836,94 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         inExample={inExample}
         sampleIndex={sampleIndex}
         pending={pending}
-        canProjectSearch={caps('projectSearch')}
+        materialsCount={docs.length}
+        activeDrawer={activeDrawer}
         canGoals={caps('goals')}
+        canMarket={caps('market')}
+        canDrafts={caps('drafts')}
+        canLinks={caps('projectLinks')}
         supportsDesk={supportsDesk}
+        railMode={narrow ? 'expanded' : fold ? 'collapsed' : 'expanded'}
+        onToggleRail={sidebar}
         isPinned={(sid) => Boolean(cards.get(sid).pinned)}
         setOutline={setOutline}
         onNewSession={newSession}
-        onOpenGlobalSearch={() => show('global')}
-        onOpenSearch={openSearch}
-        onOpenLibrary={() => show('library')}
+        onOpenSearch={() => openSearch('project')}
+        onOpenLibrary={() => openDrawer('library')}
         onNewProject={goProject}
         onSwitchProject={switchProject}
+        onOpenManage={caps('drafts') ? () => openDrawer('projects') : undefined}
+        onOpenLinks={() => void accessProject('links')}
         onOpenGoals={() => {
           setGoalCommand('')
           void accessProject('goals')
         }}
-        onOpenDesk={(launch) => openDesk(launch)}
+        onOpenDesk={(launch) =>
+          openDesk(
+            launch ??
+              (selection.length
+                ? { sourceId: selection[0].id, sourceIds: selection.map((d) => d.id) }
+                : {}),
+          )
+        }
         onOpenSession={openSession}
-        onOpenInbox={() => show('inbox')}
+        onOpenInbox={() => openDrawer('inbox')}
         onOpenRun={openRun}
         onOpenExample={openExample}
+        onOpenMarket={() => void market()}
         onOpenSettings={demo ? appearance : settings}
-        onOpenStudies={() => show('studies')}
-        onOpenTips={() => show('tips')}
+        notice={notice}
         themeMode={themeMode}
         onToggleTheme={toggleTheme}
       />
       <div className="bodyarea">
         <header className="top">
+          {narrow && (
+            <button
+              type="button"
+              className="icon"
+              aria-label={nav ? tr('收起侧栏') : tr('展开侧栏')}
+              onClick={sidebar}
+            >
+              <MenuIcon />
+            </button>
+          )}
+          {(history.back.length > 0 || history.forward.length > 0) && (
+            <>
+              <button
+                type="button"
+                className="icon"
+                aria-label={tr('后退')}
+                title={tr('后退')}
+                disabled={!history.back.length}
+                onClick={() => history.back.length && setView(history.back.at(-1)!, 'back')}
+              >
+                <ChevronLeft />
+              </button>
+              <button
+                type="button"
+                className="icon"
+                aria-label={tr('前进')}
+                title={tr('前进')}
+                disabled={!history.forward.length}
+                onClick={() => history.forward.length && setView(history.forward.at(-1)!, 'forward')}
+              >
+                <ChevronRight />
+              </button>
+            </>
+          )}
           {current === 'desk' ? (
-            <button className="page-title" onClick={() => setView(home)}>
+            <button type="button" className="page-title" onClick={() => setView(home)}>
               <ArrowLeft />
               <span>{tr('返回工作台')}</span>
             </button>
+          ) : current === 'market' ? (
+            <button type="button" className="page-title" onClick={() => setView(home)}>
+              <ArrowLeft />
+              <span>{tr('返回对话')}</span>
+            </button>
           ) : (
-            <button className="page-title" onClick={openSearch} title={tr('搜索对话')}>
+            <button type="button" className="page-title" onClick={() => openSearch('project')} title={tr('搜索对话')}>
               <MessageSquareText />
               <span>{title || tr('新对话')}</span>
             </button>
@@ -1858,24 +1932,10 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           {layout && <LayoutSwitch multi={comparing} set={selectLayout} />}
           {msg.length > 0 && <Tool icon={Clipboard} label={tr('复制对话')} action={copyNote} />}
           {msg.length > 0 && <Tool icon={Download} label={tr('导出笔记')} action={exportNote} />}
-          {caps('feedback') && (
-            <FeedbackButton
-              w={w}
-              open={() => {
-                fillFeedback('')
-                void accessProject('feedback')
-              }}
-              allowed={!!setup.preferences && !setup.preferences.localOnly && !localTarget}
-            />
-          )}
-          <LanguagePicker />
-          <Tool icon={Palette} label={tr('外观与主题')} action={appearance} />
-          <Tool icon={Settings2} label={tr('模型设置')} action={settings} />
-          <span className="divider" />
           <Menu label={tr('更多')} icon={Ellipsis} align="right">
             {active && (
               <>
-                <button onClick={() => show('context')}>
+                <button onClick={() => openDrawer('context')}>
                   <SlidersVertical />
                   {tr('上下文与费用')}
                 </button>
@@ -1891,14 +1951,42 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
                 </button>
               </>
             )}
-            <button onClick={openSearch}>
+            <button onClick={() => openSearch('project')}>
               <Search />
               {tr('搜索与归档')}
             </button>
-            <button onClick={() => show('projects')}>
-              <FolderOpen />
-              {tr('切换项目')}
+            <button onClick={() => openDrawer('studies')}>
+              <Workflow />
+              {tr('研究任务')}
             </button>
+            <button onClick={() => openDrawer('inbox')}>
+              <NotebookPen />
+              {tr('待处理')}
+              {pending > 0 ? ` (${pending})` : ''}
+            </button>
+            {supportsDesk && (
+              <button onClick={tutorial}>
+                <BookOpen />
+                {tr('互动教程')}
+              </button>
+            )}
+            {caps('feedback') && (
+              <button
+                onClick={() => {
+                  fillFeedback('')
+                  void accessProject('feedback')
+                }}
+              >
+                <MessageCircle />
+                {tr('反馈与建议')}
+              </button>
+            )}
+            {!demo && (
+              <button onClick={() => void browser()}>
+                <FolderOpen />
+                {tr('在浏览器打开')}
+              </button>
+            )}
             <small>{tr(demo ? '离线预览' : live ? '本机服务已连接' : '正在重连')}</small>
           </Menu>
         </header>
@@ -1907,7 +1995,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             {unresolved && (
               <div className="warning">
                 {tr('上次研究启动状态待核对。')}
-                <button className="secondary" onClick={() => show('studies')}>
+                <button className="secondary" onClick={() => openDrawer('studies')}>
                   {tr('查看研究任务')}
                 </button>
                 <button
@@ -1931,78 +2019,79 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             {current === 'home' ? (
               <div className={'home scroll' + (supportsDesk ? ' research-home' : '')}>
                 <div className="welcome-card">
-                  <MisakaLogo size={60} className="welcome-logo" />
+                  <MisakaLogo size={56} className="welcome-logo" />
                   <h1>
                     {tr('欢迎使用')} <span>Misaka-Agent</span>
                   </h1>
-                  <div className="prompt">
-                    <button className="project-picker" onClick={() => show('projects')}>
-                      <ProjectFolder />
-                      <span>{projectName}</span>
-                      <ChevronDown />
-                    </button>
-                    {composer}
-                  </div>
-                  {supportsDesk && (
-                    <section className="desk-entry" aria-label={tr('研究工作台入口')}>
-                      <button
-                        className="desk-launch"
-                        disabled={busy || uploading}
-                        aria-label={tr('共读与研究')}
-                        onClick={() =>
-                          openDesk(
-                            selection.length
-                              ? { sourceId: selection[0].id, sourceIds: selection.map((d) => d.id) }
-                              : {},
-                          )
-                        }
-                      >
-                        <BookOpen />
-                        <span>
-                          {tr('共读与研究')}
-                          <small>
-                            {selection.length
-                              ? tr('从「{name}」开始阅读').replace('{name}', selection[0].name)
-                              : deskRuns.length
-                                ? tr('回到项目，查阅批注、进度和稿件')
-                                : tr('打开原文，做批注、拟计划，核对引文并改稿')}
-                          </small>
-                        </span>
-                        <ChevronRight />
-                      </button>
-                      {!setup.configured && caps('setup') && (
-                        <button className="text-btn setup-entry" onClick={settings}>
-                          <Settings2 />
-                          {tr('接入模型')}
-                        </button>
-                      )}
-                    </section>
-                  )}
-                  {caps('projectLinks') && (
-                    <button className="text-btn connect-existing" onClick={() => void accessProject('links')}>
-                      <FolderOpen size={15} />
-                      {tr('连接已有 CLI 项目')}
-                    </button>
-                  )}
-                  {supportsDesk && (
+                  <div className="prompt">{composer}</div>
+                  {supportsDesk ? (
                     <StartHere
                       w={w}
                       docs={docs}
                       desk={desk.data}
-                      open={openDesk}
+                      open={(launch) =>
+                        openDesk(
+                          launch ??
+                            (selection.length
+                              ? { sourceId: selection[0].id, sourceIds: selection.map((d) => d.id) }
+                              : {}),
+                        )
+                      }
                       upload={addFiles}
                       tutorial={tutorial}
                       market={caps('market') ? market : undefined}
-                      manage={caps('drafts') ? () => show('manage') : undefined}
+                      manage={caps('drafts') ? () => collapse(false) : undefined}
                     />
+                  ) : (
+                    <div className="home-quick-row" aria-label={tr('快捷入口')}>
+                      <button type="button" className="home-quick-pill" onClick={addFiles}>
+                        {tr('导入文献')}
+                      </button>
+                      <button type="button" className="home-quick-pill" onClick={() => openExample(0)}>
+                        {tr('示例 · {title}').replace('{title}', examples[0].title)}
+                      </button>
+                    </div>
                   )}
-                  <button className="small-sample" onClick={() => openExample(0)}>
-                    <BookOpen />
-                    {tr('示例 · {title}').replace('{title}', examples[0].title)}
-                    <ChevronRight />
-                  </button>
                 </div>
               </div>
+            ) : current === 'market' ? (
+              w ? (
+                caps('store') ? (
+                  <StoreView
+                    key={w + ':' + (marketTab || '') + ':' + String(connectionsFirst)}
+                    w={w}
+                    initialView={
+                      connectionsFirst || marketTab === 'connections'
+                        ? 'connections'
+                        : marketTab === 'skills'
+                          ? 'advanced'
+                          : 'discover'
+                    }
+                    initialConnection={connection}
+                    suspendedByModal={modal !== null || activeDrawer !== null}
+                    drawerOpen={activeDrawer !== null}
+                    onOpenDetail={() => {
+                      setDrawerTrigger(null)
+                      closeDrawer()
+                    }}
+                    notice={notice}
+                    onImport={importMarketSources}
+                  />
+                ) : (
+                  <div className="market-canvas scroll">
+                    <MarketContent
+                      connectionsFirst={connectionsFirst}
+                      key={w + ':' + (marketTab || '') + ':' + String(connectionsFirst)}
+                      w={w}
+                      initialConnection={connection}
+                      initialTab={marketTab}
+                      onImport={importMarketSources}
+                    />
+                  </div>
+                )
+              ) : (
+                <LoaderCircle className="spin" />
+              )
             ) : current === 'desk' ? (
               !supportsDesk || (w !== focused.id && !workspaces.isFetching) ? (
                 <Alert text={tr('当前项目不可用，请返回工作台选择项目。')} />
@@ -2026,7 +2115,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
                           ? (id) => {
                               setLinkedGoal(id)
                               setGoalCommand('')
-                              show('goals')
+                              openDrawer('goals')
                             }
                           : undefined
                       }
@@ -2098,7 +2187,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
                     setGoalCommand('')
                     void accessProject('goals')
                   }}
-                  onOpenLibrary={() => show('library')}
+                  onOpenLibrary={() => openDrawer('library')}
                   onReconnect={() =>
                     void refresh(
                       paths.setup,
@@ -2133,7 +2222,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               </>
             )}
           </main>
-          {peek && (
+          {peek ? (
             <Reader
               key={peek.source + ':' + peek.page + ':' + (peek.anchor?.start ?? '')}
               id={peek.source}
@@ -2142,10 +2231,329 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
               w={w}
               doc={docs.find((d) => d.id === peek.source)}
               close={() => {
-                if (peek.back) show('library')
+                if (peek.back) openDrawer('library')
                 look(undefined)
               }}
             />
+          ) : (
+            <ContextDrawer
+              open={activeDrawer !== null}
+              title={
+                activeDrawer === 'library'
+                  ? tr('项目材料')
+                  : activeDrawer === 'goals'
+                    ? tr('持续目标')
+                    : activeDrawer === 'inbox'
+                      ? tr('待处理')
+                      : activeDrawer === 'context'
+                        ? tr('上下文与费用')
+                        : activeDrawer === 'studies'
+                          ? tr('研究任务')
+                          : activeDrawer === 'attach'
+                            ? tr('技能与方法')
+                            : activeDrawer === 'links'
+                              ? tr('连接 CLI 项目')
+                              : activeDrawer === 'feedback'
+                                ? tr('反馈与建议')
+                                : activeDrawer === 'pair'
+                                  ? tr('连接本机浏览器')
+                                  : activeDrawer === 'thinking'
+                                    ? tr('本次模型参数')
+                                    : activeDrawer === 'projects'
+                                      ? tr('项目与待办')
+                                      : ''
+              }
+              width={
+                activeDrawer === 'goals' ||
+                activeDrawer === 'links' ||
+                activeDrawer === 'feedback' ||
+                activeDrawer === 'projects'
+                  ? 'wide'
+                  : 'regular'
+              }
+              suspendedByModal={modal !== null}
+              returnFocusTo={drawerTrigger}
+              onClose={closeDrawer}
+            >
+              {activeDrawer === 'library' && (
+                <Library
+                  inline
+                  docs={docs}
+                  selected={picked}
+                  toggle={toggle}
+                  open={read}
+                  upload={addFiles}
+                  close={closeDrawer}
+                  loading={uploading}
+                />
+              )}
+              {activeDrawer === 'goals' && w && caps('goals') && (
+                <GoalPanel
+                  inline
+                  key={w}
+                  w={w}
+                  command={goalCommand}
+                  initialId={linkedGoal}
+                  docs={docs}
+                  setup={setup}
+                  supportsNative={caps('goalNative')}
+                  bindRecipients={caps('goalModelBinding')}
+                  goalCloseout={caps('goalCloseout')}
+                  blocked={desk.data && !desk.error ? (desk.data.localOnly ?? []) : docs.map((d) => d.id)}
+                  initialSourceIds={picked}
+                  close={closeDrawer}
+                  openRun={async (id) => {
+                    const latest = await desk.refetch()
+                    if (latest.error || !latest.data?.runs.some((r) => r.id === id)) {
+                      notice(latest.error ? err(latest.error) : tr('找不到关联研究，请刷新目标列表。'), true)
+                      return
+                    }
+                    closeDrawer()
+                    void openDesk({ runId: id, fromGoal: true })
+                  }}
+                  openStudy={(id) => {
+                    closeDrawer()
+                    openRun(id)
+                  }}
+                />
+              )}
+              {activeDrawer === 'context' && active && (
+                <ConversationInfo
+                  inline
+                  close={closeDrawer}
+                  session={active}
+                  selection={selection}
+                  setup={setup}
+                  project={projectName}
+                  mode={selectedMode}
+                  onLcm={
+                    caps('lcm')
+                      ? () => {
+                          setLcmSession(active.id)
+                          setFirstSection('lcm')
+                          show('settings')
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {activeDrawer === 'attach' && (
+                <SkillAttachPopover
+                  key={attachTab}
+                  inline
+                  initialTab={attachTab}
+                  workspaceId={w}
+                  selectedMethods={selectedMethods}
+                  recentMessages={msg}
+                  mode={selectedMode}
+                  canPlan={supportsDesk}
+                  canMarket={caps('market')}
+                  onChooseSkill={(method, needsResearch) => {
+                    if (method.role !== '总管' || needsResearch) {
+                      configure({ methods: [method], members: method.role === '总管' ? selectedMembers : [method.role] })
+                      setMode('research')
+                    } else if (selectedMethods.length >= 4) {
+                      notice(tr('一次对话最多组合 4 种方法。'), true)
+                      return
+                    } else {
+                      configure({ methods: [...selectedMethods, method] })
+                      if (selectedMode === 'extract') setMode('input')
+                    }
+                    closeDrawer()
+                    focusComposer()
+                  }}
+                  onUseBundle={(methods) => {
+                    configure({ methods, members: [], deep: false })
+                    setMode('input')
+                    closeDrawer()
+                    focusComposer()
+                  }}
+                  onAppendPrompt={(prompt) => {
+                    appendPrompt(prompt)
+                    closeDrawer()
+                  }}
+                  onOpenMarket={() => {
+                    closeDrawer()
+                    void market()
+                  }}
+                  onClose={closeDrawer}
+                />
+              )}
+              {activeDrawer === 'links' && w && (
+                <LinkedProject
+                  inline
+                  workspaceId={w}
+                  close={closeDrawer}
+                  modelReady={setup.configured}
+                  onModels={settings}
+                />
+              )}
+              {activeDrawer === 'feedback' && w && (
+                <Feedback
+                  inline
+                  initial={feedbackText}
+                  key={w}
+                  w={w}
+                  close={closeDrawer}
+                  initialFields={feedbackSeed}
+                />
+              )}
+              {activeDrawer === 'inbox' && (
+                <div className="drawer-stack">
+                  {!pending && (
+                    <p className="explain">
+                      {tr('暂时没有需要你确认的问题或计划。研究暂停并等待你处理时，会在这里提醒。')}
+                    </p>
+                  )}
+                  {asks.map((a) => (
+                    <button
+                      className="result"
+                      key={a.id}
+                      onClick={() => {
+                        closeDrawer()
+                        openSession(a.sessionId)
+                      }}
+                    >
+                      <MessageCircle />
+                      {a.questions[0]?.question}
+                    </button>
+                  ))}
+                  {plans.map((a) => (
+                    <button
+                      className="result"
+                      key={a.id}
+                      onClick={() => {
+                        closeDrawer()
+                        void openDesk({ runId: a.id })
+                      }}
+                    >
+                      <NotebookPen />
+                      {tr(statuses[a.status])} · {a.question}
+                    </button>
+                  ))}
+                  {approvals.map((a) => (
+                    <button
+                      className="result"
+                      key={a.id}
+                      onClick={() => {
+                        closeDrawer()
+                        openRun(a.id)
+                      }}
+                    >
+                      <Workflow />
+                      {a.question}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {activeDrawer === 'studies' && (
+                <div className="drawer-stack">
+                  {!deskRuns.length && !studies.length && supportsDesk && (
+                    <p className="explain">
+                      {tr(
+                        '选择材料，写下问题，Misaka 将先拟定研究计划。你可以逐步审阅、修改计划，最后导出研究报告。',
+                      )}
+                    </p>
+                  )}
+                  {studiesQ.error && <Alert text={err(studiesQ.error)} />}
+                  {!demo && !supportsDesk && (
+                    <p className="explain">
+                      {tr('请升级配套服务，设置本次调用上限后再新建研究。目前可查看历史任务。')}
+                    </p>
+                  )}
+                  <div className="doclist">
+                    {deskRuns.map((s) => (
+                      <button
+                        className="result"
+                        key={s.id}
+                        onClick={() => {
+                          closeDrawer()
+                          void openDesk({ runId: s.id })
+                        }}
+                      >
+                        <NotebookPen />
+                        <span>{s.question}</span>
+                        <small>
+                          {s.practice ? tr('演示') : s.mode === 'standard' ? tr('精简') : tr('深度')} ·{' '}
+                          {tr(statuses[s.status])}
+                        </small>
+                      </button>
+                    ))}
+                    {studies.map((s) => (
+                      <button
+                        className="result"
+                        key={s.id}
+                        onClick={() => {
+                          closeDrawer()
+                          openRun(s.id)
+                        }}
+                      >
+                        <Workflow />
+                        <span>{tr('旧版研究 · {question}').replace('{question}', s.question)}</span>
+                        <ResearchStatusBadge status={s.status} />
+                      </button>
+                    ))}
+                  </div>
+                  {(demo || supportsDesk) && (
+                    <div className="foot">
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          closeDrawer()
+                          if (demo) show('demo')
+                          else void openDesk({ question: '' })
+                        }}
+                      >
+                        <Plus />
+                        {tr('新建研究')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              {activeDrawer === 'thinking' && (
+                <GenerationDialog
+                  inline
+                  setup={setup}
+                  value={once}
+                  onChange={(options) => setTemporary({ key: modelKey, options })}
+                  close={closeDrawer}
+                />
+              )}
+              {activeDrawer === 'pair' && (
+                <div className="drawer-stack">
+                  <p className="explain">
+                    {tr('在这台电脑上打开 {origin}，输入下方的一次性配对码。请勿分享给他人。').replace(
+                      '{origin}',
+                      location.origin,
+                    )}
+                  </p>
+                  <div className="pair">{pairing}</div>
+                  <div className="foot">
+                    <button className="secondary" onClick={() => copy(pairing)}>
+                      {tr('复制配对码')}
+                    </button>
+                    <button className="primary" onClick={closeDrawer}>
+                      {tr('完成')}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {activeDrawer === 'projects' && (
+                <Projects
+                  inline
+                  projects={projects}
+                  w={w}
+                  open={(p, runId) => {
+                    closeDrawer()
+                    switchProject(p)
+                    if (runId) void openDesk({ runId }, p.id)
+                  }}
+                  close={closeDrawer}
+                  notice={notice}
+                />
+              )}
+            </ContextDrawer>
           )}
         </div>
       </div>
@@ -2187,58 +2595,60 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           close={close}
         />
       )}
-      {modal === 'global' && (
-        <GlobalSearch
-          projects={projects}
-          initial={searchSeed}
-          close={close}
-          go={(r) => {
-            const project = projects.find((p) => p.id === r.workspace)
-            if (!project || busy || uploading) return
-            switchProject(project)
-            if (r.session) {
-              setView({ kind: 'session', id: r.session }, 'reset')
-              return
-            }
-            if (r.source || r.run) {
-              setDeskLaunch({
-                sourceId: r.source,
-                note: r.note,
-                page: r.page,
-                runId: r.run,
-                version: r.version,
+      {modal === 'search' && (
+        <UnifiedSearchModal
+          initialScope={searchScope}
+          canGlobal={caps('projectSearch')}
+          projectProps={{
+            w,
+            sessions,
+            active,
+            archive: archive.ids,
+            changeArchive,
+            openSession,
+            openHome: () => setView(home),
+            studies,
+            notes: desk.data?.notes,
+            openNote: (n) => openDesk({ sourceId: n.sourceId, page: n.page, note: n.id }),
+            deskRuns,
+            docs,
+            openDesk: (id) => void openDesk({ runId: id }),
+            openStudy: openRun,
+            openExample,
+            read,
+            close,
+            openMessage: (i) => {
+              close()
+              requestAnimationFrame(() => {
+                const el = document.getElementById('chat-message-' + i)
+                el?.focus({ preventScroll: true })
+                el?.scrollIntoView?.({ block: 'center' })
               })
-              setView({ kind: 'desk', id: r.workspace }, 'reset')
-            }
+            },
           }}
-        />
-      )}
-      {modal === 'goals' && w && caps('goals') && (
-        <GoalPanel
-          key={w}
-          w={w}
-          command={goalCommand}
-          initialId={linkedGoal}
-          docs={docs}
-          setup={setup}
-          supportsNative={caps('goalNative')}
-          bindRecipients={caps('goalModelBinding')}
-          goalCloseout={caps('goalCloseout')}
-          blocked={desk.data && !desk.error ? (desk.data.localOnly ?? []) : docs.map((d) => d.id)}
-          initialSourceIds={picked}
-          close={close}
-          openRun={async (id) => {
-            const latest = await desk.refetch()
-            if (latest.error || !latest.data?.runs.some((r) => r.id === id)) {
-              notice(latest.error ? err(latest.error) : tr('找不到关联研究，请刷新目标列表。'), true)
-              return
-            }
-            close()
-            void openDesk({ runId: id, fromGoal: true })
-          }}
-          openStudy={(id) => {
-            close()
-            openRun(id)
+          globalProps={{
+            projects,
+            initial: searchSeed,
+            close,
+            go: (r) => {
+              const targetProject = projects.find((p) => p.id === r.workspace)
+              if (!targetProject || busy || uploading) return
+              switchProject(targetProject)
+              if (r.session) {
+                setView({ kind: 'session', id: r.session }, 'reset')
+                return
+              }
+              if (r.source || r.run) {
+                setDeskLaunch({
+                  sourceId: r.source,
+                  note: r.note,
+                  page: r.page,
+                  runId: r.run,
+                  version: r.version,
+                })
+                setView({ kind: 'desk', id: r.workspace }, 'reset')
+              }
+            },
           }}
         />
       )}
@@ -2260,87 +2670,40 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           }}
         />
       )}
-      {modal === 'feedback' && w && (
-        <Feedback initial={feedbackText} key={w} w={w} close={close} initialFields={feedbackSeed} />
-      )}
-      {modal === 'links' && w && (
-        <LinkedProject workspaceId={w} close={close} modelReady={setup.configured} onModels={settings} />
-      )}
-      {modal === 'bundles' && w && (
-        <Bundles
-          w={w}
-          close={close}
-          initial={selectedMethods}
-          market={() => void market()}
-          use={(methods) => {
-            configure({ methods, members: [], deep: false })
-            setMode('input')
-            close()
-            focusComposer()
-          }}
-        />
-      )}
-      {modal === 'appearance' && (
-        <Appearance
-          close={() => {
-            setThemeMode(currentThemeMode())
-            close()
-          }}
-        />
-      )}
       {modal === 'settings' && (
         <SettingsCenter
           modelPresets={caps('modelPresets')}
           chatgptLogin={caps('chatgptLogin')}
           lcm={caps('lcm')}
+          themeExtension={caps('themeExtension')}
           online={live && navigator.onLine}
           initialSessionId={lcmSession}
           firstSection={firstSection}
           workspaceId={w}
           projectName={projectName}
           capable={caps('preferences')}
-          onMarketplace={(section) => void market(false, undefined, section)}
-          onAppearance={appearance}
+          canMarket={caps('market')}
+          onMarketplace={(section) => void market(section === 'connections', undefined, section)}
+          onAppearance={() => {
+            setThemeMode(currentThemeMode())
+          }}
+          onLinks={
+            caps('projectLinks')
+              ? () => {
+                  close()
+                  void accessProject('links')
+                }
+              : undefined
+          }
           onTutorial={tutorial}
           setup={setup}
-          close={close}
+          close={() => {
+            setThemeMode(currentThemeMode())
+            close()
+          }}
           notice={notice}
           onConnected={() => {
             if (mode === undefined && current !== 'desk') setMode('input')
-          }}
-        />
-      )}
-      {modal === 'manage' && (
-        <Projects
-          projects={projects}
-          w={w}
-          close={close}
-          notice={notice}
-          open={(p, rid) => {
-            switchProject(p)
-            if (rid) {
-              setDeskLaunch({ runId: rid })
-              setView({ kind: 'desk', id: p.id }, 'reset')
-            }
-          }}
-        />
-      )}
-      {modal === 'market' && w && (
-        <Marketplace
-          connectionsFirst={connectionsFirst}
-          initialConnection={connection}
-          initialTab={marketTab}
-          w={w}
-          close={close}
-          onImport={async (ids) => {
-            await refresh(paths.sources(w), '/workspaces/' + url(w) + '/desk')
-            if (!ids.length) return
-            if (ids.length > 12) {
-              notice(tr('已导入材料，请从材料库选取本次文件。'))
-              return
-            }
-            if (current === 'home' || current === 'session') pick(ids)
-            notice(tr('已存入项目材料库。关闭插件市场后可继续阅读。'))
           }}
         />
       )}
@@ -2353,36 +2716,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
             notice(tr('已打开 {name}').replace('{name}', p.name))
           }}
         />
-      )}
-      {modal === 'library' && (
-        <Library
-          docs={docs}
-          selected={picked}
-          toggle={toggle}
-          open={read}
-          upload={addFiles}
-          close={close}
-          loading={uploading}
-        />
-      )}
-      {modal === 'projects' && (
-        <Dialog title={tr('切换项目')} close={close}>
-          <div className="doclist">
-            {(projects.length ? projects : [empty]).map((p) => (
-              <button key={p.id} className="result" onClick={() => switchProject(p)}>
-                <ProjectFolder />
-                {p === empty ? projectName : p.name}
-                {p.id === w && <Check />}
-              </button>
-            ))}
-          </div>
-          <div className="foot">
-            <button className="primary" onClick={goProject}>
-              <Plus />
-              {tr('新建项目')}
-            </button>
-          </div>
-        </Dialog>
       )}
       {modal === 'confirm' && (
         <ConfirmSendModal
@@ -2402,92 +2735,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
           onConfirm={() => (pendingResend ? void resendLastUserTurn(true) : void send(true))}
         />
       )}
-      {modal === 'pair' && (
-        <Dialog title={tr('连接本机浏览器')} close={close}>
-          <p className="explain">
-            {tr('在这台电脑上打开 {origin}，输入下方的一次性配对码。请勿分享给他人。').replace(
-              '{origin}',
-              location.origin,
-            )}
-          </p>
-          <div className="pair">{pairing}</div>
-          <div className="foot">
-            <button className="secondary" onClick={() => copy(pairing)}>
-              {tr('复制配对码')}
-            </button>
-            <button className="primary" onClick={close}>
-              {tr('完成')}
-            </button>
-          </div>
-        </Dialog>
-      )}
-      {modal === 'search' && (
-        <ProjectSearch
-          w={w}
-          sessions={sessions}
-          active={active}
-          archive={archive.ids}
-          changeArchive={changeArchive}
-          openSession={openSession}
-          openHome={() => setView(home)}
-          studies={studies}
-          notes={desk.data?.notes}
-          openNote={(n) => openDesk({ sourceId: n.sourceId, page: n.page, note: n.id })}
-          deskRuns={deskRuns}
-          docs={docs}
-          openDesk={(id) => void openDesk({ runId: id })}
-          openStudy={openRun}
-          openExample={openExample}
-          read={read}
-          close={close}
-          openMessage={(i) => {
-            close()
-            requestAnimationFrame(() => {
-              const el = document.getElementById('chat-message-' + i)
-              el?.focus({ preventScroll: true })
-              el?.scrollIntoView?.({ block: 'center' })
-            })
-          }}
-        />
-      )}
-      {modal === 'methods' && (
-        <Methods
-          close={close}
-          append={appendPrompt}
-          recent={msg}
-          mode={selectedMode}
-          canPlan={supportsDesk}
-        />
-      )}
-      {modal === 'thinking' && (
-        <GenerationDialog
-          setup={setup}
-          value={once}
-          onChange={(options) => setTemporary({ key: modelKey, options })}
-          close={close}
-        />
-      )}
-      {modal === 'skills' && w && (
-        <SkillPicker
-          w={w}
-          initial={selectedMethods}
-          close={close}
-          onChoose={(method) => {
-            if (method.role !== '总管') {
-              configure({ methods: [method], members: [method.role] })
-              setMode('research')
-            } else if (selectedMethods.length >= 4) {
-              notice(tr('一次对话最多组合 4 种方法。'), true)
-              return
-            } else {
-              configure({ methods: [...selectedMethods, method] })
-              if (selectedMode === 'extract') setMode('input')
-            }
-            close()
-            focusComposer()
-          }}
-        />
-      )}
       {modal === 'conversationCard' && active && (
         <ConversationCard
           key={active.id}
@@ -2504,144 +2751,6 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       )}
       {modal === 'branch' && branch && (
         <BranchDialog message={branch} docs={docs} close={close} create={createBranch} busy={busy} />
-      )}
-      {modal === 'context' && active && (
-        <ConversationInfo
-          close={close}
-          session={active}
-          selection={selection}
-          setup={setup}
-          project={projectName}
-          mode={selectedMode}
-          onLcm={
-            caps('lcm')
-              ? () => {
-                  setLcmSession(active.id)
-                  setFirstSection('lcm')
-                  show('settings')
-                }
-              : undefined
-          }
-        />
-      )}
-      {modal === 'inbox' && (
-        <Dialog title={tr('待处理')} close={close}>
-          {!pending && (
-            <p className="explain">
-              {tr('暂时没有需要你确认的问题或计划。研究暂停并等待你处理时，会在这里提醒。')}
-            </p>
-          )}
-          {asks.map((a) => (
-            <button className="result" key={a.id} onClick={() => openSession(a.sessionId)}>
-              <MessageCircle />
-              {a.questions[0]?.question}
-            </button>
-          ))}
-          {plans.map((a) => (
-            <button className="result" key={a.id} onClick={() => openDesk({ runId: a.id })}>
-              <NotebookPen />
-              {tr(statuses[a.status])} · {a.question}
-            </button>
-          ))}
-          {approvals.map((a) => (
-            <button className="result" key={a.id} onClick={() => openRun(a.id)}>
-              <Workflow />
-              {a.question}
-            </button>
-          ))}
-        </Dialog>
-      )}
-      {modal === 'studies' && (
-        <Dialog title={tr('研究任务')} close={close}>
-          {!deskRuns.length && !studies.length && supportsDesk && (
-            <p className="explain">
-              {tr(
-                '选择材料，写下问题，Misaka 将先拟定研究计划。你可以逐步审阅、修改计划，最后导出研究报告。',
-              )}
-            </p>
-          )}
-          {studiesQ.error && <Alert text={err(studiesQ.error)} />}
-          {!demo && !supportsDesk && (
-            <p className="explain">
-              {tr('请升级配套服务，设置本次调用上限后再新建研究。目前可查看历史任务。')}
-            </p>
-          )}
-          <div className="doclist">
-            {deskRuns.map((s) => (
-              <button className="result" key={s.id} onClick={() => openDesk({ runId: s.id })}>
-                <NotebookPen />
-                <span>{s.question}</span>
-                <small>
-                  {s.practice ? tr('演示') : s.mode === 'standard' ? tr('精简') : tr('深度')} ·{' '}
-                  {tr(statuses[s.status])}
-                </small>
-              </button>
-            ))}
-            {studies.map((s) => (
-              <button className="result" key={s.id} onClick={() => openRun(s.id)}>
-                <Workflow />
-                <span>{tr('旧版研究 · {question}').replace('{question}', s.question)}</span>
-                <ResearchStatusBadge status={s.status} />
-              </button>
-            ))}
-          </div>
-          {(demo || supportsDesk) && (
-            <div className="foot">
-              <button className="primary" onClick={() => (demo ? show('demo') : openDesk({ question: '' }))}>
-                <Plus />
-                {tr('新建研究')}
-              </button>
-            </div>
-          )}
-        </Dialog>
-      )}
-      {modal === 'shortcuts' && (
-        <ShortcutsModal canGoals={caps('goals')} demo={demo} onClose={close} />
-      )}
-      {modal === 'tips' && (
-        <Dialog title={tr('使用指南')} close={close}>
-          <div className="tips">
-            <h3>{tr('1 打开原文')}</h3>
-            <p>
-              {tr(
-                '打开「共读与研究」试读六页示例，或把 PDF、Markdown、TXT 拖进项目。本地检索和批注无需模型。',
-              )}
-            </p>
-            <h3>{tr('2 提出问题')}</h3>
-            <p>
-              {tr(
-                '「方法与工具」提供可修改的提问。对话发送前可核对接收方。新建研究时，先选材料、页码与要交给研究组的内容，再确认计划和调用上限。',
-              )}
-            </p>
-            <h3>{tr('3 核对与改稿')}</h3>
-            <p>
-              {tr(
-                '点引文返回原页。研究稿修改后可选版本、导出 Word。普通对话可用右上角的导出按钮保存 Markdown 笔记。',
-              )}
-            </p>
-            <h3>{tr('4 继续上次的工作')}</h3>
-            <p>
-              {tr(
-                '按 Ctrl / ⌘ + K 找回草稿与归档对话，Ctrl / ⌘ + G 打开持续目标，Ctrl / ⌘ + , 打开模型设置，Ctrl / ⌘ + B 切换侧栏，Ctrl / ⌘ + / 聚焦输入框。Alt + ↑ / ↓ 在本对话的问题和当前草稿间切换。Shift + Enter 换行。回答中写的下一条只留在本机，取回后可改写。停止回答只影响本条对话。',
-              )}
-            </p>
-          </div>
-          <p className="hint">
-            Misaka Desktop {desktopVersion}　·　Agent {hello.agentVersion}　·　
-            {tr(demo ? '离线示例' : '本机连接')}
-          </p>
-          <div className="foot">
-            {supportsDesk && (
-              <button className="primary" onClick={tutorial}>
-                {tr('开始互动教程')}
-              </button>
-            )}
-            <button className="secondary" onClick={() => openExample(0)}>
-              {tr('体验史料比对')}
-              <ArrowRight />
-            </button>
-          </div>
-        </Dialog>
       )}
       {modal === 'demo' && (
         <Dialog title={tr('离线示例')} close={close}>
@@ -2667,8 +2776,11 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
         canGoals={caps('goals')}
         onClear={clearToast}
         onOpenSettings={settings}
-        onOpenGoals={() => show('goals')}
-        onOpenLibrary={() => show('library')}
+        onOpenGoals={() => {
+          setGoalCommand('')
+          void accessProject('goals')
+        }}
+        onOpenLibrary={() => openDrawer('library')}
         onReconnect={() => void refresh(paths.setup, paths.projects)}
       />
     </div>

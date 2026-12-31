@@ -93,6 +93,7 @@ export function GoalPanel({
   command,
   initialId,
   initialSourceIds,
+  inline = false,
 }: {
   w: string
   docs: Material[]
@@ -107,13 +108,15 @@ export function GoalPanel({
   command?: string
   initialId?: string
   initialSourceIds?: string[]
+  inline?: boolean
 }) {
   const { STATUS_LABELS, ACTION_LABELS, ACTION_CONFIRM_DESCRIPTIONS } = labels()
   const endpoint = '/goals?workspaceId=' + url(w)
   const list = useGet<GoalsResponse>(endpoint, !!w, 5000)
 
+  const initialParsed = parseGoalCommand(command)
   const [selectedId, setSelectedId] = useState<string | null>(initialId ?? null)
-  const [mode, setMode] = useState<PanelMode>('view')
+  const [mode, setMode] = useState<PanelMode>(() => (initialParsed.kind === 'create' ? 'create' : 'view'))
   const [prompt, setPrompt] = useState<{ action: PromptAction; base: DraftBase } | null>(null)
   const promptAction = prompt?.action
   function setPromptAction(action: PromptAction | null) {
@@ -127,7 +130,9 @@ export function GoalPanel({
     )
   }
 
-  const [objective, setObjective] = useState('')
+  const [objective, setObjective] = useState(() =>
+    initialParsed.kind === 'create' ? initialParsed.objective : '',
+  )
   const [acceptanceText, setAcceptanceText] = useState('')
   const [requiredText, setRequiredText] = useState('')
   const [deep, setDeep] = useState(false)
@@ -152,7 +157,7 @@ export function GoalPanel({
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
   const lastRefreshedAt = list.dataUpdatedAt
 
-  const appliedCommandRef = useRef<string | null>(null)
+  const appliedCommandRef = useRef<string | null>(initialParsed.kind === 'create' ? (command ?? '') : null)
   const blockedSet = useMemo(() => new Set(blocked), [blocked])
 
   const goals = list.data?.goals ?? []
@@ -793,8 +798,8 @@ export function GoalPanel({
       prompt.base.authVersion !== activeGoal.authVersion ||
       !available(activeGoal, prompt.action))
 
-  return (
-    <Dialog title={tr('持续目标')} close={close} wide>
+  const content = (
+    <>
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <button
@@ -1066,6 +1071,13 @@ export function GoalPanel({
           onOpenStudy={openStudy}
         />
       )}
+    </>
+  )
+  return inline ? (
+    <div className="drawer-stack">{content}</div>
+  ) : (
+    <Dialog title={tr('持续目标')} close={close} wide>
+      {content}
     </Dialog>
   )
 }

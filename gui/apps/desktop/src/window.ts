@@ -44,13 +44,13 @@ export function createWindow(
   let splash: string | undefined;
   const overlay = process.platform === "win32" && !external;
   const controls = (theme?: string) => ({
-    color: "#00000000", height: 42, symbolColor: theme?.endsWith("light") ? "#202126" : "#eeeff1"
+    color: "#00000000", height: 44, symbolColor: theme?.endsWith("light") ? "#202126" : "#eeeff1"
   });
   const win = new BrowserWindow({
     autoHideMenuBar: true,
     ...(overlay ? { titleBarStyle: "hidden" as const, titleBarOverlay: controls() } : {}),
     title: "Misaka", icon: icon(), width: 1320, height: 840, minWidth: 420, minHeight: 500,
-    backgroundColor: "#191a1e",
+    backgroundColor: "#17181c",
     webPreferences: {
       partition: "misaka-session", sandbox: true, contextIsolation: true, nodeIntegration: false,
       webSecurity: true, webviewTag: false, allowRunningInsecureContent: false,

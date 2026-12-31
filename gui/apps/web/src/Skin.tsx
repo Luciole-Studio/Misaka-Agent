@@ -78,14 +78,15 @@ function storeImage(next?: string): Promise<string> {
 export function applySkin(p = skinOptions()) {
   const root = document.documentElement
   root.dataset.picture = image ? p.scope : ''
-  root.dataset.appFont = p.font
+  const isTheme = root.dataset.theme?.startsWith('ext:') || root.dataset.theme?.startsWith('ext-preview:')
+  root.dataset.appFont = isTheme ? '' : p.font
   root.style.setProperty('--backdrop', image ? 'url("' + image + '")' : 'none')
   root.style.setProperty('--paper-opacity', String(p.opacity / 100))
   root.style.setProperty('--paper-blur', p.blur + 'px')
   root.style.setProperty('--paper-light', p.brightness + '%')
   root.style.setProperty('--paper-position', p.position)
   root.style.setProperty('--paper-fit', p.fit)
-  if (p.accent) {
+  if (!isTheme && p.accent) {
     root.style.setProperty('--accent', p.accent)
     root.style.setProperty('--accent-soft', 'color-mix(in srgb,' + p.accent + ' 60%,var(--text-main))')
     const rgb = [1, 3, 5]
@@ -109,7 +110,7 @@ export async function loadSkin() {
     if (key === epoch) applySkin()
   }
 }
-export function SkinControls({ theme }: { theme: () => void }) {
+export function SkinControls({ theme, extensionActive = false }: { theme: () => void; extensionActive?: boolean }) {
   const [prefs, set] = useState(skinOptions)
   const [picture, select] = useState(image)
   const [busy, wait] = useState(false),
@@ -165,13 +166,14 @@ export function SkinControls({ theme }: { theme: () => void }) {
         {tr('强调色')}
         <input
           type="color"
+          disabled={extensionActive}
           value={prefs.accent || '#cc365e'}
           onChange={(e) => change({ accent: e.target.value })}
         />
       </label>
       <label>
         {tr('工作台字体')}
-        <select value={prefs.font} onChange={(e) => change({ font: e.target.value })}>
+        <select disabled={extensionActive} value={prefs.font} onChange={(e) => change({ font: e.target.value })}>
           <option value="">{tr('默认')}</option>
           <option value="system">System UI</option>
           <option value="serif">Serif</option>

@@ -1,6 +1,6 @@
 import { useCommandMenu, type Commands } from './CommandMenu'
 import { tr, useLocale } from './locale'
-import { useRef, useState, useEffect } from 'react'
+import { useRef, useState, useEffect, type ReactNode } from 'react'
 import {
   ArrowUp,
   ChevronDown,
@@ -50,6 +50,7 @@ type Props = {
   compact?: boolean
   disabled?: boolean
   onFilePaste?: (files: File[]) => void
+  extraBar?: ReactNode
 }
 export function Composer(p: Props) {
   useLocale()
@@ -281,6 +282,7 @@ export function Composer(p: Props) {
           )}
         </div>
         {command.buttons}
+        {p.extraBar}
         <div className="grow" />
         <button
           className="model"
