@@ -372,7 +372,9 @@
 
   .store-dir {
     width: 100%;
-    flex-direction: row;
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: repeat(3, max-content);
     align-items: center;
     overflow-x: auto;
     overflow-y: hidden;
@@ -387,6 +389,35 @@
     align-items: center;
     gap: 4px;
     flex: none;
+  }
+
+  /* Keep the four primary views visible while the filter row scrolls. */
+  .store-dir-group:first-child {
+    grid-column: 1 / -1;
+    position: sticky;
+    left: 0;
+    width: 100cqi;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .store-dir-group:first-child .store-dir-item {
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    gap: 5px;
+    min-height: 34px;
+  }
+
+  .store-dir-group:first-child .store-dir-count {
+    margin-left: 0;
+  }
+
+  @container (max-width: 540px) {
+    .store-dir-group:first-child {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 
   .store-dir-heading {

@@ -35,6 +35,8 @@ def is_enabled_in_settings() -> bool:
         data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return True
+    if not isinstance(data, dict):
+        return True
     entries = data.get("extensions")
     if not isinstance(entries, list):
         return True

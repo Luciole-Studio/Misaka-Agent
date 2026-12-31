@@ -37,7 +37,7 @@ jobs:
           MISAKA_OFFLINE: "1"
           MISAKA_HOME: ${{ runner.temp }}/misaka-test
         run: |
-          uv run --frozen --group dev --extra serve python -m pytest -q tests/serve tests/test_packaging.py tests/test_release_packaging.py
+          uv run --frozen --group dev --extra serve python -m pytest -q tests/serve tests/extensions/test_theme_extension.py tests/test_packaging.py tests/test_release_packaging.py
           git diff --exit-code
   web:
     defaults:
@@ -70,8 +70,32 @@ jobs:
         run: node scripts/check-i18n.mjs --check
       - run: pnpm run check
       - run: node scripts/notices.mjs --check
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.22"
+      - run: uv sync --project .. --locked --group dev --extra serve
       - run: npm --prefix apps/desktop test
+        env:
+          MISAKA_DEV_AGENT_DIR: ${{ github.workspace }}
+          MISAKA_DEV_PYTHON: ${{ github.workspace }}/.venv/bin/python
       - run: pnpm run build
       - run: node scripts/preview.mjs Misaka_Preview.html
       - run: pnpm exec playwright install --with-deps chromium
+      - name: Verify the desktop workspace against an isolated local service
+        env:
+          MISAKA_TEST_AGENT: ${{ github.workspace }}
+          MISAKA_TEST_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          SHOTS_DIR: ${{ runner.temp }}/desktop-shots
+        run: pnpm exec playwright test e2e/redesign-shell-and-store.spec.ts e2e/market.spec.ts e2e/skills.spec.ts --reporter=list
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: desktop-ui-checks
+          path: |
+            ${{ runner.temp }}/desktop-shots
+            gui/test-results/**/error-context.md
+          retention-days: 7
       - run: MISAKA_TEST_URL="file://$PWD/Misaka_Preview.html" pnpm exec playwright test e2e/finish.spec.ts e2e/user.spec.ts e2e/languages.spec.ts

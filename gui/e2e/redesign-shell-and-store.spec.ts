@@ -197,16 +197,6 @@ test('minimal shell, Escape stack, dual-viewport layout, and Store screenshots',
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
     await expect.poll(() => page.locator('.bodyarea').evaluate((el) => el.clientWidth)).toBeGreaterThan(360)
     await saveShot(page, 'final-store-narrow-390.png')
-    await page.reload()
-    await page.locator('header.top').getByRole('button', { name: '展开侧栏' }).click()
-    await expect(nav.locator('.side-expanded-body')).toHaveCSS('flex-direction', 'column')
-    await expect(nav.locator('.side-expanded-body')).toBeVisible()
-    await expect.poll(() => page.locator('.bodyarea').evaluate((el) => el.clientWidth)).toBeGreaterThan(360)
-    await saveShot(page, 'final-sidebar-open-390.png')
-    await nav.getByRole('button', { name: '插件市场', exact: true }).click()
-    await expect(store).toBeVisible()
-    await page.setViewportSize({ width: 1440, height: 900 })
-
     // Seed a local, user-authored method, bind its tool in the drawer, then verify persistence.
     const ws = (await svc.apiCall('GET', '/workspaces')).body.workspaces[0].id
     const base = '/workspaces/' + ws
@@ -220,8 +210,20 @@ test('minimal shell, Escape stack, dual-viewport layout, and Store screenshots',
       id, version, digest, action: 'install', trustConfirmed: false,
     })
     expect(installed.status).toBe(200)
+    const projectReady = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/workspaces') && response.status() === 200,
+    )
     await page.reload()
+    await projectReady
+    await page.locator('header.top').getByRole('button', { name: '展开侧栏' }).click()
+    await expect(nav.locator('.side-expanded-body')).toHaveCSS('flex-direction', 'column')
+    await expect(nav.locator('.side-expanded-body')).toBeVisible()
+    await expect.poll(() => page.locator('.bodyarea').evaluate((el) => el.clientWidth)).toBeGreaterThan(360)
+    await saveShot(page, 'final-sidebar-open-390.png')
     await nav.getByRole('button', { name: '插件市场', exact: true }).click()
+    await expect(store).toBeVisible()
+    await page.setViewportSize({ width: 1440, height: 900 })
+
     const card = store.locator('.store-card', { hasText: title })
     await card.click()
     const detail = page.getByRole('complementary', { name: title })
@@ -309,15 +311,19 @@ test('store install, script trust confirmation, drawer Escape preservation, and 
     await page.getByTitle('技能与方法', { exact: true }).first().click()
     await page.locator('.method-list .result').filter({ hasText: pureSkill!.title }).first().click()
     await composerInput.fill('请用所选技能概述材料。')
-    const submitted = page.waitForResponse((response) => {
-      const request = response.request()
-      return request.method() === 'POST' && response.url().includes('/sessions/') &&
-        !!request.postData()?.includes(pureSkill!.id)
-    })
     await page.getByRole('button', { name: '发送', exact: true }).click()
+    const confirmation = page.getByRole('dialog').getByRole('button', { name: '确认发送', exact: true })
+    await expect(confirmation).toBeVisible()
+    const submitted = page.waitForResponse(
+      (r) => r.url().endsWith('/commands') && r.request().method() === 'POST',
+    )
+    await confirmation.click()
     const response = await submitted
     expect(response.ok(), await response.text()).toBe(true)
-    expect(response.request().postDataJSON().methods[0]).not.toHaveProperty('research')
+    const method = response.request().postDataJSON().methods[0]
+    expect(method.id).toBe(pureSkill!.id)
+    expect(method).not.toHaveProperty('research')
+    expect((await response.json()).status).toMatch(/^(accepted|completed)$/)
   } finally {
     await svc.stop()
   }
@@ -358,7 +364,9 @@ test('local stdio MCP preview -> spawn -> running -> revoke cleanup and localOnl
     // 2. Revoke requires 1-step inline confirm, stops the process tree, and clears vault
     await card.getByRole('button', { name: '撤权' }).click()
     await card.getByRole('button', { name: '确认撤权' }).click()
-    await expect(card).toContainText('已停止')
+    await expect(card).toContainText('已撤权')
+    await expect(card.getByRole('button', { name: '重启' })).toBeDisabled()
+    await expect(card.getByRole('button', { name: '撤权', exact: true })).toBeDisabled()
 
     // 3. Enable localOnly -> community source & online MCP registry fail closed
     const wsRes = await svc.apiCall('GET', '/workspaces')
@@ -414,6 +422,9 @@ test('custom theme studio: 16 presets, live WCAG preview, Ghostty import, persis
     await page.locator('textarea').first().fill('核对当前主题的按钮对比度')
     const send = page.locator('.send').first()
     await expect(send).toBeEnabled()
+    // Enabled buttons transition from the disabled palette before reaching the theme colors.
+    await expect(send).toHaveCSS('background-color', 'rgb(250, 189, 47)')
+    await expect(send).toHaveCSS('color', 'rgb(17, 18, 22)')
     const contrast = await send.evaluate((button) => {
       const style = getComputedStyle(button)
       const luminance = (rgb: string) => {
