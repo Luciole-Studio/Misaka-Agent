@@ -170,12 +170,12 @@ describe('Phase A frontend defect regressions', () => {
     )
 
     const dialog = screen.getByRole('dialog')
-    const tablist = within(dialog).getByRole('tablist', { name: '搜索范围' })
+    const tablist = within(dialog).getByRole('tablist', { name: '切换搜索范围' })
     const globalTab = within(tablist).getByRole('tab', { name: '跨项目搜索' })
     fireEvent.click(globalTab)
 
     const globalDialog = screen.getByRole('dialog', { name: '跨项目搜索' })
-    expect(within(globalDialog).getByRole('tablist', { name: '搜索范围' })).toBeTruthy()
+    expect(within(globalDialog).getByRole('tablist', { name: '切换搜索范围' })).toBeTruthy()
     expect(close).not.toHaveBeenCalled()
   })
 })

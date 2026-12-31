@@ -147,6 +147,14 @@ def inventory():
     bundled = extensions.commands()
     visit(app._parser(bundled), "")
     visit(reading.parser(), "read")
+    # The theme extension builds its parser inside command(). Inspect it without
+    # invoking a command that can write or remove user themes.
+    theme = function(syntax("extensions/theme/__init__.py"), "command")
+    for call in ast.walk(theme):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "add_parser":
+            operations["theme"].add(ast.literal_eval(call.args[0]))
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == "p_imp.add_argument":
+            flags["theme import"].update(option_strings(call))
     trace_parser = argparse.ArgumentParser()
     trace.parser_options(trace_parser)
     visit(trace_parser, "trace")
@@ -272,8 +280,13 @@ mcp|局部|connections|限已绑定连接与批准的工具。
 lcm|局部|settings session.usage session.compact|从设置进入“上下文与用量”。维护写入先预览再确认，手动压缩另有入口。
 read|局部|read|以所选材料和阅读分支为范围。
 doctor|代理|maintenance|本机诊断，不直接代替 CLI 权限修复。
+theme|直达|appearance|启用主题扩展后，在外观设置的主题工作室管理桌面主题。
 """
 OPERATIONS = """
+theme|list|直达|appearance|查看内置、社区预设与本机自定义主题。
+theme|import|直达|appearance|导入 Misaka JSON、DSH JSON 或 Ghostty 文件，可在保存前预览并修改标识和名称。
+theme|export|直达|appearance|以 Misaka JSON 格式导出主题。
+theme|delete|直达|appearance|只允许删除自定义主题。
 setup|model sisters skills documents research project|局部|settings|可从各设置页进入。角色和材料管理范围见下文。
 setup|environment|代理|maintenance|安装版内置运行环境，提供诊断。
 setup|web|局部|connections|在资料连接中查看 Web 服务和账户，配置变更先预览再确认。
@@ -321,6 +334,7 @@ skills|tap-add tap-list tap-remove bundled-diff bundled-modified bundled-opt-in 
 skills|hub-publish|受限|-|不发布第三方代码或替作者公开投稿。
 """
 SLASH = """
+theme-packs|直达|appearance|在主题工作室查看桌面预设和已保存的自定义主题。
 goal|局部|research|持续目标面板与终端连接同一本机服务，按项目和版本控制目标。
 settings|直达|settings|设置中心。
 model|直达|models|选择模型和服务。
