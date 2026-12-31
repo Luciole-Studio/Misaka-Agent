@@ -90,9 +90,11 @@ import { PrivateCopies } from './desk/Copies'
 import { MarketContent } from './Marketplace'
 import { StoreView } from './StoreView'
 import { Projects, StartHere, useProjects } from './Home'
+import { LanguagePicker } from './LanguagePicker'
 import { SettingsCenter, workspaceSetup, useWorkspacePreferences } from './SettingsCenter'
 import { LayoutSwitch, Tool, Menu } from './Chrome'
 import {
+  Appearance,
   clearExtensionTheme,
   currentThemeMode,
   readCachedExtensionTheme,
@@ -127,6 +129,7 @@ type Modal =
   | 'graph'
   | 'team'
   | 'native'
+  | 'previewSettings'
   | 'demo'
   | null
 type View = { kind: 'home' | 'session' | 'study' | 'example' | 'desk' | 'market'; id: string }
@@ -1762,6 +1765,7 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
     show('search')
   }
   const appearance = () => {
+    if (demo) return show('previewSettings')
     setFirstSection('appearance')
     show(!caps('setup') ? 'demo' : 'settings')
   }
@@ -2751,6 +2755,16 @@ export function App({ hello, demo, exit }: { hello: Hello; demo: boolean; exit: 
       )}
       {modal === 'branch' && branch && (
         <BranchDialog message={branch} docs={docs} close={close} create={createBranch} busy={busy} />
+      )}
+      {modal === 'previewSettings' && (
+        <Dialog title={tr('外观与主题')} close={close} headerExtra={<LanguagePicker />}>
+          <Appearance inline close={close} onChange={() => setThemeMode(currentThemeMode())} />
+          <div className="foot">
+            <button className="primary" onClick={close}>
+              {tr('完成')}
+            </button>
+          </div>
+        </Dialog>
       )}
       {modal === 'demo' && (
         <Dialog title={tr('离线示例')} close={close}>

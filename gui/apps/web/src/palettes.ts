@@ -22,7 +22,7 @@ const graphite = tune(darkTheme, {
   'border-strong': '#444857',
   'text-main': '#f3f4f6',
   muted: '#b4bac6',
-  dim: '#7c8392',
+  dim: '#838a99',
   disabled: '#5b6170',
   'border-accent': '#774357',
   'focus-ring': '#e8698c',

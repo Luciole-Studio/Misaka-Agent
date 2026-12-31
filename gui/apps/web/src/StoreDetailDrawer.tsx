@@ -96,6 +96,7 @@ export function StoreDetailDrawer({
   const scriptNotice = freshInspect?.scriptNotice || item?.scriptNotice || ''
   const requiresConfirm = freshInspect?.requiresTrustConfirm ?? item?.requiresTrustConfirm ?? false
   const requiredTools = freshInspect?.requires ?? item?.requires ?? []
+  const externalTools = requiredTools.filter((name) => name.startsWith('mcp.') || name.startsWith('zotero.'))
 
   async function install(trustConfirmed: boolean, version?: string) {
     if (!item || busy || loading || !freshInspect?.digest) return
@@ -204,13 +205,15 @@ export function StoreDetailDrawer({
           <div className="store-card-top">
             <span className={'store-badge' + (effectiveTier === 'builtin' || effectiveTier === 'bundled_offline' ? ' accent' : ' warn')}>
               {effectiveTier === 'blocked' ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}
-              {tierLabel(effectiveTier)}
+              {item.origin === 'personal' && effectiveTier === 'builtin' ? tr('我的方法') : tierLabel(effectiveTier)}
             </span>
             {item.installed && (
               <span className="store-badge accent">
                 <CheckCircle2 size={12} />
                 {item.enabled ? tr('本项目已启用') : tr('本项目已停用')}
-                {item.source === 'builtin' && item.version ? ' · ' + item.version : ''}
+                {item.source === 'builtin' && item.version ? (
+                  <span title={item.version}> · {item.version.length > 16 ? item.version.slice(0, 12) + '…' : item.version}</span>
+                ) : null}
               </span>
             )}
             <span className="store-badge">{item.category}</span>
@@ -244,10 +247,10 @@ export function StoreDetailDrawer({
             </div>
           )}
 
-          {requiredTools.length > 0 && (
+          {externalTools.length > 0 && (
             <div className="store-trust-banner" role="note">
               <strong>{tr('所需外部工具')}</strong>
-              <span>{requiredTools.join('、')}</span>
+              <span>{externalTools.join('、')}</span>
               {onOpenConnections && (
                 <button type="button" className="secondary" onClick={onOpenConnections}>
                   {tr('前往连接与集成')}
